@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	pools_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
+	storage_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -104,6 +105,24 @@ func newStorage(
 		makeDefaultConfig(),
 		metrics.NewEmptyRegistry(),
 	)
+}
+
+// Cancel after a successful read, before the storage callback returns.
+type cancelAfterBaseDiskReadMetrics struct {
+	storage_metrics.Metrics
+	callName string
+	cancel   context.CancelFunc
+}
+
+func (m *cancelAfterBaseDiskReadMetrics) StatCall(name string) func(err *error) {
+	finish := m.Metrics.StatCall(name)
+
+	return func(err *error) {
+		finish(err)
+		if name == m.callName && *err == nil {
+			m.cancel()
+		}
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -265,9 +284,29 @@ func TestStorageYDBListAllBaseDiskStatesInZone(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, disks)
 	})
+
+	t.Run("cancelled after read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		s := storage.(*storageYDB)
+		originalMetrics := s.metrics
+		s.metrics = &cancelAfterBaseDiskReadMetrics{
+			Metrics:  originalMetrics,
+			callName: "listAllBaseDiskStatesInZone",
+			cancel:   cancel,
+		}
+		t.Cleanup(func() { s.metrics = originalMetrics })
+
+		disks, err := storage.ListAllBaseDiskStatesInZone(cancelledCtx, "zone-a")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, disks)
+	})
 }
 
 func TestStorageYDBGetBaseDiskStates(t *testing.T) {
+	const matchingDiskCount = 1001
+
 	ctx := newContext()
 	db, err := newYDB(ctx)
 	require.NoError(t, err)
@@ -282,6 +321,21 @@ func TestStorageYDBGetBaseDiskStates(t *testing.T) {
 		{id: "deleted", zoneID: "zone-b", status: baseDiskStatusDeleted, createTaskID: "create-deleted", deletedAt: deletedAt},
 		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch},
 	}
+	var bulkIDs []string
+	var expectedBulkStates []BaseDiskState
+
+	for i := 0; i < matchingDiskCount; i++ {
+		id := fmt.Sprintf("bulk-%d", i)
+		disks = append(disks, baseDisk{
+			id: id, zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch,
+		})
+
+		bulkIDs = append(bulkIDs, id)
+		expectedBulkStates = append(expectedBulkStates, BaseDiskState{
+			ID: id, ZoneID: "zone-a", Status: "ready", DeletedAt: epoch,
+		})
+	}
+
 	var values []persistence.Value
 	for _, disk := range disks {
 		values = append(values, disk.structValue())
@@ -313,6 +367,16 @@ func TestStorageYDBGetBaseDiskStates(t *testing.T) {
 		}, states)
 	})
 
+	t.Run("more than 1000 matching IDs", func(t *testing.T) {
+		states, err := storage.GetBaseDiskStates(ctx, bulkIDs)
+		require.NoError(t, err)
+		for i := range states {
+			states[i].DeletedAt = states[i].DeletedAt.UTC()
+		}
+
+		require.ElementsMatch(t, expectedBulkStates, states)
+	})
+
 	t.Run("missing IDs", func(t *testing.T) {
 		states, err := storage.GetBaseDiskStates(ctx, []string{"missing"})
 		require.NoError(t, err)
@@ -325,6 +389,24 @@ func TestStorageYDBGetBaseDiskStates(t *testing.T) {
 
 		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
 		require.Error(t, err)
+		require.Nil(t, states)
+	})
+
+	t.Run("cancelled after read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		s := storage.(*storageYDB)
+		originalMetrics := s.metrics
+		s.metrics = &cancelAfterBaseDiskReadMetrics{
+			Metrics:  originalMetrics,
+			callName: "findBaseDisks",
+			cancel:   cancel,
+		}
+		t.Cleanup(func() { s.metrics = originalMetrics })
+
+		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
+		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, states)
 	})
 }

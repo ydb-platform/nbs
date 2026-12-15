@@ -192,6 +192,7 @@ type Storage interface {
 	) ([]BaseDiskState, error)
 
 	// Returns persisted states for the requested IDs, including deleted disks.
+	// IDs are expected to be unique.
 	GetBaseDiskStates(
 		ctx context.Context,
 		ids []string,
