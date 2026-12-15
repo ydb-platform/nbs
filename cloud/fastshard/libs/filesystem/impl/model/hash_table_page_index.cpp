@@ -256,6 +256,8 @@ ui64 TPageAllocator::Init(
     IPageStorePtr pageStore)
 {
     MetadataSize = 0;
+    PinCounts.clear();
+    Quarantine.clear();
 
     TDescriptionBuilder debuilder("PageAllocator");
 
@@ -307,38 +309,59 @@ NProto::TError TPageAllocator::Allocate(
     TVector<ui64>* storagePageClusterIds,
     TWriteContext& writeContext)
 {
-    for (ui64 i = 0; i < pageClusterCount; ++i) {
-        storagePageClusterIds->push_back(InvalidStoragePageClusterId);
-        auto error = Bitmap->Allocate(
+    //
+    // The bit of a quarantined page cluster is free in the bitmap, so the
+    // bitmap may return it. Such bits are kept set until the allocation
+    // completes, so that the bitmap returns other bits, and are reset
+    // afterwards.
+    //
+
+    TVector<ui64> allocatedBits;
+    TVector<ui64> quarantinedBits;
+    NProto::TError error;
+    while (allocatedBits.size() < pageClusterCount) {
+        ui64 bit = 0;
+        error = Bitmap->Allocate(
             writeContext.Lsn,
-            &(*storagePageClusterIds)[i],
+            &bit,
             writeContext.PageGroups);
         if (HasError(error)) {
-            SILK_WARN(
-                "[%s] TPageAllocator.Allocate error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
+            break;
+        }
 
-            for (ui64 j = 0; j < i; ++j) {
-                auto error2 = Bitmap->Reset(
-                    writeContext.Lsn,
-                    (*storagePageClusterIds)[j],
-                    writeContext.PageGroups);
-                Y_ABORT_UNLESS(
-                    !HasError(error2),
-                    "failed to rollback page allocator bitmap changes"
-                    ", pageClusterId=%lu, error=%s",
-                    (*storagePageClusterIds)[j],
-                    FormatError(error2).c_str());
-            }
-
-            storagePageClusterIds->clear();
-            return error;
+        if (Quarantine.contains(bit + FirstStoragePageClusterId)) {
+            quarantinedBits.push_back(bit);
+        } else {
+            allocatedBits.push_back(bit);
         }
     }
 
-    for (ui64& storagePageClusterId: *storagePageClusterIds) {
-        storagePageClusterId += FirstStoragePageClusterId;
+    ResetBits(quarantinedBits, writeContext);
+
+    if (HasError(error)) {
+        ResetBits(allocatedBits, writeContext);
+
+        //
+        // The quarantined page clusters become free once their readers
+        // complete, so the request can be retried.
+        //
+
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && !quarantinedBits.empty()) {
+            error = MakeError(E_REJECTED, TStringBuilder()
+                << "free page clusters are pinned by readers: "
+                << quarantinedBits.size());
+        }
+
+        SILK_WARN(
+            "[%s] TPageAllocator.Allocate error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    for (const ui64 bit: allocatedBits) {
+        const ui64 storagePageClusterId = bit + FirstStoragePageClusterId;
+        storagePageClusterIds->push_back(storagePageClusterId);
 
         SILK_DEBUG(
             "[%s] TPageAllocator.Allocate storagePageCluster=%lu",
@@ -388,9 +411,49 @@ NProto::TError TPageAllocator::Deallocate(
             "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
             lc.Describe().c_str(),
             storagePageClusterId);
+
+        if (PinCounts.contains(storagePageClusterId)) {
+            Quarantine.insert(storagePageClusterId);
+        }
     }
 
     return {};
+}
+
+void TPageAllocator::Pin(ui64 storagePageClusterId)
+{
+    ++PinCounts[storagePageClusterId];
+}
+
+void TPageAllocator::Unpin(ui64 storagePageClusterId)
+{
+    auto it = PinCounts.find(storagePageClusterId);
+    if (it == PinCounts.end()) {
+        return;
+    }
+
+    if (--it->second == 0) {
+        PinCounts.erase(it);
+        Quarantine.erase(storagePageClusterId);
+    }
+}
+
+void TPageAllocator::ResetBits(
+    const TVector<ui64>& bits,
+    TWriteContext& writeContext)
+{
+    for (const ui64 bit: bits) {
+        auto error = Bitmap->Reset(
+            writeContext.Lsn,
+            bit,
+            writeContext.PageGroups);
+        Y_ABORT_UNLESS(
+            !HasError(error),
+            "failed to rollback page allocator bitmap changes"
+            ", pageClusterId=%lu, error=%s",
+            bit + FirstStoragePageClusterId,
+            FormatError(error).c_str());
+    }
 }
 
 NProto::TError TPageAllocator::CollectStats(

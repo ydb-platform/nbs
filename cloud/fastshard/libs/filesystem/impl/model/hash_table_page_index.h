@@ -9,6 +9,8 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <util/generic/hash.h>
+#include <util/generic/hash_set.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -203,6 +205,16 @@ private:
     ui64 BitCount = 0;
     ui64 MetadataSize = 0;
 
+    //
+    // Pinned storage page clusters, see Pin. A pinned page cluster which
+    // gets deallocated stays in Quarantine until it's unpinned and is not
+    // allocated meanwhile. Both are kept in memory only: nothing is pinned
+    // after a restart.
+    //
+
+    THashMap<ui64, ui32> PinCounts;
+    THashSet<ui64> Quarantine;
+
 public:
     /**
      * Calculates the number of the metadata pages occupied by the allocator.
@@ -292,6 +304,25 @@ public:
         TWriteContext& writeContext);
 
     /**
+     * Pins a storage page cluster for a reader which has looked it up and
+     * reads its pages without holding the lock under which the mapping can
+     * change. If the page cluster gets deallocated, it's not allocated again
+     * until it's unpinned, so the reader doesn't observe the data of another
+     * node. A page cluster may be pinned several times.
+     *
+     * @param storagePageClusterId - Storage page cluster.
+     */
+    void Pin(ui64 storagePageClusterId);
+
+    /**
+     * Unpins a storage page cluster pinned by Pin. A page cluster which is
+     * not pinned is ignored: the pins are dropped by Init.
+     *
+     * @param storagePageClusterId - Storage page cluster.
+     */
+    void Unpin(ui64 storagePageClusterId);
+
+    /**
      * Fills the page counts of the stats.
      *
      * @param stats - (out) Stats.
@@ -299,6 +330,9 @@ public:
      */
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
+
+private:
+    void ResetBits(const TVector<ui64>& bits, TWriteContext& writeContext);
 };
 
 }   // namespace NCloud::NFastShard
