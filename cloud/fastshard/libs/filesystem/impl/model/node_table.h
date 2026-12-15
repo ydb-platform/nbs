@@ -111,13 +111,13 @@ public:
         TWriteContext& writeContext,
         TNodeTableSlot* slot);
 
-    NProto::TError GetNodeForDestroy(
+    NProto::TError GetNodeForRelease(
         ui64 nodeId,
         TWriteContext& writeContext,
         TNodeTableSlot* slot,
         ui64* slotNo) const;
 
-    NProto::TError CollectOrphans(TVector<ui64>* nodeIds) const;
+    NProto::TError CollectNodesForCleanup(TVector<ui64>* nodeIds) const;
 
     NProto::TError GetNodeForLookup(
         ui64 nodeId,
