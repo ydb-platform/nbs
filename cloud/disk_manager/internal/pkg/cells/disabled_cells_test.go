@@ -204,3 +204,27 @@ func TestCellSelectorResolvesDisabledCell(t *testing.T) {
 	_, err = selector.ResolveCells("zone-c")
 	require.Error(t, err)
 }
+
+// A zone, whose cells are not available, is disabled only if all of them
+// are disabled.
+func TestCellSelectorFailsWithUnavailableCells(t *testing.T) {
+	ctx := newContext()
+	selector := cellSelector{
+		config: newCellsConfig(
+			cells_config.CellSelectionPolicy_FIRST_IN_CONFIG,
+		),
+		zonePolicy: zones.NewPolicy(&server_config.DisabledZonesConfig{
+			Zones:            []string{cellID1},
+			UnavailableZones: []string{cellID2},
+		}),
+	}
+
+	_, err := selector.selectCellForPlacementGroup(ctx, shardedZoneID)
+	require.True(t, zones.IsZoneError(err), "%v", err)
+	require.False(t, zones.IsDisabledError(err), "%v", err)
+
+	// Resources of a temporarily unavailable cell are still checked against
+	// the config: the cell is expected to stay there.
+	require.True(t, selector.ZoneContainsCell(shardedZoneID, cellID2))
+	require.False(t, selector.ZoneContainsCell(otherZoneID, cellID2))
+}

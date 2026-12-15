@@ -3,9 +3,12 @@ package nbs
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	private_protos "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos"
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -247,4 +250,130 @@ func (d *disabledZoneDeleter) logWarn(
 
 	format += fmt.Sprintf(": zone %v is disabled", d.zoneID)
 	logging.Warn(ctx, format, args...)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Deleter of a temporarily unavailable zone. The resources of such a zone
+// come back together with it, so a deletion is saved to the deletion queue
+// and is made after that. Methods succeed without calls to the zone, and the
+// task goes on with its metadata. A deletion never succeeds without being
+// saved.
+type unavailableZoneDeleter struct {
+	zoneID string
+	queue  zones.DeletionQueue
+}
+
+func (d *unavailableZoneDeleter) Delete(
+	ctx context.Context,
+	diskID string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindDisk,
+		ID:     diskID,
+	})
+}
+
+func (d *unavailableZoneDeleter) DeleteSync(
+	ctx context.Context,
+	diskID string,
+) error {
+
+	logging.Warn(
+		ctx,
+		"Waiting to delete disk %v: zone %v is unavailable",
+		diskID,
+		d.zoneID,
+	)
+	return errors.NewInterruptExecutionError()
+}
+
+func (d *unavailableZoneDeleter) DeleteWithFillGeneration(
+	ctx context.Context,
+	diskID string,
+	fillGeneration uint64,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID:  d.zoneID,
+		Kind:    zones.DeletionKindDisk,
+		ID:      diskID,
+		Payload: zones.DeletionPayload{FillGeneration: fillGeneration},
+	})
+}
+
+func (d *unavailableZoneDeleter) DeleteWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindDiskWithoutCopyFallback,
+		ID:     diskID,
+	})
+}
+
+func (d *unavailableZoneDeleter) DeleteCheckpoint(
+	ctx context.Context,
+	diskID string,
+	checkpointID string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindCheckpoint,
+		ID:     diskID + "/" + checkpointID,
+		Payload: zones.DeletionPayload{
+			ResourceID:   diskID,
+			CheckpointID: checkpointID,
+		},
+	})
+}
+
+func (d *unavailableZoneDeleter) DeletePlacementGroup(
+	ctx context.Context,
+	groupID string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindPlacementGroup,
+		ID:     groupID,
+	})
+}
+
+func (d *unavailableZoneDeleter) RemoveDisksFromPlacementGroup(
+	ctx context.Context,
+	saveState func() error,
+	groupID string,
+	placementPartitionIndex uint32,
+	disksToRemove []string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindPlacementGroupMembership,
+		ID:     groupID + "/" + strings.Join(disksToRemove, ","),
+		Payload: zones.DeletionPayload{
+			ResourceID:              groupID,
+			PlacementPartitionIndex: placementPartitionIndex,
+			DisksToRemove:           disksToRemove,
+		},
+	})
+}
+
+func (d *unavailableZoneDeleter) Unfreeze(
+	ctx context.Context,
+	saveState func() error,
+	diskID string,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindDiskUnfreeze,
+		ID:     diskID,
+	})
 }

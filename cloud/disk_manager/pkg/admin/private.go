@@ -834,6 +834,7 @@ func (c *getCheckpointSizeCmd) run() error {
 		ctx,
 		c.serverConfig.NbsConfig,
 		zones.NewPolicy(c.serverConfig.GetDisabledZonesConfig()),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

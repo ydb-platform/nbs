@@ -79,15 +79,17 @@ func (t *retireBaseDiskTask) Run(
 	// The request does not tell the zone of the base disk, but its overlay
 	// disks are in the same zone. In a disabled zone they are gone together
 	// with the base disk, so there is nothing to rebase and nothing to wait
-	// for.
+	// for. In a temporarily unavailable zone overlay disks can't be rebased
+	// until the zone comes back, and the task does not wait for that.
 	for _, info := range rebaseInfos {
 		zoneID := info.OverlayDisk.ZoneId
-		if t.zonePolicy.IsDisabled(zoneID) {
+		if !t.zonePolicy.IsAvailable(zoneID) {
 			logging.Warn(
 				ctx,
-				"Not retiring base disk %v: zone %v is disabled",
+				"Not retiring base disk %v: zone %v is %v",
 				baseDiskID,
 				zoneID,
+				t.zonePolicy.State(zoneID),
 			)
 			return nil
 		}
