@@ -132,6 +132,14 @@ THashTableIndexShardImpl::ReadData(NFileStore::NProto::TReadDataRequest request)
     }
 
     //
+    // Nothing to read. Needs to stay here after the handle lookup.
+    //
+
+    if (!request.GetLength()) {
+        return response;
+    }
+
+    //
     // The storage pages of the requested range, merged into groups of
     // consecutive pages. The holes are not read.
     //

@@ -2116,3 +2116,52 @@ TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
     EXPECT_EQ("fs0:100", request.GetFastshardId());
     EXPECT_EQ("fs0:100", request.GetHeaders().GetClientId());
 }
+
+TEST(HashTableIndexShardTest, ReadsZeroBytesAtUnalignedOffset)
+{
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    InitSession(*fx.Shard);
+
+    ui64 handle = 0;
+    {
+        TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName("file1");
+        request.SetFlags(
+            ProtoFlag(TCreateHandleRequest::E_CREATE) |
+            ProtoFlag(TCreateHandleRequest::E_READ) |
+            ProtoFlag(TCreateHandleRequest::E_WRITE));
+        request.SetMode(0644);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        handle = response.GetHandle();
+    }
+
+    {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = GenerateValidateData(8_KB, 1 /* seed */);
+        auto response = shard->WriteData(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    TReadDataRequest request;
+    request.SetHandle(handle);
+    request.SetOffset(3_KB);
+    request.SetLength(0);
+    auto response = shard->ReadData(request).GetValueSync();
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    ASSERT_TRUE(response.GetBuffer().empty());
+}
