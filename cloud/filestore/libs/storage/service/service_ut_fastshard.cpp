@@ -193,11 +193,12 @@ struct TTestFastShardFactory final: NFastShard::IFileSystemShardFactory
 
     TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
+        const TString& clientId,
         const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override
     {
-        Y_UNUSED(shardNo, generation);
+        Y_UNUSED(clientId, shardNo, generation);
 
         Configs[fileSystemId] = config.GetPersistentConfig();
         auto shard = std::make_shared<TTestFastShard>();

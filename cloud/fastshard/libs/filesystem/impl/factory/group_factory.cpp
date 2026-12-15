@@ -22,7 +22,7 @@ using NCloud::NFastShard::TStorageGroupConfig;
 ////////////////////////////////////////////////////////////////////////////////
 
 TResultOrError<IStorageGroupPtr> CreateStorageGroup(
-    const TString& fileSystemId,
+    const TString& clientId,
     const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config)
 {
     if (config.GetStorageGroups().empty()) {
@@ -44,7 +44,7 @@ TResultOrError<IStorageGroupPtr> CreateStorageGroup(
     }
 
     TStorageGroupConfig groupConfig;
-    groupConfig.ClientId = fileSystemId;
+    groupConfig.ClientId = clientId;
     if (config.GetRetryTotalTimeoutMs()) {
         groupConfig.RetryPolicy.TotalTimeout =
             TDuration::MilliSeconds(config.GetRetryTotalTimeoutMs());

@@ -856,6 +856,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         UNIT_ASSERT_VALUES_EQUAL(
             tabletConfig.BlockSize,
             shards->Created[0]->Config.GetPersistentConfig().GetPageSize());
+
+        // The client id should be unique for every created shard.
+        UNIT_ASSERT_VALUES_EQUAL(
+            TStringBuilder() << tabletConfig.FileSystemId << "-" << tabletId,
+            shards->Created[0]->ClientId);
     }
 
     TABLET_TEST_4K_ONLY(ShouldKeepExplicitFastShardPageSize)
