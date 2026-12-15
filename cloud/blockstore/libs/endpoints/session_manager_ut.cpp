@@ -1,6 +1,7 @@
 #include "session_manager.h"
 
 #include <cloud/blockstore/libs/cells/iface/cell_manager.h>
+#include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/session.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/dumpable.h>
@@ -28,6 +29,7 @@
 
 #include <util/generic/scope.h>
 
+#include <array>
 #include <atomic>
 
 namespace NCloud::NBlockStore::NServer {
@@ -90,6 +92,8 @@ struct TTestCellManager: public ICellManager
 
     TCreateConnectionHandler CreateConnectionHandler;
     std::atomic<ui32> DirectedLookups = 0;
+    std::function<TFuture<TVector<TCellDescribeResult>>(TString, TDuration)>
+        SearchVolumeHandler;
     ICellConnectionObserverPtr LastObserver;
     const IBlockStorePtr LocalService;
 
@@ -155,8 +159,9 @@ struct TTestCellManager: public ICellManager
         TString diskId,
         TDuration timeout) override
     {
-        Y_UNUSED(diskId);
-        Y_UNUSED(timeout);
+        if (SearchVolumeHandler) {
+            return SearchVolumeHandler(std::move(diskId), timeout);
+        }
         return NThreading::MakeFuture(TVector<NCells::TCellDescribeResult>());
     }
 
@@ -1474,6 +1479,383 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, result.GetError().GetCode());
         UNIT_ASSERT(describes > 1);
         UNIT_ASSERT_VALUES_EQUAL(0, f.TargetMounts.load());
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // An endpoint in A missed the handover from B to C and B is now absent.
+
+    struct TMountRecoveryFixture: TCellEndpointFixture
+    {
+        std::atomic_bool SourceMissing = false;
+        std::atomic<ui32> Searches = 0;
+
+        static TCellDescribeResult Location(
+            TString cell,
+            ECellDescribeStatus status)
+        {
+            return {.CellId = std::move(cell), .Status = status};
+        }
+
+        TMountRecoveryFixture()
+        {
+            NProto::TCellsConfig config;
+            config.SetCellsEnabled(true);
+            config.SetCellId("cell-a");
+            Cells->Config = std::make_shared<TCellsConfig>(std::move(config));
+
+            // Search uses the logical name, then Mount pins the returned name.
+            Discovery->DescribeVolumeHandler = [this](auto request)
+            {
+                NProto::TDescribeVolumeResponse response;
+                const auto& cell = request->GetHeaders().GetCellId();
+                const bool target = cell == "cell-c";
+                *response.MutableVolume() =
+                    Volume(target ? "disk" : SourceDisk);
+                response.SetCellId(target ? "cell-c" : "cell-b");
+                return MakeFuture(std::move(response));
+            };
+            Source->MountVolumeHandler = [this](auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL(SourceDisk, request->GetDiskId());
+                if (SourceMissing) {
+                    return MakeFuture<NProto::TMountVolumeResponse>(
+                        TErrorResponse(E_NOT_FOUND));
+                }
+                return MakeFuture(Mounted(SourceDisk, "source-session"));
+            };
+            Cells->SearchVolumeHandler = [this](TString disk, TDuration timeout)
+            {
+                UNIT_ASSERT_VALUES_EQUAL("disk", disk);
+                UNIT_ASSERT(timeout);
+                ++Searches;
+                return MakeFuture(TVector<TCellDescribeResult>{
+                    Location("cell-b", ECellDescribeStatus::NotFound),
+                    Location("cell-c", ECellDescribeStatus::Found)});
+            };
+        }
+
+        void LoseSource()
+        {
+            SourceMissing = true;
+            Scheduler->RunAllScheduledTasks();
+        }
+    };
+
+    Y_UNIT_TEST(ShouldRecoverSessionByOriginalLogicalDiskId)
+    {
+        for (const auto* physicalId: {"disk", "disk-copy"}) {
+            TMountRecoveryFixture fixture;
+            fixture.SourceDisk = physicalId;
+            fixture.Start();
+
+            // Remount must rediscover the original name even after aliasing.
+            fixture.LoseSource();
+            auto response = fixture.Read().GetValue(TDuration::Seconds(5));
+            UNIT_ASSERT_C(!HasError(response), response.GetError());
+            UNIT_ASSERT_VALUES_EQUAL(1, fixture.Searches.load());
+            UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetMounts.load());
+            UNIT_ASSERT_VALUES_EQUAL(0, fixture.SourceReads.load());
+            UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetReads.load());
+
+            // Unmount the retired session with its own id after I/O drains.
+            fixture.Scheduler->RunAllScheduledTasks();
+            UNIT_ASSERT(
+                fixture.SourceStopped.GetFuture().Wait(TDuration::Seconds(5)));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldHoldIOUntilRediscoveredSessionIsMounted)
+    {
+        TMountRecoveryFixture fixture;
+        auto started = NewPromise<void>();
+        auto mount = NewPromise<NProto::TMountVolumeResponse>();
+        fixture.Target->MountVolumeHandler = [&](auto)
+        {
+            started.TrySetValue();
+            return mount.GetFuture();
+        };
+        Y_DEFER {
+            mount.TrySetValue(fixture.Mounted("disk", "target-session"));
+        };
+        fixture.Start();
+        fixture.LoseSource();
+
+        // Do not complete pending I/O while the replacement mount is waiting.
+        auto read = fixture.Read();
+        started.GetFuture().GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT(!read.HasValue());
+        mount.SetValue(fixture.Mounted("disk", "target-session"));
+        auto response = read.GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(response), response.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetReads.load());
+    }
+
+    Y_UNIT_TEST(ShouldNotRediscoverPinnedCellOrOtherMountFailures)
+    {
+        // An explicitly selected cell and an authorization failure both
+        // prohibit fallback to another cell.
+        for (const bool pinned: {false, true}) {
+            TMountRecoveryFixture fixture;
+            if (pinned) {
+                fixture.Request.MutableHeaders()->SetCellId("cell-b");
+            }
+            fixture.Start();
+            if (!pinned) {
+                fixture.Source->MountVolumeHandler = [](auto)
+                {
+                    return MakeFuture<NProto::TMountVolumeResponse>(
+                        TErrorResponse(E_UNAUTHORIZED));
+                };
+            }
+            fixture.LoseSource();
+            auto response = fixture.Read().GetValue(TDuration::Seconds(3));
+            UNIT_ASSERT_VALUES_EQUAL(
+                pinned ? E_NOT_FOUND : E_UNAUTHORIZED,
+                response.GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, fixture.Searches.load());
+            UNIT_ASSERT_VALUES_EQUAL(0, fixture.TargetMounts.load());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectUncertainOrRecreatedPrincipal)
+    {
+        using EStatus = ECellDescribeStatus;
+        using TFixture = TMountRecoveryFixture;
+        struct TCase
+        {
+            TVector<TCellDescribeResult> Locations;
+            ui32 Expected;
+        };
+        const auto found = TFixture::Location("cell-c", EStatus::Found);
+        const TVector<TCase> cases = {
+            {{TFixture::Location("cell-b", EStatus::Found)}, E_NOT_FOUND},
+            {{TFixture::Location("cell-b", EStatus::NotFound)}, E_NOT_FOUND},
+            {{found, TFixture::Location("cell-d", EStatus::Found)}, E_REJECTED},
+            {{found, TFixture::Location("cell-d", EStatus::Unavailable)},
+             E_REJECTED},
+            {{TFixture::Location("cell-d", EStatus::Failed)}, E_REJECTED},
+            {{TFixture::Location("cell-c", EStatus::MigrationDestination)},
+             E_REJECTED}};
+
+        // An incomplete search or a recreated source cannot authorize a switch.
+        for (const auto& test: cases) {
+            TFixture fixture;
+            fixture.Cells->SearchVolumeHandler = [&](TString, TDuration)
+            {
+                return MakeFuture(test.Locations);
+            };
+            fixture.Start();
+            fixture.LoseSource();
+            auto response = fixture.Read().GetValue(TDuration::Seconds(3));
+            UNIT_ASSERT_VALUES_EQUAL(
+                test.Expected,
+                response.GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, fixture.TargetMounts.load());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotReplaceRecreatedEndpointDuringRediscovery)
+    {
+        TMountRecoveryFixture fixture;
+        auto started = NewPromise<void>();
+        auto search = NewPromise<TVector<TCellDescribeResult>>();
+        fixture.Cells->SearchVolumeHandler = [&](TString, TDuration)
+        {
+            started.TrySetValue();
+            return search.GetFuture();
+        };
+        Y_DEFER {
+            search.TrySetValue({});
+        };
+        fixture.Start();
+        fixture.LoseSource();
+        started.GetFuture().GetValue(TDuration::Seconds(3));
+
+        // Stop the endpoint while discovery is suspended.
+        const auto& path = fixture.Request.GetUnixSocketPath();
+        auto removed = fixture.Manager->RemoveSession(
+            MakeIntrusive<TCallContext>(),
+            path,
+            {});
+        auto absent = fixture.Manager->GetSession(
+            MakeIntrusive<TCallContext>(),
+            path,
+            {}).GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, absent.GetError().GetCode());
+        fixture.Session.reset();
+
+        // Recreate the same socket before releasing the stale search.
+        fixture.SourceMissing = false;
+        fixture.Start();
+        search.SetValue({TMountRecoveryFixture::Location(
+            "cell-c", ECellDescribeStatus::Found)});
+        auto error = removed.GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT_VALUES_EQUAL(0, fixture.TargetMounts.load());
+        const auto read = fixture.Read().GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_C(!HasError(read), read.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.SourceReads.load());
+    }
+
+    Y_UNIT_TEST(ShouldRecoverAnExactDiskIdInAnotherCell)
+    {
+        TMountRecoveryFixture fixture;
+        fixture.Request.MutableHeaders()->SetExactDiskIdMatch(true);
+        fixture.Start();
+
+        // Exact matching still allows the same physical name in another cell.
+        fixture.LoseSource();
+        auto response = fixture.Read().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(response), response.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetReads.load());
+    }
+
+    Y_UNIT_TEST(ShouldNotRecoverExactDiskIdToAnAlias)
+    {
+        TMountRecoveryFixture fixture;
+        fixture.Request.MutableHeaders()->SetExactDiskIdMatch(true);
+        fixture.Start();
+        fixture.Discovery->DescribeVolumeHandler = [](auto request)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(
+                "cell-c",
+                request->GetHeaders().GetCellId());
+            UNIT_ASSERT(request->GetHeaders().GetExactDiskIdMatch());
+            return MakeFuture<NProto::TDescribeVolumeResponse>(
+                TErrorResponse(E_NOT_FOUND));
+        };
+        fixture.LoseSource();
+        auto response = fixture.Read().GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, response.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, fixture.TargetMounts.load());
+    }
+
+    Y_UNIT_TEST(ShouldRecoverConcurrentEndpointsOfTheSameDisk)
+    {
+        TMountRecoveryFixture fixture;
+        auto started = NewPromise<void>();
+        std::array<TPromise<TVector<TCellDescribeResult>>, 2> searches = {
+            NewPromise<TVector<TCellDescribeResult>>(),
+            NewPromise<TVector<TCellDescribeResult>>()};
+        fixture.Cells->SearchVolumeHandler = [&](TString disk, TDuration)
+        {
+            UNIT_ASSERT_VALUES_EQUAL("disk", disk);
+            const auto index = fixture.Searches++;
+            UNIT_ASSERT(index < searches.size());
+            if (index == 1) {
+                started.TrySetValue();
+            }
+            return searches[index].GetFuture();
+        };
+        Y_DEFER {
+            for (auto& search: searches) {
+                search.TrySetValue({});
+            }
+        };
+        fixture.Start();
+        auto request = fixture.Request;
+        request.SetUnixSocketPath("second-recovery-socket");
+        request.SetClientId("second-client");
+        request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
+        auto second = fixture.Manager->CreateSession(
+            MakeIntrusive<TCallContext>(), request)
+            .GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_C(!HasError(second), second.GetError());
+        Y_DEFER {
+            fixture.Manager->RemoveSession(
+                MakeIntrusive<TCallContext>(), request.GetUnixSocketPath(), {})
+                .Wait(TDuration::Seconds(3));
+        };
+        fixture.LoseSource();
+        started.GetFuture().GetValue(TDuration::Seconds(3));
+        auto firstRead = fixture.Read();
+        auto secondRequest =
+            std::make_shared<NProto::TReadBlocksLocalRequest>();
+        secondRequest->SetDiskId("disk");
+        secondRequest->SetBlocksCount(1);
+        auto secondRead = second.GetResult().Session->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(), secondRequest);
+        for (auto& search: searches) {
+            search.SetValue({TMountRecoveryFixture::Location(
+                "cell-c", ECellDescribeStatus::Found)});
+        }
+        const auto firstResponse = firstRead.GetValue(TDuration::Seconds(5));
+        const auto secondResponse = secondRead.GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(firstResponse), firstResponse.GetError());
+        UNIT_ASSERT_C(!HasError(secondResponse), secondResponse.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(2, fixture.TargetReads.load());
+    }
+
+    Y_UNIT_TEST(ShouldNotRecoverANeighbourPinnedToTheSourceCell)
+    {
+        TMountRecoveryFixture fixture;
+        fixture.Start();
+        auto request = fixture.Request;
+        request.SetUnixSocketPath("pinned-neighbour");
+        request.SetClientId("pinned-client");
+        request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
+        request.MutableHeaders()->SetCellId("cell-b");
+        auto pinned = fixture.Manager->CreateSession(
+            MakeIntrusive<TCallContext>(), request).GetValueSync();
+        UNIT_ASSERT_C(!HasError(pinned), pinned.GetError());
+        Y_DEFER {
+            fixture.Manager->RemoveSession(
+                MakeIntrusive<TCallContext>(), request.GetUnixSocketPath(), {})
+                .Wait(TDuration::Seconds(3));
+        };
+        fixture.LoseSource();
+        auto recovered = fixture.Read().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(recovered), recovered.GetError());
+        auto read = std::make_shared<NProto::TReadBlocksLocalRequest>();
+        read->SetDiskId("disk");
+        read->SetBlocksCount(1);
+        auto response = pinned.GetResult().Session->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            read).GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, response.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetMounts.load());
+    }
+
+    Y_UNIT_TEST(ShouldNotRediscoverAnUninstalledReplacement)
+    {
+        TMountRecoveryFixture fixture;
+        fixture.Target->MountVolumeHandler = [&](auto)
+        {
+            ++fixture.TargetMounts;
+            return MakeFuture<NProto::TMountVolumeResponse>(
+                TErrorResponse(E_NOT_FOUND));
+        };
+        fixture.Start();
+        fixture.LoseSource();
+        auto response = fixture.Read().GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.Searches.load());
+        UNIT_ASSERT_VALUES_EQUAL(1, fixture.TargetMounts.load());
+    }
+
+    Y_UNIT_TEST(ShouldRejectGeometryChangeDuringRecoveryMount)
+    {
+        TMountRecoveryFixture f;
+        auto closed = NewPromise<void>();
+        f.Target->MountVolumeHandler = [&](auto)
+        {
+            auto mount = f.Mounted("disk", "target-session");
+            mount.MutableVolume()->SetBlockSize(8192);
+            return MakeFuture(std::move(mount));
+        };
+        f.Target->UnmountVolumeHandler = [&](auto)
+        {
+            closed.TrySetValue();
+            return MakeFuture(NProto::TUnmountVolumeResponse());
+        };
+
+        // The size changed after discovery. Discard the provisional session.
+        f.Start();
+        f.LoseSource();
+        auto read = f.Read().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, read.GetError().GetCode());
+        UNIT_ASSERT(closed.GetFuture().HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.TargetReads.load());
     }
 }
 

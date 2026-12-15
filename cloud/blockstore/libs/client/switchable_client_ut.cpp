@@ -231,7 +231,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             sessionSwitcher,
             PrimaryDiskId,
             client1,
-            {});   // cellId
+            {},   // cellId
+            {});   // mountRecoveryHandler
 
         Check<NProto::TReadBlocksRequest, NProto::TReadBlocksResponse>(
             client1,
@@ -282,7 +283,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             sessionSwitcher,
             PrimaryDiskId,
             client1,
-            {});   // cellId
+            {},   // cellId
+            {});   // mountRecoveryHandler
 
         // Disable request forwarding
         switchableClient->BeforeSwitching();
@@ -371,7 +373,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             sessionSwitcher,
             PrimaryDiskId,
             client1,
-            {});   // cellId
+            {},   // cellId
+            {});   // mountRecoveryHandler
 
         switchableClient->BeforeSwitching();
 
@@ -429,7 +432,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             sessionSwitcher,
             PrimaryDiskId,
             client1,
-            {});   // cellId
+            {},   // cellId
+            {});   // mountRecoveryHandler
 
         {
             // Switch client to secondary client.
@@ -505,7 +509,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             sessionSwitcher,
             PrimaryDiskId,
             client1,
-            {});   // cellId
+            {},   // cellId
+            {});   // mountRecoveryHandler
 
         size_t sessionNum = 0;
         bool setPrincipalDisk = false;
@@ -578,7 +583,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             switcher,
             "disk",
             service,
-            "cell-a");
+            "cell-a",
+            {});   // mountRecoveryHandler
         auto request = std::make_shared<NProto::TMountVolumeRequest>();
         request->SetDiskId("disk");
         client->MountVolume(MakeIntrusive<TCallContext>(), request).GetValue();
@@ -587,6 +593,48 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
         UNIT_ASSERT_VALUES_EQUAL("disk", switcher->NewDiskId);
         UNIT_ASSERT_VALUES_EQUAL("cell-a", switcher->CellId);
         UNIT_ASSERT_VALUES_EQUAL("cell-b", switcher->NewCellId);
+    }
+
+    Y_UNIT_TEST(ShouldWaitForMountRecoveryBeforeReturningTheResponse)
+    {
+        auto service = std::make_shared<TTestService>();
+        service->MountVolumeHandler = [](auto)
+        {
+            return MakeFuture<NProto::TMountVolumeResponse>(
+                TErrorResponse(E_NOT_FOUND));
+        };
+        auto recovery = NewPromise<NProto::TMountVolumeResponse>();
+        auto context = MakeIntrusive<TCallContext>();
+        ui32 calls = 0;
+        auto client = CreateSwitchableClient(
+            CreateLoggingService("console"),
+            {},
+            "disk",
+            service,
+            "cell-b",
+            [&](TCallContextPtr callContext,
+                NProto::TMountVolumeResponse response)
+            {
+                UNIT_ASSERT(context == callContext);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    E_NOT_FOUND,
+                    response.GetError().GetCode());
+                ++calls;
+                return recovery.GetFuture();
+            });
+
+        // The original mount must wait for recovery.
+        auto request = std::make_shared<NProto::TMountVolumeRequest>();
+        auto result = client->MountVolume(context, request);
+        UNIT_ASSERT_VALUES_EQUAL(1, calls);
+        UNIT_ASSERT(!result.HasValue());
+
+        NProto::TMountVolumeResponse mounted;
+        mounted.SetSessionId("recovered-session");
+        recovery.SetValue(mounted);
+        UNIT_ASSERT_VALUES_EQUAL(
+            "recovered-session",
+            result.GetValue(TDuration::Seconds(5)).GetSessionId());
     }
 }
 

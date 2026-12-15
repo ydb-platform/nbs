@@ -106,6 +106,7 @@ private:
     const ISessionSwitcherWeakPtr SessionSwitcher;
     const TClientInfo PrimaryClientInfo;
     const TString PrimaryCellId;
+    const TMountVolumeRecoveryHandler MountRecoveryHandler;
     TClientInfo SecondaryClientInfo;
 
     // BeforeSwitching() sets the WillSwitchToSecondary to true. After that,
@@ -128,7 +129,8 @@ public:
         ISessionSwitcherWeakPtr sessionSwitcher,
         TString diskId,
         IBlockStorePtr client,
-        TString cellId)
+        TString cellId,
+        TMountVolumeRecoveryHandler mountRecoveryHandler)
         : Log(logging->CreateLog("BLOCKSTORE_CLIENT"))
         , SessionSwitcher(std::move(sessionSwitcher))
         , PrimaryClientInfo(
@@ -136,6 +138,7 @@ public:
                .DiskId = std::move(diskId),
                .SessionId = {}})
         , PrimaryCellId(std::move(cellId))
+        , MountRecoveryHandler(std::move(mountRecoveryHandler))
     {}
 
     void BeforeSwitching() override
@@ -290,8 +293,21 @@ private:
     {
         TFuture<NProto::TMountVolumeResponse> future =
             PrimaryClientInfo.Client->MountVolume(
-                std::move(callContext),
+                callContext,
                 std::move(request));
+
+        if (MountRecoveryHandler) {
+            future = future.Apply(
+                [callContext = std::move(callContext),
+                 recover = MountRecoveryHandler](const auto& result) mutable
+                {
+                    const auto& response = result.GetValue();
+                    if (HasError(response)) {
+                        return recover(std::move(callContext), response);
+                    }
+                    return result;
+                });
+        }
 
         return future.Subscribe(
             [sessionSwitcher = SessionSwitcher, cellId = PrimaryCellId]   //
@@ -345,14 +361,16 @@ ISwitchableBlockStorePtr CreateSwitchableClient(
     ISessionSwitcherWeakPtr sessionSwitcher,
     TString diskId,
     IBlockStorePtr client,
-    TString cellId)
+    TString cellId,
+    TMountVolumeRecoveryHandler mountRecoveryHandler)
 {
     return std::make_shared<TSwitchableBlockStore>(
         std::move(logging),
         std::move(sessionSwitcher),
         std::move(diskId),
         std::move(client),
-        std::move(cellId));
+        std::move(cellId),
+        std::move(mountRecoveryHandler));
 }
 
 TSessionSwitchingGuardPtr CreateSessionSwitchingGuard(
