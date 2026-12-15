@@ -51,7 +51,8 @@ TDuration GetCriticalEventsInitialPublishDelay();
 // the initial delay. Call without concurrent reporting or initialization.
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 
-// Publish buffered counts once the initial delay has elapsed.
+// Start the initial delay on the first update after attaching the root.
+// Publish buffered counts once the delay has elapsed.
 // The standard statistics updater calls this on each update.
 void UpdateCriticalEventsCounters();
 
