@@ -55,6 +55,7 @@ using TCritEventParams =
     xxx(InvalidBlobCompressionCodec)                                           \
     xxx(InvalidBlobCompressionSettings)                                        \
     xxx(MappedDeviceResumeError)                                               \
+    xxx(EncryptorGeneratedZeroBlock)                                           \
     // BLOCKSTORE_CRITICAL_EVENTS
 
 #define BLOCKSTORE_DISK_AGENT_CRITICAL_EVENTS(xxx)                             \
