@@ -78,6 +78,7 @@ func (t *createSnapshotFromDiskTask) run(
 		CreatingAt:    time.Now(),
 		CreatedBy:     "", // TODO: extract CreatedBy from execCtx.
 		Encryption:    diskParams.EncryptionDesc,
+		Durability:    t.request.Durability,
 	})
 	if err != nil {
 		return "", err

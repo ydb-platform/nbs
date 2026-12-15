@@ -114,3 +114,73 @@ func TestCreateSnapshotUseProxyOverlayDiskZoneBlacklist(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateSnapshotPassesDurability(t *testing.T) {
+	testCases := []struct {
+		durability         api.SnapshotDurability
+		expectedDurability types.SnapshotDurability
+	}{
+		{
+			durability:         api.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT,
+			expectedDurability: types.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT,
+		},
+		{
+			durability:         api.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD,
+			expectedDurability: types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD,
+		},
+		{
+			durability:         api.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH,
+			expectedDurability: types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.durability.String(), func(t *testing.T) {
+			ctx := context.Background()
+			scheduler := tasks_mocks.NewSchedulerMock()
+
+			scheduler.On(
+				"ScheduleTask",
+				ctx,
+				"snapshots.CreateSnapshotFromDisk",
+				"",
+				mock.MatchedBy(func(request *protos.CreateSnapshotFromDiskRequest) bool {
+					return request.Durability == testCase.expectedDurability
+				}),
+			).Return("snapshot-task", nil).Once()
+
+			service := NewService(scheduler, &config.SnapshotsConfig{})
+			_, err := service.CreateSnapshot(ctx, &api.CreateSnapshotRequest{
+				Src: &api.DiskId{
+					ZoneId: "zone",
+					DiskId: "disk",
+				},
+				SnapshotId: "snapshot",
+				FolderId:   "folder",
+				Durability: testCase.durability,
+			})
+			require.NoError(t, err)
+			scheduler.AssertExpectations(t)
+		})
+	}
+}
+
+func TestCreateSnapshotRejectsUnknownDurability(t *testing.T) {
+	ctx := context.Background()
+	scheduler := tasks_mocks.NewSchedulerMock()
+
+	service := NewService(scheduler, &config.SnapshotsConfig{})
+	_, err := service.CreateSnapshot(ctx, &api.CreateSnapshotRequest{
+		Src: &api.DiskId{
+			ZoneId: "zone",
+			DiskId: "disk",
+		},
+		SnapshotId: "snapshot",
+		FolderId:   "folder",
+		Durability: api.SnapshotDurability(100),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unknown snapshot durability")
+	// Nothing is scheduled.
+	require.Empty(t, scheduler.Calls)
+}
