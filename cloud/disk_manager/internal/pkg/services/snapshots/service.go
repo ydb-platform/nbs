@@ -16,6 +16,27 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func prepareSnapshotDurability(
+	durability disk_manager.SnapshotDurability,
+) (types.SnapshotDurability, error) {
+
+	switch durability {
+	case disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT:
+		return types.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT, nil
+	case disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD:
+		return types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD, nil
+	case disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH:
+		return types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH, nil
+	default:
+		return 0, common.NewInvalidArgumentError(
+			"unknown snapshot durability %v",
+			durability,
+		)
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type service struct {
 	taskScheduler tasks.Scheduler
 	config        *config.SnapshotsConfig
@@ -35,6 +56,11 @@ func (s *service) CreateSnapshot(
 			"some of parameters are empty, req=%v",
 			req,
 		)
+	}
+
+	durability, err := prepareSnapshotDurability(req.Durability)
+	if err != nil {
+		return "", err
 	}
 
 	rand.Seed(time.Now().UnixNano())
@@ -59,6 +85,7 @@ func (s *service) CreateSnapshot(
 			UseS3:                            useS3,
 			UseProxyOverlayDisk:              useProxyOverlayDisk,
 			RetryBrokenDRBasedDiskCheckpoint: s.config.GetRetryBrokenDRBasedDiskCheckpoint(),
+			Durability:                       durability,
 		},
 	)
 }

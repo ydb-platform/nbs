@@ -26,6 +26,18 @@ enum PlacementStrategy {
     PLACEMENT_STRATEGY_PARTITION = 1;
 }
 
+// These values are stored in DB, do not shuffle them around.
+enum SnapshotDurability {
+    // Taken from the configuration: the folder of the snapshot decides
+    // whether it is backed up.
+    SNAPSHOT_DURABILITY_DEFAULT = 0;
+    // Stored in the primary storage only; never backed up.
+    SNAPSHOT_DURABILITY_STANDARD = 1;
+    // Stored in the primary storage and copied to the backup storage, whatever
+    // the folder.
+    SNAPSHOT_DURABILITY_HIGH = 2;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 enum EncryptionMode {

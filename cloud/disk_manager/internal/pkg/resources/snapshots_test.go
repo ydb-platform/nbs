@@ -578,6 +578,130 @@ func TestSnapshotsBackupQueuesNewReadySnapshotsOfAllFoldersWithWildcard(
 	}, queue)
 }
 
+func TestSnapshotsBackupFollowsDurabilityOfSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	// Backups are configured for the folder "backed" only.
+	storage := newStorage(t, ctx, db)
+
+	standard := types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD
+	high := types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH
+	byDefault := types.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT
+
+	testCases := []struct {
+		id         string
+		folderID   string
+		durability types.SnapshotDurability
+		queued     bool
+	}{
+		{"backed_default", "backed", byDefault, true},
+		{"backed_standard", "backed", standard, false},
+		{"backed_high", "backed", high, true},
+		{"other_default", "other", byDefault, false},
+		{"other_standard", "other", standard, false},
+		{"other_high", "other", high, true},
+	}
+
+	var expected []SnapshotBackupRequest
+	for _, testCase := range testCases {
+		snapshot := SnapshotMeta{
+			ID:       testCase.id,
+			FolderID: testCase.folderID,
+			Disk: &types.Disk{
+				ZoneId: "zone",
+				DiskId: "disk",
+			},
+			CreateRequest: &wrappers.UInt64Value{
+				Value: 1,
+			},
+			CreateTaskID: "create_" + testCase.id,
+			CreatingAt:   time.Now(),
+			CreatedBy:    "user",
+			Durability:   testCase.durability,
+		}
+
+		created, err := storage.CreateSnapshot(ctx, snapshot)
+		require.NoError(t, err)
+		require.Equal(t, testCase.durability, created.Durability)
+
+		err = storage.SnapshotCreated(ctx, snapshot.ID, "checkpoint", time.Now(), 0, 0)
+		require.NoError(t, err)
+
+		// The durability is kept with the snapshot when it becomes ready.
+		meta, err := storage.GetSnapshotMeta(ctx, snapshot.ID)
+		require.NoError(t, err)
+		require.True(t, meta.Ready)
+		require.Equal(t, testCase.durability, meta.Durability)
+
+		if testCase.queued {
+			expected = append(expected, SnapshotBackupRequest{
+				SnapshotID: snapshot.ID,
+				BackupID:   snapshot.CreateTaskID,
+			})
+		}
+	}
+
+	queue, err := storage.ListSnapshotsToBackup(ctx, 10)
+	require.NoError(t, err)
+	require.ElementsMatch(t, expected, queue)
+
+	// A snapshot of the standard durability is not queued by request either.
+	err = storage.EnqueueSnapshotBackup(ctx, "other_standard", "backup")
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+
+	queue, err = storage.ListSnapshotsToBackup(ctx, 10)
+	require.NoError(t, err)
+	require.ElementsMatch(t, expected, queue)
+
+	// The deletion of such a snapshot is the same as of any other.
+	deleted, err := storage.DeleteSnapshot(
+		ctx,
+		"other_standard",
+		"delete",
+		time.Now(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, standard, deleted.Durability)
+}
+
+func TestSnapshotsCreateSnapshotOfHighDurabilityRequiresConfiguredBackups(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	withoutBackups := *newStorage(t, ctx, db).(*storageYDB)
+	withoutBackups.backupEnabled = false
+
+	snapshot := SnapshotMeta{
+		ID:            "snapshot",
+		FolderID:      "folder",
+		Disk:          &types.Disk{ZoneId: "zone", DiskId: "disk"},
+		CreateRequest: &wrappers.UInt64Value{Value: 1},
+		CreateTaskID:  "create",
+		CreatingAt:    time.Now(),
+		Durability:    types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH,
+	}
+
+	_, err = withoutBackups.CreateSnapshot(ctx, snapshot)
+	require.True(t, errors.Is(err, errors.NewEmptyNonCancellableError()))
+
+	// Nothing is left of the rejected snapshot.
+	meta, err := withoutBackups.GetSnapshotMeta(ctx, snapshot.ID)
+	require.NoError(t, err)
+	require.Nil(t, meta)
+}
+
 func newSnapshotBackupTestStorage(t *testing.T) (context.Context, Storage) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(newContext())
