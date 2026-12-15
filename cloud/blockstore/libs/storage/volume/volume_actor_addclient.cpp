@@ -46,9 +46,8 @@ std::unique_ptr<TEvVolume::TEvAddClientResponse> CreateAddClientResponse(
     response->Record.SetVolumeClientMigrationInProgress(volumeClientMigrationInProgress);
     response->Record.SetTabletHost(FQDNHostName());
 
-    const auto& volumeConfig = state.GetMeta().GetVolumeConfig();
     auto* volumeInfo = response->Record.MutableVolume();
-    VolumeConfigToVolume(volumeConfig, state.GetPrincipalDiskId(), *volumeInfo);
+    state.FillVolumeConfig(*volumeInfo);
     volumeInfo->SetInstanceId(std::move(instanceId));
     state.FillDeviceInfo(*volumeInfo);
 

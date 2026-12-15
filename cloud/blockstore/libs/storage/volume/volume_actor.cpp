@@ -490,10 +490,7 @@ void TVolumeActor::DoRegisterVolume(
     Y_DEBUG_ABORT_UNLESS(diskId);
 
     NProto::TVolume volume;
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        volume);
+    State->FillVolumeConfig(volume);
 
     if (State->GetDiskId() != diskId) {
         // Handle shadow disk.
@@ -562,10 +559,7 @@ void TVolumeActor::DoUnregisterVolume(
 void TVolumeActor::SendVolumeConfigUpdated(const TActorContext& ctx)
 {
     NProto::TVolume volume;
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        volume);
+    State->FillVolumeConfig(volume);
     {
         auto request = std::make_unique<TEvService::TEvVolumeConfigUpdated>(
             State->GetDiskId(),
