@@ -37,6 +37,8 @@ func WithRequestTimeout(
 	timeout time.Duration,
 ) context.Context {
 
+	// A non-positive value leaves the context unchanged: an existing override
+	// is preserved; otherwise the client uses its configured default.
 	if timeout <= 0 {
 		return ctx
 	}

@@ -33,27 +33,36 @@ func (f *factory) HasZone(zoneID string) bool {
 	return ok
 }
 
-func parseFilestoreControlRequestsTimeout(value string) (time.Duration, error) {
-	if value == "" {
-		return 0, nil
-	}
-
+func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {
 	timeout, err := time.ParseDuration(value)
 	if err != nil {
-		return 0, fmt.Errorf(
-			"invalid FilestoreControlRequestsTimeout %q: %w",
-			value,
-			err,
-		)
+		return 0, fmt.Errorf("invalid %s %q: %w", name, value, err)
 	}
 	if timeout < 0 {
-		return 0, fmt.Errorf(
-			"FilestoreControlRequestsTimeout %q must be non-negative",
-			value,
-		)
+		return 0, fmt.Errorf("%s %q must be non-negative", name, value)
 	}
 
 	return timeout, nil
+}
+
+func ValidateClientTimeouts(config *nfs_config.ClientConfig) error {
+	if _, err := parseNonNegativeTimeout(
+		"DurableClientTimeout",
+		config.GetDurableClientTimeout(),
+	); err != nil {
+		return err
+	}
+	if _, err := parseNonNegativeTimeout(
+		"GrpcClientTimeout",
+		config.GetGrpcClientTimeout(),
+	); err != nil {
+		return err
+	}
+	_, err := parseNonNegativeTimeout(
+		"FilestoreControlRequestsTimeout",
+		config.GetFilestoreControlRequestsTimeout(),
+	)
+	return err
 }
 
 func (f *factory) NewClient(
@@ -77,19 +86,22 @@ func (f *factory) NewClient(
 		)
 	}
 
-	durableClientTimeout, err := time.ParseDuration(
+	durableClientTimeout, err := parseNonNegativeTimeout(
+		"DurableClientTimeout",
 		f.config.GetDurableClientTimeout(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	grpcClientTimeout, err := time.ParseDuration(
+	grpcClientTimeout, err := parseNonNegativeTimeout(
+		"GrpcClientTimeout",
 		f.config.GetGrpcClientTimeout(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	filestoreControlRequestsTimeout, err := parseFilestoreControlRequestsTimeout(
+	filestoreControlRequestsTimeout, err := parseNonNegativeTimeout(
+		"FilestoreControlRequestsTimeout",
 		f.config.GetFilestoreControlRequestsTimeout(),
 	)
 	if err != nil {

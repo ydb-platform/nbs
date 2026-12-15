@@ -23,19 +23,6 @@ func createTestGrpcClient(port string, creds *ClientCredentials) (ClientIface, e
 	)
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
-func TestPing(t *testing.T) {
-	port := os.Getenv("NFS_SERVER_PORT")
-	grpcClient, err := createTestGrpcClient(port, nil)
-	assert.NoError(t, err)
-
-	_, err = grpcClient.Ping(context.TODO(), &protos.TPingRequest{})
-	assert.NoError(t, err)
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 func createTestGrpcEndpointClient(port string, creds *ClientCredentials) (EndpointClientIface, error) {
 	return NewGrpcEndpointClient(
 		&GrpcClientOpts{
@@ -44,35 +31,6 @@ func createTestGrpcEndpointClient(port string, creds *ClientCredentials) (Endpoi
 		},
 		NewStderrLog(LOG_DEBUG),
 	)
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-func TestListEndpoints(t *testing.T) {
-	port := os.Getenv("NFS_VHOST_PORT")
-	grpcClient, err := createTestGrpcEndpointClient(port, nil)
-	assert.NoError(t, err)
-
-	_, err = grpcClient.ListEndpoints(context.TODO(), &protos.TListEndpointsRequest{})
-	assert.NoError(t, err)
-}
-
-func TestGrpcRequestTimeoutOverride(t *testing.T) {
-	defaultTimeout := 20 * time.Second
-	client := &grpcClient{
-		logger:  NewStderrLog(LOG_DEBUG),
-		timeout: defaultTimeout,
-	}
-	testRequestTimeoutOverride(t, client.executeRequest)
-}
-
-func TestGrpcEndpointRequestTimeoutOverride(t *testing.T) {
-	defaultTimeout := 20 * time.Second
-	client := &grpcEndpointClient{
-		logger:  NewStderrLog(LOG_DEBUG),
-		timeout: defaultTimeout,
-	}
-	testRequestTimeoutOverride(t, client.executeRequest)
 }
 
 func testRequestTimeoutOverride(
@@ -170,6 +128,55 @@ func testRequestTimeoutOverride(
 			}
 		})
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestPing(t *testing.T) {
+	port := os.Getenv("NFS_SERVER_PORT")
+	grpcClient, err := createTestGrpcClient(port, nil)
+	assert.NoError(t, err)
+
+	_, err = grpcClient.Ping(context.TODO(), &protos.TPingRequest{})
+	assert.NoError(t, err)
+}
+
+func TestListEndpoints(t *testing.T) {
+	port := os.Getenv("NFS_VHOST_PORT")
+	grpcClient, err := createTestGrpcEndpointClient(port, nil)
+	assert.NoError(t, err)
+
+	_, err = grpcClient.ListEndpoints(context.TODO(), &protos.TListEndpointsRequest{})
+	assert.NoError(t, err)
+}
+
+func TestGrpcRequestTimeoutOverride(t *testing.T) {
+	defaultTimeout := 20 * time.Second
+	client := &grpcClient{
+		logger:  NewStderrLog(LOG_DEBUG),
+		timeout: defaultTimeout,
+	}
+	testRequestTimeoutOverride(t, client.executeRequest)
+}
+
+func TestGrpcEndpointRequestTimeoutOverride(t *testing.T) {
+	defaultTimeout := 20 * time.Second
+	client := &grpcEndpointClient{
+		logger:  NewStderrLog(LOG_DEBUG),
+		timeout: defaultTimeout,
+	}
+	testRequestTimeoutOverride(t, client.executeRequest)
+}
+
+func TestRequestTimeoutOverrideMissingKeyUsesDefault(t *testing.T) {
+	defaultTimeout := 20 * time.Second
+	ctx := context.Background()
+	assert.Nil(t, ctx.Value(requestTimeoutKey{}))
+	assert.Equal(
+		t,
+		defaultTimeout,
+		getRequestTimeout(ctx, defaultTimeout),
+	)
 }
 
 func TestRequestTimeoutOverridePreservesParent(t *testing.T) {

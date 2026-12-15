@@ -21,6 +21,7 @@ message ClientConfig {
     optional string RefreshCertsPeriod = 7 [default = "0s"];
     // Timeout for FileStore create, resize and destroy requests. Replaces both
     // GrpcClientTimeout and DurableClientTimeout, so a stalled attempt can use
-    // up the whole budget without a retry. Zero or unset: defaults are used.
-    optional string FilestoreControlRequestsTimeout = 8;
+    // up the whole budget without a retry. Zero timeout uses the existing
+    // client defaults.
+    optional string FilestoreControlRequestsTimeout = 8 [default = "0s"];
 }

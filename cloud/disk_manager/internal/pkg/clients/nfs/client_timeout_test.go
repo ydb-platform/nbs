@@ -13,10 +13,14 @@ import (
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 )
 
+////////////////////////////////////////////////////////////////////////////////
+
 const (
 	testDefaultTimeout  = 10 * time.Second
 	testExtendedTimeout = 2 * time.Minute
 )
+
+////////////////////////////////////////////////////////////////////////////////
 
 type recordingFileStoreClient struct {
 	nfs_client.ClientIface
@@ -60,6 +64,8 @@ func (c *recordingFileStoreClient) ResizeFileStore(
 	return &protos.TResizeFileStoreResponse{}, nil
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
 func newControlTimeoutTestClient() (*client, *recordingFileStoreClient) {
 	recording := &recordingFileStoreClient{}
 	durable := nfs_client.NewDurableClient(
@@ -92,6 +98,8 @@ func requireRequestDeadline(
 	require.False(t, deadline.Before(started.Add(timeout)))
 	require.False(t, deadline.After(finished.Add(timeout)))
 }
+
+////////////////////////////////////////////////////////////////////////////////
 
 func TestCreateUsesControlRequestTimeout(t *testing.T) {
 	c, recording := newControlTimeoutTestClient()
