@@ -144,6 +144,7 @@ NbsConfig: <
     RootCertsFile: "{root_certs_file}"
     GrpcKeepAlive: <>
     UseGZIPCompression: true
+    DiscoveryClientUseRand2Balancing: {nbs_client_use_rand2_balancing}
 >
 CellsConfig: <
     CellSelectionPolicy: {cell_selection_policy}
@@ -383,6 +384,7 @@ NbsConfig: <
     UseGZIPCompression: true
     SessionRediscoverPeriodMin: "20s"
     SessionRediscoverPeriodMax: "30s"
+    DiscoveryClientUseRand2Balancing: {nbs_client_use_rand2_balancing}
 >
 {nfs_config}
 LoggingConfig: <
@@ -613,6 +615,7 @@ class DiskManagerLauncher:
         released_slot_expiration_timeout="100s",
         # Controlplane only, the proto default is used when None.
         backup_schedule_interval=None,
+        nbs_client_use_rand2_balancing=False,
         # Appended to the server config before the database is initialized.
         extra_config="",
     ):
@@ -665,6 +668,7 @@ class DiskManagerLauncher:
                         s3_credentials_file=s3_credentials_file,
                     ),
                     proxy_overlay_disk_id_prefix=proxy_overlay_disk_id_prefix,
+                    nbs_client_use_rand2_balancing="true" if nbs_client_use_rand2_balancing else "false",
                     dataplane_ydb_port=dataplane_ydb_port if dataplane_ydb_port is not None else ydb_port,
                     snapshot_collection_timeout=snapshot_collection_timeout,
                     migration_config="" if migration_dst_ydb_port is None else MIGRATION_CONFIG_TEMPLATE.format(
@@ -728,6 +732,7 @@ class DiskManagerLauncher:
                     proxy_overlay_disk_id_prefix=proxy_overlay_disk_id_prefix,
                     creation_and_deletion_allowed_only_for_disks_with_id_prefix=creation_and_deletion_allowed_only_for_disks_with_id_prefix,
                     disable_disk_registry_based_disks="true" if disable_disk_registry_based_disks else "false",
+                    nbs_client_use_rand2_balancing="true" if nbs_client_use_rand2_balancing else "false",
                     use_s3_percentage="0" if s3_port is None else "100",
                     retry_broken_disk_registry_based_disk_checkpoint=retry_broken_disk_registry_based_disk_checkpoint,
                     cell_selection_policy=cell_selection_policy,

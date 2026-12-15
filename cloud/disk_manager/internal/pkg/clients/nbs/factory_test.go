@@ -3,6 +3,7 @@ package nbs
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +27,15 @@ const testZoneID = "zone-a"
 type blockStoreServiceMock struct {
 	nbs_grpc.UnimplementedTBlockStoreServiceServer
 	mock.Mock
+	pingCount atomic.Int64
 }
 
 func (s *blockStoreServiceMock) Ping(
 	ctx context.Context,
 	req *protos.TPingRequest,
 ) (*protos.TPingResponse, error) {
+
+	s.pingCount.Add(1)
 
 	args := s.Called(ctx, req)
 	res, _ := args.Get(0).(*protos.TPingResponse)
@@ -206,4 +210,58 @@ func TestConfiguredGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
 		proto.String("40s"),
 		40*time.Second,
 	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Creates a factory for a mock of blockstore service and returns the mock.
+// The factory doesn't send any requests.
+func newFactoryForBlockStoreServiceMock(
+	t *testing.T,
+	discoveryClientUseRand2Balancing *bool,
+) *blockStoreServiceMock {
+
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	service, endpoint := startBlockStoreServiceMock(t)
+
+	_, err := NewFactory(
+		ctx,
+		&nbs_config.ClientConfig{
+			Zones: map[string]*nbs_config.Zone{
+				testZoneID: {Endpoints: []string{endpoint}},
+			},
+			Insecure:                         proto.Bool(true),
+			DiscoveryClientUseRand2Balancing: discoveryClientUseRand2Balancing,
+		},
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	require.NoError(t, err)
+
+	return service
+}
+
+func TestDiscoveryClientUseRand2Balancing(t *testing.T) {
+	service := newFactoryForBlockStoreServiceMock(t, proto.Bool(true))
+
+	// Rand2 balancing pings the endpoints in the background, so the ping
+	// comes without any request.
+	for service.pingCount.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDiscoveryClientDoesNotUseRand2BalancingByDefault(t *testing.T) {
+	service := newFactoryForBlockStoreServiceMock(
+		t,
+		nil, // discoveryClientUseRand2Balancing
+	)
+
+	require.Never(t, func() bool {
+		return service.pingCount.Load() != 0
+	}, 100*time.Millisecond, 10*time.Millisecond)
 }

@@ -7,6 +7,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/blockstore/tests/recipes/fake-root-kms/recipe.inc)
 SET_APPEND(RECIPE_ARGS --nemesis)
 SET_APPEND(RECIPE_ARGS --disk-agent-count 5)
 SET_APPEND(RECIPE_ARGS --encryption)
+SET_APPEND(RECIPE_ARGS --nbs-client-use-rand2-balancing)
 INCLUDE(${ARCADIA_ROOT}/cloud/disk_manager/internal/pkg/facade/testcommon/common.inc)
 
 GO_XTEST_SRCS(

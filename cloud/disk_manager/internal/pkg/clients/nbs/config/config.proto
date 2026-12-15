@@ -42,4 +42,8 @@ message ClientConfig {
     // ServerRequestTimeout, such as session reads and writes, also pass it to
     // the server as their timeout.
     optional string GrpcClientTimeout = 17 [default = "30s"];
+    // Makes discovery client pick the less loaded of two random endpoints for
+    // every discovery ("power of two choices"), instead of sticking to the
+    // endpoint that answers a ping first.
+    optional bool DiscoveryClientUseRand2Balancing = 18;
 }
