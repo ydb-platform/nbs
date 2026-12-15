@@ -280,6 +280,7 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
             } else if (blob.BlobId.GetHash()
                     % Config->GetBlobCompressionRate() == 0)
             {
+                // TODO (#8547) split measurements and real compression
                 MeasureCompression(ctx, blobContent);
             }
         }
@@ -338,6 +339,7 @@ void TCompactionActor::CompressBlob(
     CompressionStats.CompressedBytes +=
         keepCompressed ? compressed.Content.size() : blobContent.size();
     CompressionStats.CompressedBytesCalculated += calculatedSize;
+    // TODO (#8547) split measurements and real compression
     if (Config->GetBlobCompressionRate() == 1) {
         CompressionStats.ZeroBytes += Count(blobContent, '\0');
     }
