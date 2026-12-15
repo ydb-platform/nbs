@@ -200,6 +200,11 @@ type PrivateClient interface {
 		req *api.DeletePoolRequest,
 	) (*disk_manager.Operation, error)
 
+	DisableZone(
+		ctx context.Context,
+		req *api.DisableZoneRequest,
+	) (*disk_manager.Operation, error)
+
 	ListDisks(
 		ctx context.Context,
 		req *api.ListDisksRequest,
@@ -360,6 +365,14 @@ func (c *privateClient) DeletePool(
 ) (*disk_manager.Operation, error) {
 
 	return c.privateServiceClient.DeletePool(ctx, req)
+}
+
+func (c *privateClient) DisableZone(
+	ctx context.Context,
+	req *api.DisableZoneRequest,
+) (*disk_manager.Operation, error) {
+
+	return c.privateServiceClient.DisableZone(ctx, req)
 }
 
 func (c *privateClient) ListDisks(

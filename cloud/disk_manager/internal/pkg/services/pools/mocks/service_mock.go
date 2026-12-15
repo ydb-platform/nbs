@@ -50,6 +50,15 @@ func (s *ServiceMock) ConfigurePool(
 	return args.String(0), args.Error(1)
 }
 
+func (s *ServiceMock) DeleteZonePools(
+	ctx context.Context,
+	req *protos.DeleteZonePoolsRequest,
+) (string, error) {
+
+	args := s.Called(ctx, req)
+	return args.String(0), args.Error(1)
+}
+
 func (s *ServiceMock) DeletePool(
 	ctx context.Context,
 	req *protos.DeletePoolRequest,

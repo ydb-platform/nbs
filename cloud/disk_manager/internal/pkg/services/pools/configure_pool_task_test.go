@@ -25,6 +25,7 @@ func TestConfigurePoolTaskImageNotReady(t *testing.T) {
 	task := &configurePoolTask{
 		storage:         s,
 		resourceStorage: resource,
+		zonePolicy:      newZonePolicy(),
 	}
 
 	zone := "zone"
@@ -57,4 +58,28 @@ func TestConfigurePoolTaskImageNotReady(t *testing.T) {
 	require.Contains(t, err.Error(), "is not ready")
 
 	mock.AssertExpectationsForObjects(t, s, execCtx)
+}
+
+// Base disks can't be created in a disabled zone, so it gets no pool. The
+// task still succeeds, because creation of an image waits for it.
+func TestConfigurePoolTaskInDisabledZone(t *testing.T) {
+	ctx := newContext()
+	resource := resources_mocks.NewStorageMock()
+	s := pools_storage_mocks.NewStorageMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	task := &configurePoolTask{
+		storage:         s,
+		resourceStorage: resource,
+		zonePolicy:      newZonePolicy("zone"),
+		request: &protos.ConfigurePoolRequest{
+			ZoneId:   "zone",
+			ImageId:  "image",
+			Capacity: 1,
+		},
+		state: &protos.ConfigurePoolTaskState{},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, resource, s, execCtx)
 }

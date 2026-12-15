@@ -126,3 +126,63 @@ func TestRetireBaseDiskTaskRejectsConflictingSources(t *testing.T) {
 	require.False(t, task_errors.CanRetry(err))
 	mock.AssertExpectationsForObjects(t, s, scheduler, execCtx)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Base disks of a disabled zone are gone together with their overlay disks,
+// so the task does not replace them: replacement base disks would never be
+// created.
+func TestRetireBaseDisksTaskInDisabledZone(t *testing.T) {
+	ctx := newContext()
+	s := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	task := &retireBaseDisksTask{
+		storage:    s,
+		scheduler:  scheduler,
+		zonePolicy: newZonePolicy("zone"),
+		request: &protos.RetireBaseDisksRequest{
+			ImageId:          "image",
+			ZoneId:           "zone",
+			UseBaseDiskAsSrc: true,
+		},
+		state: &protos.RetireBaseDisksTaskState{},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, s, scheduler, execCtx)
+}
+
+// The base disk with active slots in a disabled zone: its overlay disks are
+// not rebased, and the task does not wait for the base disk to be retired.
+func TestRetireBaseDiskTaskInDisabledZone(t *testing.T) {
+	ctx := newContext()
+	s := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	execCtx.On("GetTaskID").Return("retire")
+
+	task := &retireBaseDiskTask{
+		storage:    s,
+		scheduler:  scheduler,
+		zonePolicy: newZonePolicy("zone"),
+		request:    &protos.RetireBaseDiskRequest{BaseDiskId: "base"},
+		state:      &protos.RetireBaseDiskTaskState{},
+	}
+
+	s.On("RetireBaseDisk", ctx, "base", mock.Anything, uint64(0)).Return(
+		[]pools_storage.RebaseInfo{
+			{
+				OverlayDisk:      &types.Disk{ZoneId: "zone", DiskId: "overlay"},
+				BaseDiskID:       "base",
+				TargetBaseDiskID: "target",
+				SlotGeneration:   1,
+			},
+		},
+		nil,
+	).Once()
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, s, scheduler, execCtx)
+}

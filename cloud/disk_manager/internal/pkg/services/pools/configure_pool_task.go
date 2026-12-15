@@ -8,8 +8,10 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -17,6 +19,7 @@ import (
 type configurePoolTask struct {
 	storage         storage.Storage
 	resourceStorage resources.Storage
+	zonePolicy      *zones.Policy
 	request         *protos.ConfigurePoolRequest
 	state           *protos.ConfigurePoolTaskState
 }
@@ -64,6 +67,20 @@ func (t *configurePoolTask) Run(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
+
+	// Base disks can't be created in a disabled zone, so it does not need a
+	// pool. The task still succeeds: pools of an image are configured in all
+	// zones at once.
+	zoneID := t.request.ZoneId
+	if t.zonePolicy.IsDisabled(zoneID) {
+		logging.Warn(
+			ctx,
+			"Not configuring pool of image %v: zone %v is disabled",
+			t.request.ImageId,
+			zoneID,
+		)
+		return nil
+	}
 
 	imageSize, err := t.checkImage(ctx)
 	if err != nil {

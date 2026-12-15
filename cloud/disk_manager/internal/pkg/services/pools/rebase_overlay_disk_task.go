@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -18,6 +19,7 @@ import (
 type rebaseOverlayDiskTask struct {
 	storage    storage.Storage
 	nbsFactory nbs.Factory
+	zonePolicy *zones.Policy
 	request    *protos.RebaseOverlayDiskRequest
 	state      *protos.RebaseOverlayDiskTaskState
 }
@@ -93,6 +95,19 @@ func (t *rebaseOverlayDiskTask) Run(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
+
+	// The overlay disk of a disabled zone is gone together with the zone, so
+	// there is nothing to rebase.
+	zoneID := t.request.OverlayDisk.ZoneId
+	if t.zonePolicy.IsDisabled(zoneID) {
+		logging.Warn(
+			ctx,
+			"Not rebasing overlay disk %v: zone %v is disabled",
+			t.request.OverlayDisk.DiskId,
+			zoneID,
+		)
+		return nil
+	}
 
 	err := t.rebaseOverlayDisk(ctx, execCtx)
 	if err != nil {

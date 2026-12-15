@@ -30,6 +30,11 @@ service PrivateService {
 
     rpc DeletePool(DeletePoolRequest) returns (cloud.disk_manager.Operation);
 
+    // Does everything that is needed to turn off a permanently unavailable
+    // zone: deletes its pools. The zone should be already disabled in the
+    // config.
+    rpc DisableZone(DisableZoneRequest) returns (cloud.disk_manager.Operation);
+
     // Lists all existing disk ids in specified |folder_id|.
     // Lists all existing disk ids if |folder_id| is not set.
     rpc ListDisks(ListDisksRequest) returns (ListDisksResponse);
@@ -108,6 +113,10 @@ message ConfigurePoolRequest {
 message DeletePoolRequest {
     string image_id = 1;
     string zone_id = 2;
+}
+
+message DisableZoneRequest {
+    string zone_id = 1;
 }
 
 message ListDisksRequest {
