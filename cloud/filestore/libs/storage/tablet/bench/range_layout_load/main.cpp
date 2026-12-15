@@ -15,6 +15,7 @@
 #include <util/generic/vector.h>
 #include <util/random/fast.h>
 #include <util/stream/output.h>
+#include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/string/printf.h>
 #include <util/string/split.h>
@@ -35,7 +36,8 @@ using namespace NCloud::NFileStore::NStorage;
 // it holds (FindBlocks visits every blob, LoadMixedBlocks reads one row per
 // blob and per deletion marker). How many blobs a
 // range holds is not an input: it results from the write rate, the compaction
-// thresholds (scaled x4 for g256 by ScaleCompactionThreshold) and how fast
+// thresholds (scaled by the hasher's GetCompactionThresholdScale in
+// ScaleCompactionThreshold: x4 for g256, x2 for g256x2) and how fast
 // compaction runs. So the real tablet runs a write + read workload with the
 // background operations on and the preprod thresholds, and the blobs per range
 // settle wherever compaction leaves them.
@@ -80,6 +82,11 @@ using namespace NCloud::NFileStore::NStorage;
 //            --reads-1m random aligned 1 MiB DescribeData
 //
 // The same random writes and reads are used for every layout.
+//
+// Layouts: --layouts takes <block group size>[x<compaction threshold scale>],
+// e.g. 64,256,256x2. Without a scale the default one of the group is used
+// (group / 64). The RangeIdHasherType is looked up among the types
+// CreateRangeIdHasher supports: 64 = 1, 128 = 2, 256 = 3, 256x2 = 4.
 
 namespace {
 
@@ -91,18 +98,69 @@ constexpr ui32 SmallReadSize = 4_KB;
 constexpr ui32 LargeReadSize = 1_MB;
 constexpr ui32 MaxRangeStats = 10'000'000;
 
-ui32 GetHasherType(ui32 blockGroupSize)
+struct TLayout
 {
-    switch (blockGroupSize) {
-        case 64:
-            return 1;
-        case 128:
-            return 2;
-        case 256:
-            return 3;
+    TString Name;
+    ui32 HasherType = 0;
+    ui32 BlockGroupSize = 0;
+    ui32 CompactionThresholdScale = 0;
+};
+
+// RangeIdHasherType 0 (legacy) is skipped: the same group as type 1
+constexpr ui32 FirstHasherType = 1;
+constexpr ui32 MaxHasherType = 64;
+
+TString ListLayouts()
+{
+    TStringBuilder result;
+    for (ui32 type = FirstHasherType; type < MaxHasherType; ++type) {
+        const auto hasher = CreateRangeIdHasher(type);
+        if (!hasher) {
+            continue;
+        }
+        result << (result.empty() ? "" : ", ") << hasher->GetBlockGroupSize()
+               << "x" << hasher->GetCompactionThresholdScale() << " (type "
+               << type << ")";
     }
-    Y_ABORT("unsupported block group size %u, use 64, 128 or 256",
-        blockGroupSize);
+    return result;
+}
+
+// "256" or "256x2"
+TLayout ParseLayout(TStringBuf token)
+{
+    TStringBuf groupStr;
+    TStringBuf scaleStr;
+    const bool hasScale = token.TrySplit('x', groupStr, scaleStr);
+    if (!hasScale) {
+        groupStr = token;
+    }
+
+    const ui32 group = FromString<ui32>(groupStr);
+    const ui32 scale =
+        hasScale ? FromString<ui32>(scaleStr) : group / BlockGroupSize;
+
+    for (ui32 type = FirstHasherType; type < MaxHasherType; ++type) {
+        const auto hasher = CreateRangeIdHasher(type);
+        if (hasher && hasher->GetBlockGroupSize() == group &&
+            hasher->GetCompactionThresholdScale() == scale)
+        {
+            const bool defaultScale = scale == group / BlockGroupSize;
+            return {
+                .Name = defaultScale ? Sprintf("g%u", group)
+                                     : Sprintf("g%ux%u", group, scale),
+                .HasherType = type,
+                .BlockGroupSize = group,
+                .CompactionThresholdScale = scale};
+        }
+    }
+
+    Y_ABORT(
+        "unsupported layout %s (group %u, compaction threshold scale %u), "
+        "supported: %s",
+        TString(token).c_str(),
+        group,
+        scale,
+        ListLayouts().c_str());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -125,7 +183,7 @@ struct TOptions
     ui32 Seed = 1;
     ui32 LocalDbCompactEvery = 0;
 
-    TVector<ui32> BlockGroupSizes;
+    TVector<TLayout> ParsedLayouts;
 
     void Parse(int argc, char** argv)
     {
@@ -133,7 +191,8 @@ struct TOptions
         opts.AddHelpOption('h');
 
         opts.AddLongOption("layouts",
-                "comma separated block group sizes to compare (64,128,256)")
+                "comma separated layouts to compare, <block group size>"
+                "[x<compaction threshold scale>], e.g. 64,256,256x2")
             .RequiredArgument("LIST")
             .DefaultValue(Layouts)
             .StoreResult(&Layouts);
@@ -220,12 +279,10 @@ struct TOptions
         NLastGetopt::TOptsParseResult res(&opts, argc, argv);
 
         for (const auto& item: StringSplitter(Layouts).Split(',').SkipEmpty()) {
-            const ui32 size = FromString<ui32>(item.Token());
-            GetHasherType(size);   // validates
-            BlockGroupSizes.push_back(size);
+            ParsedLayouts.push_back(ParseLayout(item.Token()));
         }
 
-        Y_ABORT_UNLESS(!BlockGroupSizes.empty(), "no layouts");
+        Y_ABORT_UNLESS(!ParsedLayouts.empty(), "no layouts");
         Y_ABORT_UNLESS(NodeGroups, "--node-groups must be positive");
         Y_ABORT_UNLESS(FileMiB, "--file-mib must be positive");
         Y_ABORT_UNLESS(Rounds, "--rounds must be positive");
@@ -360,7 +417,7 @@ struct TReadStats
 
 struct TLayoutResult
 {
-    ui32 BlockGroupSize = 0;
+    TLayout Layout;
     ui32 Rounds = 0;
 
     // After the fill, before the rounds
@@ -425,6 +482,7 @@ class TLayoutRun
 
 private:
     const TOptions& Options;
+    const TLayout Layout;
     const ui32 BlockGroupSize;
     const IBlockLocation2RangeIndexPtr Hasher;
 
@@ -451,14 +509,18 @@ private:
     TLayoutResult Result;
 
 public:
-    TLayoutRun(const TOptions& options, ui32 blockGroupSize)
+    TLayoutRun(const TOptions& options, TLayout layout)
         : Options(options)
-        , BlockGroupSize(blockGroupSize)
-        , Hasher(CreateRangeIdHasher(GetHasherType(blockGroupSize)))
+        , Layout(std::move(layout))
+        , BlockGroupSize(Layout.BlockGroupSize)
+        , Hasher(CreateRangeIdHasher(Layout.HasherType))
     {
         Y_ABORT_UNLESS(Hasher);
         Y_ABORT_UNLESS(Hasher->GetBlockGroupSize() == BlockGroupSize);
-        Result.BlockGroupSize = BlockGroupSize;
+        Y_ABORT_UNLESS(
+            Hasher->GetCompactionThresholdScale() ==
+            Layout.CompactionThresholdScale);
+        Result.Layout = Layout;
     }
 
     TLayoutResult Run()
@@ -473,8 +535,12 @@ public:
             Result.InitialRanges = stats.GetUsedCompactionRanges();
             Result.InitialBlobs = stats.GetMixedBlobsCount();
             Cerr << Sprintf(
-                        "g%u: %lu files, %lu ranges, %lu blobs after the fill",
-                        BlockGroupSize,
+                        "%s (RangeIdHasherType %u, compaction thresholds "
+                        "x%u): %lu files, %lu ranges, %lu blobs after the "
+                        "fill",
+                        Layout.Name.c_str(),
+                        Layout.HasherType,
+                        Layout.CompactionThresholdScale,
                         Files.size(),
                         Result.InitialRanges,
                         Result.InitialBlobs)
@@ -560,11 +626,11 @@ private:
         // Must happen before the first session and node
         NCloud::NFileStore::NProtoPrivate::TUnsafeChangeTabletStateRequest
             request;
-        request.SetRangeIdHasherType(GetHasherType(BlockGroupSize));
+        request.SetRangeIdHasherType(Layout.HasherType);
         Tablet->UnsafeChangeTabletState(request);
         Y_ABORT_UNLESS(
             GetFileSystemConfig(*Tablet).GetRangeIdHasherType() ==
-            GetHasherType(BlockGroupSize));
+            Layout.HasherType);
 
         Tablet->InitSession("client", "session");
 
@@ -908,12 +974,12 @@ private:
 
         if (Options.ReportEvery && round % Options.ReportEvery == 0) {
             Cerr << Sprintf(
-                        "g%u round %u%s: ranges %lu, per range blobs avg %.1f "
+                        "%s round %u%s: ranges %lu, per range blobs avg %.1f "
                         "max %u, markers avg %.1f max %u | 4k %.2f us "
                         "%.1f blobs %.1f markers | 1M %.2f us %.1f blobs "
                         "%.1f markers | compactions %u%s | loaded ranges %ld "
                         "offloaded %ld%s",
-                        BlockGroupSize,
+                        Layout.Name.c_str(),
                         round,
                         Measuring ? "" : " (warmup)",
                         ranges.size(),
@@ -998,6 +1064,15 @@ public:
         Header();
 
         Section("layout");
+        Row("RangeIdHasherType", [] (const auto& r) {
+            return Num(r.Layout.HasherType);
+        });
+        Row("blocks per range group", [] (const auto& r) {
+            return Num(r.Layout.BlockGroupSize);
+        });
+        Row("compaction threshold scale", [] (const auto& r) {
+            return Num(r.Layout.CompactionThresholdScale);
+        });
         Row("ranges after fill", [] (const auto& r) {
             return Num(r.InitialRanges);
         });
@@ -1110,7 +1185,7 @@ private:
     {
         Cout << Sprintf("%-40s", "");
         for (const auto& r: Results) {
-            Cout << Sprintf("%14s", Sprintf("g%u", r.BlockGroupSize).c_str());
+            Cout << Sprintf("%14s", r.Layout.Name.c_str());
         }
         Cout << Endl;
     }
@@ -1207,8 +1282,8 @@ int main(int argc, char** argv)
     options.Parse(argc, argv);
 
     TVector<TLayoutResult> results;
-    for (const ui32 blockGroupSize: options.BlockGroupSizes) {
-        TLayoutRun run(options, blockGroupSize);
+    for (const auto& layout: options.ParsedLayouts) {
+        TLayoutRun run(options, layout);
         results.push_back(run.Run());
     }
 
