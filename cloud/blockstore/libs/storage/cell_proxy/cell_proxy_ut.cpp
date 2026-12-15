@@ -78,6 +78,15 @@ struct TCellManager final: NCells::ICellManager
         return MakeFuture(NProto::TDescribeVolumeResponse());
     }
 
+    NCells::TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr,
+        const TString&,
+        NProto::TDescribeVolumeRequest) override
+    {
+        UNIT_FAIL("CellProxy must use its own connection");
+        return MakeFuture(NProto::TDescribeVolumeResponse());
+    }
+
     std::shared_ptr<NCells::TCellInboundActivity> GetInboundActivity() override
     {
         return {};

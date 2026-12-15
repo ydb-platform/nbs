@@ -314,9 +314,15 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
 
         auto service = std::make_shared<TTestService>();
         service->DescribeVolumeHandler =
-            [&] (auto request) {
-                Y_UNUSED(request);
-                return MakeFuture<NProto::TDescribeVolumeResponse>();
+            [](auto request)
+            {
+                NProto::TDescribeVolumeResponse response;
+                response.MutableVolume()->SetDiskId(request->GetDiskId());
+                if (request->GetHeaders().GetExactDiskIdMatch()) {
+                    auto& tags = *response.MutableVolume()->MutableTags();
+                    tags["source-disk-id"] = "abc/disk";
+                }
+                return MakeFuture(std::move(response));
             };
 
         TTestContext testContext;
@@ -362,7 +368,57 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
         NProto::TClientConfig clientConfig;
         clientConfig.SetPort(port);
 
-        CheckDescribe(cellManager, std::move(clientConfig), S_OK);
+        CheckDescribe(cellManager, clientConfig, S_OK);
+
+        // A pre-existing sender header must not pin discovery to the local
+        // cell. The only published disk is in xyz.
+        NProto::THeaders headers;
+        headers.SetCellId("abc");
+        headers.SetClientId(FQDNHostName());
+        auto search = cellManager->DescribeVolume(
+            MakeIntrusive<TCallContext>(),
+            "disk",
+            headers,
+            clientConfig);
+        const auto& found = search.GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(found), found.GetError());
+        UNIT_ASSERT_VALUES_EQUAL("xyz", found.GetCellId());
+
+        // Exact matching alone must not expose an unpublished follower.
+        headers.SetCellId("xyz");
+        headers.SetExactDiskIdMatch(true);
+        auto exact = cellManager->DescribeVolume(
+            MakeIntrusive<TCallContext>(),
+            "disk",
+            headers,
+            clientConfig);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_NOT_FOUND,
+            exact.GetValue(TDuration::Seconds(5)).GetError().GetCode());
+
+        // Only a directed lookup may return the unpublished physical target.
+        NProto::TDescribeVolumeRequest request;
+        request.SetDiskId("disk");
+        *request.MutableHeaders() = headers;
+        request.MutableHeaders()->SetCellId("abc");
+        auto remote = cellManager->DescribeVolumeInCell(
+            MakeIntrusive<TCallContext>(),
+            "xyz",
+            request);
+        const auto& response = remote.GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(response), response.GetError());
+        UNIT_ASSERT_VALUES_EQUAL("xyz", response.GetCellId());
+        UNIT_ASSERT_VALUES_EQUAL("disk", response.GetVolume().GetDiskId());
+        UNIT_ASSERT(response.GetVolume().GetTags().contains("source-disk-id"));
+
+        // An explicit local miss must not be satisfied by the remote disk.
+        auto local = cellManager->DescribeVolumeInCell(
+            MakeIntrusive<TCallContext>(),
+            "abc",
+            std::move(request));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_NOT_FOUND,
+            local.GetValue(TDuration::Seconds(5)).GetError().GetCode());
     }
 
     Y_UNIT_TEST(ShouldHandleCellDescribeRequestsOverSecureChannel)

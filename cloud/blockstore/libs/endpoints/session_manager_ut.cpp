@@ -28,6 +28,8 @@
 
 #include <util/generic/scope.h>
 
+#include <atomic>
+
 namespace NCloud::NBlockStore::NServer {
 
 using namespace NCells;
@@ -87,6 +89,7 @@ struct TTestCellManager: public ICellManager
         std::function<TResultOrError<ICellConnectionPtr>(const TString&)>;
 
     TCreateConnectionHandler CreateConnectionHandler;
+    std::atomic<ui32> DirectedLookups = 0;
     ICellConnectionObserverPtr LastObserver;
     const IBlockStorePtr LocalService;
 
@@ -122,6 +125,20 @@ struct TTestCellManager: public ICellManager
         return LocalService->DescribeVolume(
             std::move(callContext),
             std::move(req));
+    }
+
+    TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr callContext,
+        const TString& cellId,
+        NProto::TDescribeVolumeRequest request) override
+    {
+        UNIT_ASSERT(cellId);
+        ++DirectedLookups;
+        request.MutableHeaders()->SetCellId(cellId);
+        return LocalService->DescribeVolume(
+            std::move(callContext),
+            std::make_shared<NProto::TDescribeVolumeRequest>(
+                std::move(request)));
     }
 
     std::shared_ptr<NCells::TCellInboundActivity> GetInboundActivity() override
@@ -1189,6 +1206,274 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
         auto response = session->MountVolume().GetValueSync();
         UNIT_ASSERT_C(!HasError(response), response.GetError());
         UNIT_ASSERT_VALUES_EQUAL(1, cellMount());
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Cell A hosts the endpoint. The same disk id moves from B to C.
+
+    struct TCellEndpointFixture
+    {
+        TBootstrap Bootstrap;
+        std::shared_ptr<TTestScheduler> Scheduler =
+            std::make_shared<TTestScheduler>();
+        std::shared_ptr<TTestService> Discovery =
+            std::make_shared<TTestService>();
+        std::shared_ptr<TTestService> Source = std::make_shared<TTestService>();
+        std::shared_ptr<TTestService> Target = std::make_shared<TTestService>();
+        std::shared_ptr<TTestCellManager> Cells =
+            std::make_shared<TTestCellManager>(Discovery);
+        ISessionManagerPtr Manager;
+        NClient::ISessionPtr Session;
+        NProto::TStartEndpointRequest Request;
+        std::atomic_bool Handover = false;
+        TPromise<void> SourceStopped = NewPromise<void>();
+        std::atomic<ui32> TargetMounts = 0;
+        std::atomic<ui32> SourceReads = 0;
+        std::atomic<ui32> TargetReads = 0;
+        TString SourceDisk = "disk";
+        TString Buffer = TString::Uninitialized(4096);
+
+        NProto::TVolume Volume(const TString& diskId) const
+        {
+            NProto::TVolume volume;
+            volume.SetDiskId(diskId);
+            volume.SetBlockSize(4096);
+            volume.SetBlocksCount(16);
+            volume.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+            return volume;
+        }
+
+        NProto::TMountVolumeResponse Mounted(
+            const TString& diskId,
+            const TString& sessionId) const
+        {
+            NProto::TMountVolumeResponse response;
+            *response.MutableVolume() = Volume(diskId);
+            response.SetSessionId(sessionId);
+            response.SetInactiveClientsTimeout(100);
+            return response;
+        }
+
+        TCellEndpointFixture()
+        {
+            Discovery->DescribeVolumeHandler = [this](auto request)
+            {
+                NProto::TDescribeVolumeResponse response;
+                const auto& cell = request->GetHeaders().GetCellId();
+                const bool target = cell == "cell-c";
+                *response.MutableVolume() =
+                    Volume(target ? "disk" : SourceDisk);
+                if (target) {
+                    response.MutableVolume()->SetProjectId("target");
+                    UNIT_ASSERT(request->GetHeaders().GetExactDiskIdMatch());
+                }
+                response.SetCellId(target ? "cell-c" : "cell-b");
+                return MakeFuture(std::move(response));
+            };
+            Source->MountVolumeHandler = [this](auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL(SourceDisk, request->GetDiskId());
+                auto response = Mounted(SourceDisk, "source-session");
+                if (Handover) {
+                    auto* volume = response.MutableVolume();
+                    volume->SetPrincipalDiskId("disk");
+                    volume->SetPrincipalCellId("cell-c");
+                }
+                return MakeFuture(std::move(response));
+            };
+            Target->MountVolumeHandler = [this](auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL("disk", request->GetDiskId());
+                UNIT_ASSERT(request->GetHeaders().GetExactDiskIdMatch());
+                ++TargetMounts;
+                return MakeFuture(Mounted("disk", "target-session"));
+            };
+            Source->UnmountVolumeHandler = [this](auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    "source-session",
+                    request->GetSessionId());
+                SourceStopped.TrySetValue();
+                return MakeFuture(NProto::TUnmountVolumeResponse());
+            };
+            Target->UnmountVolumeHandler = [](auto)
+            {
+                return MakeFuture(NProto::TUnmountVolumeResponse());
+            };
+            Source->ReadBlocksLocalHandler = [this](auto)
+            {
+                ++SourceReads;
+                return MakeFuture(NProto::TReadBlocksLocalResponse());
+            };
+            Target->ReadBlocksLocalHandler = [this](auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL("disk", request->GetDiskId());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    "target-session",
+                    request->GetSessionId());
+                ++TargetReads;
+                return MakeFuture(NProto::TReadBlocksLocalResponse());
+            };
+            Cells->CreateConnectionHandler =
+                [this](const TString& cell)
+                    -> TResultOrError<ICellConnectionPtr>
+            {
+                UNIT_ASSERT(cell == "cell-b" || cell == "cell-c");
+                IBlockStorePtr service = cell == "cell-b" ? Source : Target;
+                auto volume = Volume(cell == "cell-b" ? SourceDisk : "disk");
+                auto storage = CreateDefaultStorageProvider(service)
+                                   ->CreateStorage(
+                                       volume,
+                                       "client",
+                                       NProto::VOLUME_ACCESS_READ_WRITE)
+                                   .GetValueSync();
+                return ICellConnectionPtr(std::make_shared<TTestCellConnection>(
+                    std::move(service),
+                    std::move(storage)));
+            };
+
+            TSessionManagerOptions options;
+            options.DisableDurableClient = true;
+            options.DisableClientThrottler = true;
+            options.DefaultClientConfig.SetEnableNonBlockingRemount(false);
+            Manager = CreateSessionManager(
+                CreateWallClockTimer(),
+                Scheduler,
+                Bootstrap.Logging,
+                CreateMonitoringServiceStub(),
+                CreateRequestStatsStub(),
+                CreateVolumeStatsStub(),
+                CreateServerStatsStub(),
+                Discovery,
+                Cells,
+                CreateDefaultStorageProvider(Discovery),
+                CreateEncryptionClientFactory(
+                    Bootstrap.Logging,
+                    CreateDefaultEncryptionKeyProvider(),
+                    NProto::EZP_WRITE_ENCRYPTED_ZEROS),
+                Bootstrap.Executor,
+                options);
+            Request.SetUnixSocketPath("endpoint-socket");
+            Request.SetDiskId("disk");
+            Request.SetClientId("client");
+            Request.SetIpcType(NProto::IPC_NBD);
+            Request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
+            Bootstrap.Start();
+        }
+
+        ~TCellEndpointFixture()
+        {
+            if (Session) {
+                auto removed = Manager->RemoveSession(
+                    MakeIntrusive<TCallContext>(),
+                    Request.GetUnixSocketPath(),
+                    {});
+                removed.Wait(TDuration::Seconds(3));
+            }
+            Bootstrap.Stop();
+        }
+
+        void Start()
+        {
+            auto result = Manager->CreateSession(
+                MakeIntrusive<TCallContext>(), Request)
+                .GetValue(TDuration::Seconds(3));
+            UNIT_ASSERT_C(!HasError(result), result.GetError());
+            Session = result.GetResult().Session;
+        }
+
+        TFuture<NProto::TReadBlocksLocalResponse> Read()
+        {
+            auto request =
+                std::make_shared<NProto::TReadBlocksLocalRequest>();
+            request->SetDiskId("disk");
+            request->SetBlocksCount(1);
+            request->Sglist = TGuardedSgList({
+                TBlockDataRef(Buffer.data(), Buffer.size())});
+            return Session->ReadBlocksLocal(
+                MakeIntrusive<TCallContext>(), std::move(request));
+        }
+    };
+
+    Y_UNIT_TEST(ShouldSwitchExistingEndpointToPrincipalCell)
+    {
+        TCellEndpointFixture f;
+        f.Start();
+
+        // Learn about the handover from a remount of the existing endpoint.
+        f.Handover = true;
+        auto mount = f.Session->MountVolume().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(mount), mount.GetError());
+
+        // The original session handle must now serve I/O in C.
+        auto read = f.Read().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(read), read.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.SourceReads.load());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.TargetReads.load());
+        f.Scheduler->RunAllScheduledTasks();
+        UNIT_ASSERT(f.SourceStopped.GetFuture().Wait(TDuration::Seconds(5)));
+
+        // A metadata request must reach the redirected cell as well.
+        auto info = f.Manager->GetSession(
+            MakeIntrusive<TCallContext>(),
+            f.Request.GetUnixSocketPath(),
+            {}).GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(info), info.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "target",
+            info.GetResult().Volume.GetProjectId());
+
+        // No routing headers are supplied on this remount.
+        auto remount = f.Session->MountVolume().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(remount), remount.GetError());
+        UNIT_ASSERT_VALUES_EQUAL("target-session", remount.GetSessionId());
+    }
+
+    Y_UNIT_TEST(ShouldFollowHandoverBetweenDescribeAndFirstMount)
+    {
+        TCellEndpointFixture f;
+        f.Handover = true;
+        auto& headers = *f.Request.MutableHeaders();
+        headers.SetCellId("caller");
+        headers.SetExactDiskIdMatch(true);
+        f.Start();
+
+        // The caller's cell and exact name still use normal discovery.
+        // Only the explicit redirect from B to C should be directed.
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Cells->DirectedLookups.load());
+
+        // The unpublished session on B must be closed before publishing C.
+        UNIT_ASSERT(f.SourceStopped.GetFuture().HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.TargetMounts.load());
+        auto read = f.Read().GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(read), read.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.TargetReads.load());
+    }
+
+    Y_UNIT_TEST(ShouldBoundPrincipalRedirects)
+    {
+        TCellEndpointFixture f;
+        ui32 describes = 0;
+        f.Discovery->DescribeVolumeHandler = [&](auto request)
+        {
+            // Stale replies from B and C direct the endpoint to each other.
+            ++describes;
+            const bool onC = request->GetHeaders().GetCellId() == "cell-c";
+            NProto::TDescribeVolumeResponse response;
+            response.SetCellId(onC ? "cell-c" : "cell-b");
+            auto* volume = response.MutableVolume();
+            volume->SetDiskId("disk");
+            volume->SetPrincipalDiskId("disk");
+            volume->SetPrincipalCellId(onC ? "cell-b" : "cell-c");
+            return MakeFuture(std::move(response));
+        };
+
+        auto result = f.Manager->CreateSession(
+            MakeIntrusive<TCallContext>(),
+            f.Request).GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, result.GetError().GetCode());
+        UNIT_ASSERT(describes > 1);
+        UNIT_ASSERT_VALUES_EQUAL(0, f.TargetMounts.load());
     }
 }
 

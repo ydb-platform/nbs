@@ -259,6 +259,17 @@ struct TCellManagerMock final: NCells::ICellManager
                 "Test cell manager does not search other cells"));
     }
 
+    NCells::TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr,
+        const TString&,
+        NProto::TDescribeVolumeRequest) override
+    {
+        return MakeFuture(
+            ErrorResponse<NProto::TDescribeVolumeResponse>(
+                E_NOT_IMPLEMENTED,
+                "Directed lookup is not supported by this mock"));
+    }
+
     std::shared_ptr<NCells::TCellInboundActivity> GetInboundActivity() override
     {
         return {};

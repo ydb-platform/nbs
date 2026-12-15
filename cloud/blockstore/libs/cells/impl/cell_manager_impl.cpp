@@ -233,6 +233,71 @@ TCellHostEndpointsByCellId TCellManager::GetCellsEndpoints(
     return res;
 }
 
+TDescribeVolumeFuture TCellManager::DescribeVolumeInCell(
+    TCallContextPtr callContext,
+    const TString& cellId,
+    NProto::TDescribeVolumeRequest request)
+{
+    if (!cellId || !Config->GetCellsEnabled()) {
+        return NThreading::MakeFuture<NProto::TDescribeVolumeResponse>(
+            TErrorResponse(E_ARGUMENT, "A configured target cell is required"));
+    }
+
+    if (cellId == Config->GetCellId()) {
+        request.MutableHeaders()->SetCellId(cellId);
+        // SessionManager selects local storage when the response cell is empty.
+        auto local = std::make_shared<NProto::TDescribeVolumeRequest>(
+            std::move(request));
+        auto future = Bootstrap.LocalService->DescribeVolume(
+            std::move(callContext),
+            std::move(local));
+        return future.Apply([](const auto& reply)
+        {
+            auto response = ExtractResponse(reply);
+            response.ClearCellId();
+            return response;
+        });
+    }
+
+    // Ordinary discovery can pick another cell or hide a migration target.
+    if (!request.GetHeaders().GetClientId()) {
+        request.MutableHeaders()->SetClientId(FQDNHostName());
+    }
+    return CreateConnection(cellId, {}, {}).Apply(
+        [callContext = std::move(callContext),
+         request = PrepareCellDescribeRequest(request, cellId),
+         cellId](const auto& future) mutable -> TDescribeVolumeFuture
+        {
+            auto result = ExtractResponse(future);
+            if (HasError(result)) {
+                return NThreading::MakeFuture<NProto::TDescribeVolumeResponse>(
+                    TErrorResponse(result.GetError()));
+            }
+            auto connection = result.ExtractResult();
+            auto service = connection ? connection->GetService() : nullptr;
+            if (!service) {
+                return NThreading::MakeFuture<NProto::TDescribeVolumeResponse>(
+                    TErrorResponse(
+                        E_REJECTED,
+                        TStringBuilder() << "No service for cell "
+                                         << cellId.Quote()));
+            }
+
+            // Keep the connection alive until its last reply.
+            auto describe = service->DescribeVolume(
+                std::move(callContext),
+                std::move(request));
+            return describe.Apply(
+                [connection = std::move(connection), cellId](const auto& reply)
+                {
+                    Y_UNUSED(connection);
+                    auto response = ExtractResponse(reply);
+                    response.SetCellId(cellId);
+                    return response;
+                });
+        });
+}
+
 [[nodiscard]] TDescribeVolumeFuture TCellManager::DescribeVolume(
     TCallContextPtr callContext,
     const TString& diskId,

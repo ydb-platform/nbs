@@ -34,13 +34,20 @@ struct ISwitchableBlockStore: public IBlockStore
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Disk names are unique only within a cell. An empty cell uses the local path.
+struct TSessionLocation
+{
+    TString DiskId;
+    TString CellId;
+};
+
 struct ISessionSwitcher
 {
     virtual ~ISessionSwitcher() = default;
 
     virtual void SwitchSession(
-        const TString& diskId,
-        const TString& newDiskId) = 0;
+        const TSessionLocation& source,
+        const TSessionLocation& target) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -58,7 +65,8 @@ ISwitchableBlockStorePtr CreateSwitchableClient(
     ILoggingServicePtr logging,
     ISessionSwitcherWeakPtr sessionSwitcher,
     TString diskId,
-    IBlockStorePtr client);
+    IBlockStorePtr client,
+    TString cellId);
 
 ////////////////////////////////////////////////////////////////////////////////
 
