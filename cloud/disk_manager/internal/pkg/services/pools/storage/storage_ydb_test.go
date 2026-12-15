@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
@@ -171,6 +172,161 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 		disks[i].FreeSlots = 0
 	}
 	return disks
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestStorageYDBListAllBaseDiskStatesInZone(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	storage := newStorage(t, ctx, db)
+
+	var values []persistence.Value
+	var expected []BaseDiskState
+	zoneIDs := []string{"zone-a", "zone-b"}
+
+	statuses := []struct {
+		status baseDiskStatus
+		name   string
+	}{
+		{baseDiskStatusScheduling, "scheduling"},
+		{baseDiskStatusCreating, "creating"},
+		{baseDiskStatusReady, "ready"},
+		{baseDiskStatusDeleting, "deleting"},
+		{baseDiskStatusDeleted, "deleted"},
+		{baseDiskStatusCreationFailed, "creation_failed"},
+	}
+
+	for _, zoneID := range zoneIDs {
+		for i, tc := range statuses {
+			deletedAt := time.Unix(0, 0).UTC()
+			if tc.status == baseDiskStatusDeleted {
+				deletedAt = time.Date(2024, time.January, 1, 0, 0, 0, int(time.Microsecond), time.UTC)
+			}
+
+			disk := baseDisk{
+				id:           zoneID + "-" + tc.name,
+				imageID:      fmt.Sprintf("image-%d", i%2),
+				zoneID:       zoneID,
+				status:       tc.status,
+				fromPool:     i%2 == 0,
+				createTaskID: "create-" + tc.name,
+				deletedAt:    deletedAt,
+			}
+
+			values = append(values, disk.structValue())
+
+			if zoneID == "zone-a" {
+				expected = append(expected, BaseDiskState{
+					ID:           disk.id,
+					ZoneID:       zoneID,
+					Status:       tc.name,
+					CreateTaskID: disk.createTaskID,
+					DeletedAt:    deletedAt,
+				})
+			}
+		}
+	}
+
+	// Seed persisted states directly, without lifecycle transitions or pool configs.
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $base_disks as List<%v>;
+
+		upsert into base_disks
+		select * from AS_TABLE($base_disks)
+	`, storage.(*storageYDB).tablesPath, baseDiskStructTypeString()),
+		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	t.Run("all states in selected cell", func(t *testing.T) {
+		disks, err := storage.ListAllBaseDiskStatesInZone(ctx, "zone-a")
+		require.NoError(t, err)
+		for i := range disks {
+			disks[i].DeletedAt = disks[i].DeletedAt.UTC()
+		}
+		require.ElementsMatch(t, expected, disks)
+	})
+	t.Run("empty cell", func(t *testing.T) {
+		disks, err := storage.ListAllBaseDiskStatesInZone(ctx, "zone-empty")
+		require.NoError(t, err)
+		require.Empty(t, disks)
+	})
+
+	t.Run("cancelled read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		disks, err := storage.ListAllBaseDiskStatesInZone(cancelledCtx, "zone-a")
+		require.Error(t, err)
+		require.Nil(t, disks)
+	})
+}
+
+func TestStorageYDBGetBaseDiskStates(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage := newStorage(t, ctx, db)
+
+	epoch := time.Unix(0, 0).UTC()
+	deletedAt := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	disks := []baseDisk{
+		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady, createTaskID: "create-ready", deletedAt: epoch},
+		{id: "deleted", zoneID: "zone-b", status: baseDiskStatusDeleted, createTaskID: "create-deleted", deletedAt: deletedAt},
+		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch},
+	}
+	var values []persistence.Value
+	for _, disk := range disks {
+		values = append(values, disk.structValue())
+	}
+
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $base_disks as List<%v>;
+
+		upsert into base_disks
+		select * from AS_TABLE($base_disks)
+	`, storage.(*storageYDB).tablesPath, baseDiskStructTypeString()),
+		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	t.Run("requested IDs across cells and statuses", func(t *testing.T) {
+		states, err := storage.GetBaseDiskStates(ctx, []string{"ready", "deleted", "missing"})
+		require.NoError(t, err)
+		for i := range states {
+			states[i].DeletedAt = states[i].DeletedAt.UTC()
+		}
+
+		require.ElementsMatch(t, []BaseDiskState{
+			{ID: "ready", ZoneID: "zone-a", Status: "ready", CreateTaskID: "create-ready", DeletedAt: epoch},
+			{ID: "deleted", ZoneID: "zone-b", Status: "deleted", CreateTaskID: "create-deleted", DeletedAt: deletedAt},
+		}, states)
+	})
+
+	t.Run("missing IDs", func(t *testing.T) {
+		states, err := storage.GetBaseDiskStates(ctx, []string{"missing"})
+		require.NoError(t, err)
+		require.Empty(t, states)
+	})
+
+	t.Run("cancelled read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
+		require.Error(t, err)
+		require.Nil(t, states)
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////

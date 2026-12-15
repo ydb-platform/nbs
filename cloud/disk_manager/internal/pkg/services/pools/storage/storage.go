@@ -27,6 +27,14 @@ type BaseDisk struct {
 	Ready               bool
 }
 
+type BaseDiskState struct {
+	ID           string
+	ZoneID       string
+	Status       string
+	CreateTaskID string
+	DeletedAt    time.Time
+}
+
 type Slot struct {
 	OverlayDisk     *types.Disk
 	OverlayDiskKind types.DiskKind
@@ -176,6 +184,18 @@ type Storage interface {
 		imageID string,
 		zoneID string,
 	) ([]BaseDisk, error)
+
+	// Lists all persisted base disks in the zone, including deleted disks.
+	ListAllBaseDiskStatesInZone(
+		ctx context.Context,
+		zoneID string,
+	) ([]BaseDiskState, error)
+
+	// Returns persisted states for the requested IDs, including deleted disks.
+	GetBaseDiskStates(
+		ctx context.Context,
+		ids []string,
+	) ([]BaseDiskState, error)
 
 	// Locks pool deletion.
 	LockPool(

@@ -6,12 +6,13 @@ import (
 	"sort"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
-	"golang.org/x/sync/errgroup"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -57,6 +58,9 @@ func (s *storageYDB) findBaseDisks(
 	baseDisks, err = scanBaseDisks(ctx, res)
 	if err != nil {
 		return nil, err
+	}
+	if err = res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
 	}
 
 	return baseDisks, nil
@@ -3736,6 +3740,58 @@ func (s *storageYDB) listBaseDisks(
 		}
 	}
 
+	return baseDisks, nil
+}
+
+func (s *storageYDB) listAllBaseDiskStatesInZone(
+	ctx context.Context,
+	session *persistence.Session,
+	zoneID string,
+) (baseDisks []BaseDiskState, err error) {
+
+	defer s.metrics.StatCall("listAllBaseDiskStatesInZone")(&err)
+
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $zone_id as Utf8;
+
+		select id, zone_id, status, create_task_id, deleted_at
+		from base_disks
+		where zone_id = $zone_id
+	`, s.tablesPath),
+		persistence.ValueParam("$zone_id", persistence.UTF8Value(zoneID)),
+	)
+
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var disk BaseDiskState
+			var status baseDiskStatus
+			err = res.ScanNamed(
+				persistence.OptionalWithDefault("id", &disk.ID),
+				persistence.OptionalWithDefault("zone_id", &disk.ZoneID),
+				persistence.OptionalWithDefault("status", &status),
+				persistence.OptionalWithDefault("create_task_id", &disk.CreateTaskID),
+				persistence.OptionalWithDefault("deleted_at", &disk.DeletedAt),
+			)
+
+			if err != nil {
+				return nil, err
+			}
+
+			disk.Status = baseDiskStatusToString(status)
+			baseDisks = append(baseDisks, disk)
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
 	return baseDisks, nil
 }
 
