@@ -169,21 +169,25 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
         CheckCounters(Root, 2);
     }
 
-    // Check that ordinary updates publish once at the deadline, then keep
-    // cumulative counts and immediately count later reports.
+    // Check that ordinary updates publish once after the initial delay, then
+    // keep cumulative counts and immediately count later reports.
     Y_UNIT_TEST_F(ShouldPublishInitialCountsAfterDelay, TFixture)
     {
-        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(3));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         InitCriticalEventsCounter(Root);
         ReportEvents(2);
         StartUpdater();
 
-        // Keep counts unpublished until the configured deadline.
-        AdvanceTime(TDuration::Seconds(2));
+        // Start the delay on the first statistics update.
+        AdvanceTime(TDuration::Seconds(1));
         CheckCounters(Root, 0);
 
-        // Publish without a new report or a completed 15-second interval.
-        AdvanceTime(TDuration::Seconds(1));
+        // Keep counts unpublished until the configured deadline.
+        AdvanceTime(TDuration::Seconds(14));
+        CheckCounters(Root, 0);
+
+        // Publish on an ordinary update without a new report.
+        AdvanceTime(TDuration::Seconds(2));
         CheckCounters(Root, 2);
 
         ReportEvents(1);
@@ -192,30 +196,47 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
         CheckCounters(Root, 3);
     }
 
-    // Check that the delay starts at root attachment after earlier startup
-    // work.
-    Y_UNIT_TEST_F(ShouldMeasureDelayFromRootAttachment, TFixture)
+    // Check that startup time before the first update does not shorten the
+    // publication delay.
+    Y_UNIT_TEST_F(ShouldMeasureDelayFromFirstStatsUpdate, TFixture)
     {
-        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(3));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         ReportEvents(1);
-        AdvanceTime(TDuration::Seconds(10));
+        UpdateCriticalEventsCounters();
+        AdvanceTime(TDuration::Seconds(16));
 
+        // Keep counts unpublished while startup continues without updates.
         InitCriticalEventsCounter(Root);
-        StartUpdater();
-        AdvanceTime(TDuration::Seconds(2));
+        AdvanceTime(TDuration::Seconds(16));
         CheckCounters(Root, 0);
 
+        // Start a full delay even though root attachment was much earlier.
+        StartUpdater();
         AdvanceTime(TDuration::Seconds(1));
+        CheckCounters(Root, 0);
+        AdvanceTime(TDuration::Seconds(14));
+        CheckCounters(Root, 0);
+
+        AdvanceTime(TDuration::Seconds(2));
         CheckCounters(Root, 1);
     }
 
     // Check that an empty initial buffer still switches to direct counting.
     Y_UNIT_TEST_F(ShouldFinishInitialDelayWithNoEarlyEvents, TFixture)
     {
-        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(1));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         InitCriticalEventsCounter(Root);
         StartUpdater();
+
+        // Start the delay with no pending events.
         AdvanceTime(TDuration::Seconds(1));
+        CheckCounters(Root, 0);
+
+        AdvanceTime(TDuration::Seconds(14));
+        CheckCounters(Root, 0);
+
+        // Complete the delay before reporting the first event.
+        AdvanceTime(TDuration::Seconds(2));
         CheckCounters(Root, 0);
 
         ReportEvents(1);
@@ -225,13 +246,17 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     // Check that multiple ordinary updaters add the initial counts only once.
     Y_UNIT_TEST_F(ShouldPublishCountsOnceWithMultipleUpdaters, TFixture)
     {
-        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(1));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         ReportEvents(2);
         InitCriticalEventsCounter(Root);
         StartUpdater();
         StartUpdater();
 
         AdvanceTime(TDuration::Seconds(1));
+        CheckCounters(Root, 0);
+        AdvanceTime(TDuration::Seconds(14));
+        CheckCounters(Root, 0);
+        AdvanceTime(TDuration::Seconds(2));
         CheckCounters(Root, 2);
         AdvanceTime(TDuration::Seconds(1));
         CheckCounters(Root, 2);
@@ -243,11 +268,14 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     // Check that reports concurrent with initial publication are counted once.
     Y_UNIT_TEST_F(ShouldCountConcurrentEventsDuringInitialPublication, TFixture)
     {
-        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(1));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         const auto sensor = GetCriticalEventForDynamicConfigError();
         ReportCriticalEventWithoutLogging(sensor);
         InitCriticalEventsCounter(Root);
         StartUpdater();
+        AdvanceTime(TDuration::Seconds(1));
+        AdvanceTime(TDuration::Seconds(14));
+        CheckCounters(Root, 0);
 
         // Start producers together with the publication tick.
         constexpr ui32 ProducerCount = 4;
@@ -267,7 +295,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
                 });
         }
         start.store(true, std::memory_order_release);
-        AdvanceTime(TDuration::Seconds(1));
+        AdvanceTime(TDuration::Seconds(2));
         for (auto& worker: workers) {
             worker.join();
         }
