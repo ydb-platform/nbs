@@ -89,12 +89,6 @@ func (t *createBaseDiskTask) Run(
 						SrcDiskBaseCheckpointId: "",
 						SrcDiskCheckpointId:     t.request.SrcDiskCheckpointId,
 						DstDisk:                 t.request.BaseDisk,
-						// MaxSizeBytes should not be set here: this request
-						// should stay byte for byte the same as the one
-						// sent by the older versions, otherwise the task
-						// storage rejects it when the task is executed by
-						// hosts of different versions. The transfer is
-						// bounded by the size of DstDisk anyway.
 					},
 				)
 				if err != nil {
