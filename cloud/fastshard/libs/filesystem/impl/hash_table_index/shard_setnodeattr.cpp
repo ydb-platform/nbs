@@ -18,21 +18,23 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
     }
 
     //
-    // The page cluster which contains newSize stays allocated. Its pages
-    // past newSize should be zeroed - otherwise the old data will show up
-    // again when the node grows. The data past prevSize is already zeroed.
+    // The page cluster which contains newSize becomes the last one of the
+    // node and stays allocated. Its pages past newSize should be zeroed -
+    // otherwise the old data will show up again when the node grows. The
+    // data past prevSize is already zeroed.
     //
 
     const ui64 pageClusterId = newSize / PageClusterSize;
     const ui64 pageClusterStart = pageClusterId * PageClusterSize;
 
     //
-    // The offsets below are relative to pageClusterStart: rounding up
-    // a size which is close to Max<ui64>() would overflow.
+    // The range to zero is [zeroBeginInLastCluster, zeroEndInLastCluster).
+    // These offsets are relative to the start of the last page cluster:
+    // rounding up a size which is close to Max<ui64>() would overflow.
     //
 
-    const ui64 newOffset = newSize - pageClusterStart;
-    const ui64 zeroEnd = RoundUp(
+    const ui64 zeroBeginInLastCluster = newSize - pageClusterStart;
+    const ui64 zeroEndInLastCluster = RoundUp(
         Min<ui64>(prevSize - pageClusterStart, PageClusterSize),
         PageSize);
 
@@ -64,14 +66,16 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
 
     lc.StoragePageClusterIds.push_back(storagePageClusterId);
 
-    ui64 pageStart = RoundDown(newOffset, PageSize);
-    for (; pageStart < zeroEnd; pageStart += PageSize) {
+    ui64 pageStartInLastCluster = RoundDown(zeroBeginInLastCluster, PageSize);
+    for (; pageStartInLastCluster < zeroEndInLastCluster;
+         pageStartInLastCluster += PageSize)
+    {
         const ui64 storagePageNo =
             storagePageClusterId * PageClusterPageCount +
-            pageStart / PageSize;
+            pageStartInLastCluster / PageSize;
 
         TBuffer page;
-        if (pageStart < newOffset) {
+        if (pageStartInLastCluster < zeroBeginInLastCluster) {
             error = PageStore->ReadPageForUpdate(
                 writeContext.Lsn,
                 storagePageNo,
@@ -85,7 +89,8 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
                 return error;
             }
 
-            const ui64 offsetInPage = newOffset - pageStart;
+            const ui64 offsetInPage =
+                zeroBeginInLastCluster - pageStartInLastCluster;
             memset(
                 page.Data() + offsetInPage,
                 0,
