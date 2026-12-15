@@ -31,6 +31,11 @@ func TestExportInvalidArgumentErrorHasGRPCCode(t *testing.T) {
 	require.EqualValues(t, codes.InvalidArgument, detailed.Details.Code)
 	require.Equal(t, "invalid S3 endpoint", detailed.Details.Message)
 	require.True(t, detailed.Details.Internal)
+
+	// Tracing gets the message without the stack trace.
+	tracing := errors.ErrorForTracing(err)
+	require.Contains(t, tracing, "invalid S3 endpoint")
+	require.NotContains(t, tracing, "goroutine")
 }
 
 func TestExportInvalidArgumentErrorKeepsPercentSigns(t *testing.T) {
@@ -97,6 +102,10 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 		},
 		{
 			endpoint: "https://",
+			message:  "invalid S3 endpoint: it has no host",
+		},
+		{
+			endpoint: "https://:9000",
 			message:  "invalid S3 endpoint: it has no host",
 		},
 		{

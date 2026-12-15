@@ -47,6 +47,12 @@ func (e *statusError) Error() string {
 	return e.err.Error()
 }
 
+// ErrorForTracing does not unwrap errors, so it needs the method here to omit
+// the stack trace of err.
+func (e *statusError) ErrorForTracing() string {
+	return errors.ErrorForTracing(e.err)
+}
+
 func (e *statusError) Unwrap() error {
 	return e.err
 }
@@ -111,7 +117,8 @@ func parseExportEndpoint(value string) (*url.URL, error) {
 			"scheme %q is not supported, expected https or http",
 			endpoint.Scheme,
 		)
-	case endpoint.Host == "":
+	// "https://:9000" has the host ":9000" but no host name.
+	case endpoint.Hostname() == "":
 		reason = "it has no host"
 	case endpoint.User != nil:
 		reason = "it must not contain credentials"
