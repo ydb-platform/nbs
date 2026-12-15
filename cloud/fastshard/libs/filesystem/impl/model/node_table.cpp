@@ -140,6 +140,7 @@ NProto::TError TNodeTable::UpdateNodeOnWrite(
     slot.MTime = now;
     slot.CTime = now;
     slot.Size = Max(slot.Size, endOffset);
+    slot.AllocatedSize = Max(slot.AllocatedSize, endOffset);
 
     return Slots
         ->Update(writeContext.Lsn, slot, slotNo, writeContext.PageGroups);

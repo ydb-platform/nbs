@@ -156,8 +156,6 @@ public:
     NProto::TError DeallocateNodeData(
         TLoggingContext& lc,
         ui64 nodeId,
-        ui64 prevSize,
-        ui64 newSize,
         TWriteContext& writeContext);
 
     NProto::TError CreateNodeImpl(

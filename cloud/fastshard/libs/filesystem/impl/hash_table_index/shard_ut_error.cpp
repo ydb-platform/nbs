@@ -109,6 +109,42 @@ ui32 UnlinkNode(IFileSystemShard& shard, const TString& name)
     return shard.UnlinkNode(request).GetValueSync().GetError().GetCode();
 }
 
+TNodeAttr GetNodeAttr(IFileSystemShard& shard, const TString& name)
+{
+    TGetNodeAttrRequest request;
+    request.SetNodeId(NFileSystem::RootNodeId);
+    request.SetName(name);
+    auto response = shard.GetNodeAttr(request).GetValueSync();
+    EXPECT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    return response.GetNode();
+}
+
+TString ReadData(
+    IFileSystemShard& shard,
+    ui64 handle,
+    ui64 offset,
+    ui64 length)
+{
+    TReadDataRequest request;
+    request.SetHandle(handle);
+    request.SetOffset(offset);
+    request.SetLength(length);
+    auto response = shard.ReadData(request).GetValueSync();
+    EXPECT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    return response.GetBuffer();
+}
+
+ui32 Truncate(IFileSystemShard& shard, ui64 nodeId, ui64 size)
+{
+    TSetNodeAttrRequest request;
+    request.SetNodeId(nodeId);
+    request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
+    request.MutableUpdate()->SetSize(size);
+    return shard.SetNodeAttr(request).GetValueSync().GetError().GetCode();
+}
+
 TFileSystemShardStats CollectStats(IFileSystemShard& shard)
 {
     TFileSystemShardStats stats;
@@ -583,6 +619,88 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
     fx.Group->WritesBeforeRejection = Max<ui64>();
     shard = CreateShard(fx);
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 1_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // Neither of these sizes can be rounded up to PageSize without an
+    // overflow.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, Max<ui64>()));
+    ASSERT_EQ(Max<ui64>(), GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, Max<ui64>() - 1));
+    ASSERT_EQ(Max<ui64>() - 1, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
+
+    //
+    // Nothing was written past fileSize, so there is nothing to look
+    // through and to release.
+    //
+
+    const ui64 writeCount = fx.Group->WriteLinks.size();
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, fileSize));
+    ASSERT_EQ(fileSize, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
+    ASSERT_EQ(writeCount + 1, fx.Group->WriteLinks.size());
+
+    //
+    // The same upon the destruction.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, Max<ui64>()));
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_EQ(writeCount + 4, fx.Group->WriteLinks.size());
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ZeroesTailUponTruncateFromSizeCloseToMax)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 1_MB;
+    const ui64 newSize = 100;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, fileSize / PageSize));
+
+    const TString head = ReadData(*shard, handle, 0, newSize);
+    ASSERT_NE(TString(newSize, 0), head);
+
+    //
+    // The page cluster which contains newSize stays allocated, its data past
+    // newSize should not show up again when the file grows.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, Max<ui64>()));
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, newSize));
+    ASSERT_TRUE(WaitForUsage(*shard, 1, PageClusterSize / PageSize));
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+
+    ASSERT_EQ(head, ReadData(*shard, handle, 0, newSize));
+    ASSERT_EQ(
+        TString(PageClusterSize - newSize, 0),
+        ReadData(*shard, handle, newSize, PageClusterSize - newSize));
 
     shard->TearDown();
 }

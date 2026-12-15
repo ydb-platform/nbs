@@ -104,11 +104,12 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
     }
 
     //
-    // Releasing from the tail - Size of an orphan tells where to continue.
+    // Releasing from the tail - AllocatedSize tells where to start and, for
+    // an orphan, where to continue.
     //
 
-    ui64 endPageClusterId =
-        slot.Size / PageClusterSize + (slot.Size % PageClusterSize ? 1 : 0);
+    ui64 endPageClusterId = slot.AllocatedSize / PageClusterSize +
+        (slot.AllocatedSize % PageClusterSize ? 1 : 0);
     ui64 releasedCount = 0;
     error = ReleasePageClusters(
         lc,
@@ -152,7 +153,8 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         return {};
     }
 
-    slot.Size = endPageClusterId * PageClusterSize;
+    slot.Size = 0;
+    slot.AllocatedSize = endPageClusterId * PageClusterSize;
     SetNodeFlag(slot.Flags, NodeFlagOrphan);
     error = Nodes.UpdateNode(slot, slotNo, writeContext);
     if (HasError(error)) {
