@@ -332,4 +332,26 @@ void TStorageServiceActor::HandleSetNodeXAttr(
     }
 }
 
+void TStorageServiceActor::HandleRemoveNodeXAttr(
+    const TEvService::TEvRemoveNodeXAttrRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* session =
+        GetAndValidateSession<TEvService::TRemoveNodeXAttrMethod>(ctx, ev);
+    if (!session) {
+        return;
+    }
+
+    auto* msg = ev->Get();
+    msg->Record.MutableHeaders()->SetGuestPosixAclEnabled(
+        session->FileStore.GetFeatures().GetGuestPosixAclEnabled());
+
+    ForwardRequestToShard<TEvService::TRemoveNodeXAttrMethod>(
+        ctx,
+        ev,
+        false /* forceBehaveAsShard */,
+        msg->Record.GetNodeId(),
+        session);
+}
+
 }   // namespace NCloud::NFileStore::NStorage

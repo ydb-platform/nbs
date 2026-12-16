@@ -1109,7 +1109,15 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Nodes)
             UNIT_ASSERT(value == "value1");
         }
 
+        const auto beforeRemoval =
+            tablet.SetNodeAttr(TSetNodeAttrArgs(id).SetCTime(333333))
+                ->Record.GetNode();
         tablet.RemoveNodeXAttr(id, "user.name2");
+        const auto afterRemoval = tablet.GetNodeAttr(id)->Record.GetNode();
+        UNIT_ASSERT_GT(afterRemoval.GetCTime(), beforeRemoval.GetCTime());
+        UNIT_ASSERT_VALUES_EQUAL(
+            afterRemoval.GetMTime(),
+            beforeRemoval.GetMTime());
 
         {
             auto response = tablet.ListNodeXAttr(id);
@@ -1126,6 +1134,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Nodes)
         auto response1 = tablet.AssertRemoveNodeXAttrFailed(id, "user.name2");
         auto response2 = tablet.AssertRemoveNodeXAttrFailed(id, "invalid attr");
         UNIT_ASSERT(response1->Record.GetError().GetCode() != response2->Record.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            afterRemoval.GetCTime(),
+            tablet.GetNodeAttr(id)->Record.GetNode().GetCTime());
     }
 
     Y_UNIT_TEST(ShouldIncrementXAttrVersionOnUpdate)
