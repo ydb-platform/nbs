@@ -4,8 +4,6 @@
 #include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 
-#include <cloud/storage/core/libs/diagnostics/critical_events.h>
-
 #include <contrib/ydb/core/base/appdata.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -62,18 +60,20 @@ void TStatsFetcherActor::HandleWakeup(
 
     auto [cpuLack, error] = CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
     if (HasError(error)) {
-        auto errorMessage = ReportCpuWaitCounterReadError(FormatError(error));
+        *CpuWaitCounter = 0;
         LOG_WARN_S(
             ctx,
             TBlockStoreComponents::STATS_SERVICE,
-            "Failed to get CpuWait stats: " << errorMessage);
-    } else if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
-        LOG_WARN_S(
-            ctx,
-            TBlockStoreComponents::STATS_SERVICE,
-            "Cpu wait is " << cpuLack);
+            "Failed to get CpuWait stats: " << FormatError(error));
+    } else if (cpuLack) {
+        *CpuWaitCounter = *cpuLack;
+        if (*cpuLack >= StorageConfig->GetCpuLackThreshold()) {
+            LOG_WARN_S(
+                ctx,
+                TBlockStoreComponents::STATS_SERVICE,
+                "Cpu wait is " << cpuLack);
+        }
     }
-    *CpuWaitCounter = cpuLack;
 
     ctx.Schedule(FetchStatsPeriod, new TEvents::TEvWakeup());
 }

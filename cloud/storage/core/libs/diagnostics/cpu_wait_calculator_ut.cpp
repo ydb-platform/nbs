@@ -33,12 +33,12 @@ struct TCpuWaitFixture
         UNIT_ASSERT_VALUES_EQUAL_C(expectedCode, error.GetCode(), error);
     }
 
-    void AssertPercentAt(ui64 second, ui64 expected)
+    void AssertPercentAt(ui64 second, std::optional<ui64> expected)
     {
         const auto result =
             Calculator.CalculateCpuWait(TMonotonic::Seconds(second));
         UNIT_ASSERT_C(!HasError(result), result.GetError());
-        UNIT_ASSERT_VALUES_EQUAL(expected, result.GetResult());
+        UNIT_ASSERT_C(expected == result.GetResult(), "second " << second);
     }
 
     void AssertErrorAt(ui64 second, ui32 expectedCode)
@@ -73,7 +73,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         TCpuWaitFixture fixture;
         fixture.InitAt(0, E_FAIL);
         fixture.SetTotalSeconds(600);
-        fixture.AssertErrorAt(15, E_INVALID_STATE);
+        fixture.AssertPercentAt(15, std::nullopt);
         fixture.SetTotalSeconds(603);
         fixture.AssertPercentAt(30, 20);
         fixture.SetTotalSeconds(615);
@@ -107,9 +107,9 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         fixture.SetTotalSeconds(600);
         fixture.InitAt(20);
         fixture.SetTotalSeconds(602);
-        fixture.AssertErrorAt(20, E_INVALID_STATE);
+        fixture.AssertPercentAt(20, std::nullopt);
         fixture.SetTotalSeconds(603);
-        fixture.AssertErrorAt(19, E_INVALID_STATE);
+        fixture.AssertPercentAt(19, std::nullopt);
         fixture.SetTotalSeconds(606);
         fixture.AssertPercentAt(35, 40);
     }
@@ -153,7 +153,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         fixture.SetTotalSeconds(615);
         const auto result = second.CalculateCpuWait(TMonotonic::Seconds(20));
         UNIT_ASSERT_C(!HasError(result), result.GetError());
-        UNIT_ASSERT_VALUES_EQUAL(80, result.GetResult());
+        UNIT_ASSERT_VALUES_EQUAL(80, result.GetResult().value());
     }
 }
 

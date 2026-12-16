@@ -9,7 +9,6 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 
-#include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
 
 #include <contrib/ydb/core/base/appdata.h>
@@ -168,19 +167,21 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
         auto [cpuLack, error] =
             CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
         if (HasError(error)) {
-            auto errorMessage =
-                ReportCpuWaitCounterReadError(FormatError(error));
-                LOG_WARN_S(
-                    ctx,
-                    TBlockStoreComponents::VOLUME_BALANCER,
-                    "Failed to get CpuWait stats: " << errorMessage);
-        } else if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
+            *CpuWaitCounter = 0;
             LOG_WARN_S(
                 ctx,
                 TBlockStoreComponents::VOLUME_BALANCER,
-                "Cpu wait is " << cpuLack);
+                "Failed to get CpuWait stats: " << FormatError(error));
+        } else if (cpuLack) {
+            *CpuWaitCounter = *cpuLack;
+
+            if (*cpuLack >= StorageConfig->GetCpuLackThreshold()) {
+                LOG_WARN_S(
+                    ctx,
+                    TBlockStoreComponents::VOLUME_BALANCER,
+                    "Cpu wait is " << *cpuLack);
+            }
         }
-        *CpuWaitCounter = cpuLack;
 
         ui64 numManuallyPreempted = 0;
         ui64 numBalancerPreempted = 0;

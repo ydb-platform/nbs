@@ -18,7 +18,7 @@ class TStatsFetcherActor final
 {
 private:
     const TStorageConfigPtr StorageConfig;
-    NCloud::NStorage::TCpuWaitCalculator CpuWaitCalculator{nullptr};
+    NCloud::NStorage::TCpuWaitCalculator CpuWaitCalculator;
 
     NMonitoring::TDynamicCounters::TCounterPtr CpuWaitCounter;
 
@@ -26,8 +26,6 @@ public:
     TStatsFetcherActor(
         TStorageConfigPtr storageConfig,
         NCloud::NStorage::IStatsFetcherPtr statsFetcher);
-
-    TStatsFetcherActor() = default;
 
     void Bootstrap(const NActors::TActorContext& ctx);
 

@@ -232,7 +232,6 @@ struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
 {
     TResultOrError<TDuration> Value = TDuration::Zero();
     TDuration CpuWaitTotal;
-    mutable bool ReturnedReadError = false;
 
     void SetCpuWaitValue(TResultOrError<TDuration> value)
     {
@@ -250,7 +249,6 @@ struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
     TResultOrError<TDuration> ReadCpuWaitTotal() override
     {
         if (HasError(Value)) {
-            ReturnedReadError = true;
             return Value.GetError();
         }
         return CpuWaitTotal;

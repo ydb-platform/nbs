@@ -31,9 +31,13 @@ public:
     // Call before CalculateCpuWait() to record the initial measurement.
     NProto::TError Init(TMonotonic now);
 
-    // Returns 100 * delta CPU wait / elapsed time, rounded down.
-    // Returns E_INVALID_STATE if data is incomplete or invalid.
-    TResultOrError<ui64> CalculateCpuWait(TMonotonic now);
+    // Returns 100 * delta CPU wait / elapsed time, rounded down;
+    // nullopt if there is no baseline or if time has not advanced;
+    // error on invalid stats or read errors.
+    TResultOrError<std::optional<ui64>> CalculateCpuWait(TMonotonic now);
+
+private:
+    [[nodiscard]] TResultOrError<TDuration> ReadCpuWaitTotal() const;
 };
 
 }   // namespace NCloud::NStorage
