@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
@@ -1347,6 +1348,110 @@ func newScheduleTransferFromBackupToDiskTaskCmd(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type scheduleRestoreSnapshotDataTaskCmd struct {
+	commandWithScheduler
+	snapshotID string
+	diskID     string
+	kind       string
+}
+
+func (c *scheduleRestoreSnapshotDataTaskCmd) request() (*dataplane_protos.RestoreSnapshotDataRequest, error) {
+
+	request := &dataplane_protos.RestoreSnapshotDataRequest{
+		SnapshotId: c.snapshotID,
+		DiskId:     c.diskID,
+	}
+
+	if c.snapshotID == "" {
+		return nil, fmt.Errorf("snapshot id is required")
+	}
+
+	switch strings.ToLower(c.kind) {
+	case "snapshot":
+		request.Kind = dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT
+		if c.diskID == "" {
+			return nil, fmt.Errorf("disk id is required for a snapshot backup")
+		}
+	case "image":
+		request.Kind = dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE
+	default:
+		return nil, fmt.Errorf("backup kind must be snapshot or image")
+	}
+
+	return request, nil
+}
+
+func (c *scheduleRestoreSnapshotDataTaskCmd) schedule(
+	request *dataplane_protos.RestoreSnapshotDataRequest,
+) (string, error) {
+
+	return c.scheduler.ScheduleTask(
+		headers.SetIncomingIdempotencyKey(
+			c.ctx,
+			"dataplane.RestoreSnapshotDataTask_"+request.SnapshotId+"_"+generateID(),
+		),
+		"dataplane.RestoreSnapshotDataTask",
+		"",
+		request,
+	)
+}
+
+func (c *scheduleRestoreSnapshotDataTaskCmd) run() error {
+	request, err := c.request()
+	if err != nil {
+		return err
+	}
+
+	if err = c.init(); err != nil {
+		return err
+	}
+
+	defer c.close()
+
+	taskID, err := c.schedule(request)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Task: %v\n", taskID)
+
+	return nil
+}
+
+func newScheduleRestoreSnapshotDataTaskCmd(
+	clientConfig *client_config.ClientConfig,
+	serverConfig *server_config.ServerConfig,
+) *cobra.Command {
+
+	c := &scheduleRestoreSnapshotDataTaskCmd{
+		commandWithScheduler: newCommandWithScheduler(clientConfig, serverConfig),
+	}
+	cmd := &cobra.Command{
+		Use:     "schedule-restore-snapshot-data-task",
+		Aliases: []string{"schedule_restore_snapshot_data_task"},
+		Short:   "Restore one snapshot or image from backup S3; requires no concurrent operations on this snapshot",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.run()
+		},
+	}
+	cmd.Flags().StringVar(&c.snapshotID, "id", "", "Snapshot or image ID; required")
+	cmd.Flags().StringVar(
+		&c.diskID,
+		"disk-id",
+		"",
+		"Source disk ID; required for snapshot backups",
+	)
+	cmd.Flags().StringVar(&c.kind, "kind", "snapshot", "Backup kind: snapshot or image")
+	if err := cmd.MarkFlagRequired("id"); err != nil {
+		log.Fatalf("Error setting flag id as required: %v", err)
+	}
+
+	return cmd
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 func newPrivateCmd(
 	clientConfig *client_config.ClientConfig,
 	serverConfig *server_config.ServerConfig,
@@ -1372,6 +1477,7 @@ func newPrivateCmd(
 		newMigrateDiskBetweenCellsCmd(clientConfig),
 		newRestoreFilesystemShardCmd(clientConfig, serverConfig),
 		newScheduleTransferFromBackupToDiskTaskCmd(clientConfig, serverConfig),
+		newScheduleRestoreSnapshotDataTaskCmd(clientConfig, serverConfig),
 	)
 
 	return cmd
