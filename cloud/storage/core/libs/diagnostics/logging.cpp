@@ -1,5 +1,7 @@
 #include "logging.h"
 
+#include "critical_events.h"
+
 #include <cloud/storage/core/libs/common/thread.h>
 
 #include <logbroker/unified_agent/client/cpp/client.h>
@@ -12,6 +14,8 @@
 #include <util/datetime/base.h>
 #include <util/generic/deque.h>
 #include <util/generic/map.h>
+#include <util/generic/yexception.h>
+#include <util/stream/output.h>
 #include <util/string/builder.h>
 #include <util/system/atexit.h>
 #include <util/system/event.h>
@@ -285,15 +289,28 @@ private:
         return nullptr;
     }
 
-    void WriteData()
+    void WriteData() noexcept
     {
         Queue.DequeueAllSingleConsumer(&Items);
 
         for (auto it = Items.rbegin(); it != Items.rend(); ++it) {
-            it->Backend->WriteData({
-                it->LogPriority,
-                it->LogRecord.data(),
-                it->LogRecord.size()});
+            try {
+                it->Backend->WriteData({
+                    it->LogPriority,
+                    it->LogRecord.data(),
+                    it->LogRecord.size()});
+            } catch (...) {
+                // e.g. ENOSPC: drop the record instead of crashing the process.
+                // Don't use ReportLogWriteError: it writes to the log and the
+                // record would get back here, looping while the disk is full
+                try {
+                    ReportCriticalEventWithoutLogging(
+                        GetCriticalEventForLogWriteError());
+                    Cerr << "AsyncLogger: failed to write log record: "
+                         << CurrentExceptionMessage() << Endl;
+                } catch (...) {
+                }
+            }
         }
 
         Items.clear();

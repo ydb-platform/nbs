@@ -27,6 +27,7 @@ namespace NCloud {
     xxx(AccessToCorruptedFileRingBufferError)                                  \
     xxx(JournalStrandedRecordDetectedError)                                    \
     xxx(JournalledDeviceCreationError)                                         \
+    xxx(LogWriteError)                                                         \
 // STORAGE_CRITICAL_EVENTS
 
 #define STORAGE_IMPOSSIBLE_EVENTS(xxx)                                         \
