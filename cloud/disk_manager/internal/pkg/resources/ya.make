@@ -7,6 +7,7 @@ SRCS(
     filesystem_snapshots.go
     images.go
     placement_groups.go
+    restore_disks.go
     snapshots.go
     storage.go
 )

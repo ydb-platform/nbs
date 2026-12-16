@@ -204,6 +204,11 @@ func registerControlplaneTasks(
 		return err
 	}
 
+	err = disks.RegisterRestoreForExecution(taskRegistry, config.GetDisksConfig(), disabledZones, nbsFactory, resourceStorage, config.GetPoolsConfig().GetBaseDiskIdPrefix(), config.GetProxyOverlayDiskIdPrefix(), config.GetPersistenceConfig().GetCallTimeout(), config.GetCellsConfig())
+	if err != nil {
+		return err
+	}
+
 	logging.Info(ctx, "Registering image tasks")
 	// Snapshot and image backups report their queues side by side.
 	var backupQueueMetricsRegistry metrics.Registry

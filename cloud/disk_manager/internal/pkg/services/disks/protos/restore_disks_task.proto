@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package disks;
+
+option go_package =
+    "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+message RestoreDisksRequest {
+    string CellId = 1;
+}
+
+message RestoreDisksTaskState {
+    uint64 Restored = 1;
+    repeated string FailedDiskIds = 2;
+    string LastDiskId = 3;
+    bool FailedDiskIdsTruncated = 4;
+}
+
+message RestoreDisksResponse {
+    uint64 Restored = 1;
+    repeated string FailedDiskIds = 2;
+    bool FailedDiskIdsTruncated = 3;
+}

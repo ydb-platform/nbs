@@ -1,6 +1,8 @@
 GO_LIBRARY()
 
 SRCS(
+    restore_disks_task.go
+    register_restore.go
     alter_disk_task.go
     assign_disk_task.go
     clear_deleted_disks_task.go
@@ -24,6 +26,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_disks_task_test.go
     create_disk_from_base_disk_task_test.go
     create_empty_disk_task_test.go
     create_overlay_disk_task_test.go
@@ -44,4 +47,5 @@ RECURSE(
 RECURSE_FOR_TESTS(
     mocks
     tests
+    recovery_tests
 )

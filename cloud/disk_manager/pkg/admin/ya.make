@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    restore_disks.go
     common.go
     disks.go
     export.go
@@ -21,6 +22,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_disks_test.go
     export_task_test.go
     images_export_test.go
     snapshots_export_s3_test.go
