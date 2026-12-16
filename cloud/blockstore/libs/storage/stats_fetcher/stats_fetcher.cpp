@@ -71,7 +71,7 @@ void TStatsFetcherActor::HandleWakeup(
             LOG_WARN_S(
                 ctx,
                 TBlockStoreComponents::STATS_SERVICE,
-                "Cpu wait is " << cpuLack);
+                "Cpu wait is " << *cpuLack);
         }
     }
 
