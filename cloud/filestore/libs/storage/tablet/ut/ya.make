@@ -2,6 +2,8 @@ UNITTEST_FOR(cloud/filestore/libs/storage/tablet)
 
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/medium.inc)
 
+FORK_SUBTESTS(MODULO)
+
 SRCS(
     helpers_ut.cpp
     quota_ut.cpp
