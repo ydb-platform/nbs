@@ -802,8 +802,9 @@ void TSession::ScheduleVolumeRemount(
     SessionInfo.RemountPeriod =
         TDuration::MilliSeconds(response.GetInactiveClientsTimeout());
 
-    // A zero timeout means the service does not expire inactive clients.
-    if (RemountingStopped || !SessionInfo.RemountPeriod) {
+    if (!SessionInfo.RemountPeriod) {
+        // This means the service doesn't timeout inactive clients
+        // so remount is not needed
         return;
     }
     SessionInfo.RemountTime = TInstant::Now() + SessionInfo.RemountPeriod;

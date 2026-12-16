@@ -139,6 +139,7 @@ struct TSessionInfo: public TAtomicRefCount<TSessionInfo>
         , Session(std::move(session))
         , SwitchableClient(std::move(switchableClient))
     {}
+
     void CompleteRequest()
     {
         i64 current = --InflightRequestCounter;
@@ -181,22 +182,22 @@ public:
     template <typename TRequest>
     auto ExecuteRequestWithInflightCount(
         TCallContextPtr callContext,
-        TRequest&& request)
+        TRequest request)
     {
-        auto sessionInfo = RegisterRequest();
+        TSessionInfoPtr currentSession = RegisterRequest();
 
         auto future = DoExecute(
-            sessionInfo->Session.get(),
+            currentSession->Session.get(),
             std::move(callContext),
-            std::forward<TRequest>(request));
+            std::move(request));
 
         future.Subscribe(
-            [sessionInfo = std::move(sessionInfo)]   //
+            [currentSession = std::move(currentSession)]   //
             (const auto& f)
             {
                 Y_UNUSED(f);
 
-                sessionInfo->CompleteRequest();
+                currentSession->CompleteRequest();
             });
         return future;
     }
@@ -220,20 +221,22 @@ public:
             {
                 sessionInfo->CompleteRequest();
 
-                if (result.GetValue().GetError().GetCode() ==
-                    E_BS_INVALID_SESSION)
-                {
-                    auto self = weakSelf.lock();
-                    if (self && self->Session.AtomicLoad() != sessionInfo) {
-                        // A forwarded request can carry the destination's
-                        // original session ID after the serving host changed.
-                        // Retry through the current session so it can remount.
-                        return self->ExecuteIO(
-                            std::move(callContext),
-                            std::move(request));
-                    }
+                const auto& error = result.GetValue().GetError();
+                if (error.GetCode() != E_BS_INVALID_SESSION) {
+                    return result;
                 }
-                return result;
+
+                auto self = weakSelf.lock();
+                if (!self || self->Session.AtomicLoad() == sessionInfo) {
+                    return result;
+                }
+
+                // A forwarded request can carry the destination's original
+                // session ID after the serving host changed. Retry through the
+                // current session so it can remount.
+                return self->ExecuteIO(
+                    std::move(callContext),
+                    std::move(request));
             });
     }
 
@@ -251,16 +254,15 @@ public:
                        << currentSession->DiskId.Quote() << " to "
                        << newDiskId.Quote() << ". Inflight requests:"
                        << currentSession->InflightRequestCounter.load());
-        auto newSessionInfo = MakeIntrusive<TSessionInfo>(
-            newDiskId,
-            std::move(newSession),
-            std::move(newSwitchableClient));
 
         // Redirected I/O can fail as soon as the lower client switches.
-        Session.AtomicStore(newSessionInfo);
+        Session.AtomicStore(MakeIntrusive<TSessionInfo>(
+            newDiskId,
+            std::move(newSession),
+            newSwitchableClient));
         currentSession->Session->StopRemounting();
         currentSession->SwitchableClient->Switch(
-            newSessionInfo->SwitchableClient,
+            std::move(newSwitchableClient),
             newDiskId,
             newSessionId);
 

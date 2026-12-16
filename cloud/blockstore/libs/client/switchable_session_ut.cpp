@@ -187,11 +187,30 @@ void Check(
 
 struct TTestSession
 {
+    TString DiskId;
+    TString SessionId;
     ISchedulerPtr Scheduler;
     std::shared_ptr<TTestService> DataClient;
     ISwitchableBlockStorePtr SwitchableClient;
     ISessionPtr Session;
 };
+
+NProto::TMountVolumeResponse CreateMountResponse(
+    const TString& diskId,
+    const TString& sessionId,
+    TDuration remountPeriod = {})
+{
+    NProto::TMountVolumeResponse response;
+    response.SetSessionId(sessionId);
+    response.SetInactiveClientsTimeout(remountPeriod.MilliSeconds());
+
+    auto& volume = *response.MutableVolume();
+    volume.SetDiskId(diskId);
+    volume.SetBlockSize(DefaultBlockSize);
+    volume.SetBlocksCount(DefaultBlockCount);
+
+    return response;
+}
 
 TTestSession CreateTestSession(
     ITimerPtr timer,
@@ -225,16 +244,8 @@ TTestSession CreateTestSession(
             UNIT_ASSERT_EQUAL(request->GetDiskId(), diskId);
             UNIT_ASSERT_EQUAL(request->GetToken(), DefaultMountToken);
 
-            NProto::TMountVolumeResponse response;
-            response.SetSessionId(sessionId);
-            response.SetInactiveClientsTimeout(remountPeriod.MilliSeconds());
-
-            auto& volume = *response.MutableVolume();
-            volume.SetDiskId(request->GetDiskId());
-            volume.SetBlockSize(DefaultBlockSize);
-            volume.SetBlocksCount(DefaultBlockCount);
-
-            return MakeFuture(response);
+            return MakeFuture(
+                CreateMountResponse(diskId, sessionId, remountPeriod));
         };
         client->UnmountVolumeHandler =
             [=](std::shared_ptr<NProto::TUnmountVolumeRequest> request)
@@ -280,6 +291,8 @@ TTestSession CreateTestSession(
     }
 
     return TTestSession{
+        .DiskId = diskId,
+        .SessionId = sessionId,
         .Scheduler = std::move(scheduler),
         .DataClient = client,
         .SwitchableClient = switchableClient,
@@ -345,146 +358,145 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+ISwitchableSessionPtr CreateTestSwitchableSession(const TTestSession& session)
+{
+    return CreateSwitchableSession(
+        CreateLoggingService("console"),
+        session.Scheduler,
+        session.DiskId,
+        session.Session,
+        session.SwitchableClient);
+}
+
+TFuture<void> SwitchTestSession(
+    ISwitchableSession& session,
+    const TTestSession& source,
+    const TTestSession& target)
+{
+    source.SwitchableClient->BeforeSwitching();
+    auto drained = session.SwitchSession(
+        target.DiskId,
+        target.SessionId,
+        target.Session,
+        target.SwitchableClient);
+    source.SwitchableClient->AfterSwitching();
+    return drained;
+}
+
+TFuture<NProto::TReadBlocksLocalResponse> SendRead(ISession& session)
+{
+    return session.ReadBlocksLocal(
+        MakeIntrusive<TCallContext>(),
+        std::make_shared<NProto::TReadBlocksLocalRequest>());
+}
+
+// Counts mounts and fails them.
+void RejectMounts(TTestService& client, size_t& mounts)
+{
+    client.MountVolumeHandler =
+        [&mounts](std::shared_ptr<NProto::TMountVolumeRequest> request)
+    {
+        Y_UNUSED(request);
+
+        ++mounts;
+        return MakeFuture<NProto::TMountVolumeResponse>(
+            TErrorResponse(E_FAIL, "Unexpected source remount"));
+    };
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void CheckRetriedRequestAfterSwitch(bool destinationSessionChanged)
 {
     auto timer = CreateCpuCycleTimer();
     auto scheduler = std::make_shared<TTestScheduler>();
+    auto source = CreateTestSession(timer, scheduler, "disk-1", "session-1");
+    auto target = CreateTestSession(timer, scheduler, "disk-2", "session-2");
+    auto session = CreateTestSwitchableSession(source);
 
-    TTestSession session1 =
-        CreateTestSession(timer, scheduler, "disk-1", "session-1");
-    TTestSession session2 =
-        CreateTestSession(timer, scheduler, "disk-2", "session-2");
-
-    auto switchableSession = CreateSwitchableSession(
-        CreateLoggingService("console"),
-        session1.Scheduler,
-        "disk-1",
-        session1.Session,
-        session1.SwitchableClient);
-
-    // Prepare the handler that will slow down the response to the request
-    // so that at the time of switching the session there will be requests
-    // in flight.
-    TPromise<NProto::TReadBlocksLocalResponse> readPromise =
-        NewPromise<NProto::TReadBlocksLocalResponse>();
-    size_t primaryReadCount = 0;
-    session1.DataClient->SetHandler(
+    // Keep a request in flight on the source while the session is switched.
+    auto sourceRead = NewPromise<NProto::TReadBlocksLocalResponse>();
+    size_t sourceReads = 0;
+    source.DataClient->ReadBlocksLocalHandler =
         [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
-        {
-            Y_UNUSED(request);
-            ++primaryReadCount;
-            return readPromise;
-        });
-
-    // Send request to primary disk before session switch
-    auto request = std::make_shared<NProto::TReadBlocksLocalRequest>();
-    request->SetDiskId("disk-1");
-    request->SetSessionId("session-1");
-
-    auto readFuture = TStorageHelper::DoExecute(
-        switchableSession.get(),
-        MakeIntrusive<TCallContext>(),
-        std::move(request));
-
-    // The request is processed on the lower layer (TTestService).
-    UNIT_ASSERT_VALUES_EQUAL(false, readFuture.HasValue());
-    UNIT_ASSERT_VALUES_EQUAL(1, primaryReadCount);
-
-    size_t sourceRemounts = 0;
-    session1.DataClient->MountVolumeHandler =
-        [&sourceRemounts](std::shared_ptr<NProto::TMountVolumeRequest> request)
     {
         Y_UNUSED(request);
 
-        ++sourceRemounts;
-        return MakeFuture<NProto::TMountVolumeResponse>(
-            TErrorResponse(E_FAIL, "Unexpected source remount"));
+        ++sourceReads;
+        return sourceRead.GetFuture();
     };
+    auto read = SendRead(*session);
+    UNIT_ASSERT(!read.HasValue());
+    UNIT_ASSERT_VALUES_EQUAL(1, sourceReads);
 
-    auto destinationMount = NewPromise<NProto::TMountVolumeResponse>();
-    auto destinationMountStarted = NewPromise();
-    session2.DataClient->MountVolumeHandler =
-        [&](const std::shared_ptr<NProto::TMountVolumeRequest>& request)
+    size_t sourceRemounts = 0;
+    RejectMounts(*source.DataClient, sourceRemounts);
+
+    auto targetRemount = NewPromise<NProto::TMountVolumeResponse>();
+    size_t targetRemounts = 0;
+    target.DataClient->MountVolumeHandler =
+        [&](std::shared_ptr<NProto::TMountVolumeRequest> request)
     {
         UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
-        destinationMountStarted.SetValue();
-        return destinationMount.GetFuture();
+        ++targetRemounts;
+        return targetRemount.GetFuture();
     };
 
-    size_t successfulDestinationReads = 0;
-    session2.DataClient->SetHandler(
+    const TString validSessionId =
+        destinationSessionChanged ? "session-2-remounted" : "session-2";
+    size_t successfulTargetReads = 0;
+    target.DataClient->ReadBlocksLocalHandler =
         [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+    {
+        UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
+
+        if (destinationSessionChanged && request->GetSessionId() == "session-2")
         {
-            UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
+            return MakeFuture<NProto::TReadBlocksLocalResponse>(TErrorResponse(
+                E_BS_INVALID_SESSION,
+                "Invalid session (SessionId does not match)"));
+        }
 
-            if (destinationSessionChanged &&
-                request->GetSessionId() == "session-2")
-            {
-                return MakeFuture<NProto::TReadBlocksLocalResponse>(
-                    TErrorResponse(
-                        E_BS_INVALID_SESSION,
-                        "Invalid session (SessionId does not match)"));
-            }
+        UNIT_ASSERT_VALUES_EQUAL(validSessionId, request->GetSessionId());
+        ++successfulTargetReads;
+        return MakeFuture<NProto::TReadBlocksLocalResponse>();
+    };
 
-            UNIT_ASSERT_VALUES_EQUAL(
-                destinationSessionChanged ? "session-2-remounted"
-                                          : "session-2",
-                request->GetSessionId());
-            ++successfulDestinationReads;
-            return MakeFuture<NProto::TReadBlocksLocalResponse>();
-        });
-
-    // Start switching to the second session
-    session1.SwitchableClient->BeforeSwitching();
-    auto drainFuture = switchableSession->SwitchSession(
-        "disk-2",
-        "session-2",
-        session2.Session,
-        session2.SwitchableClient);
-    session1.SwitchableClient->AfterSwitching();
+    auto drained = SwitchTestSession(*session, source, target);
 
     // The source still has a request in flight.
     scheduler->RunAllScheduledTasks();
-    UNIT_ASSERT_VALUES_EQUAL(false, drainFuture.HasValue());
+    UNIT_ASSERT(!drained.HasValue());
 
     // The durable client retries the old request through the switchable client.
-    {
-        NProto::TReadBlocksLocalResponse response;
-        *response.MutableError() = MakeError(E_REJECTED, "some error");
-        readPromise.SetValue(std::move(response));
-    }
-
+    sourceRead.SetValue(TErrorResponse(E_REJECTED, "some error"));
     scheduler->RunAllScheduledTasks();
+
     if (destinationSessionChanged) {
-        UNIT_ASSERT(destinationMountStarted.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, targetRemounts);
         // The source can be unmounted while the destination is remounting.
         scheduler->RunAllScheduledTasks();
-        UNIT_ASSERT(drainFuture.HasValue());
-        UNIT_ASSERT(!readFuture.HasValue());
-        const auto unmount = session1.Session->UnmountVolume().GetValue(
-            TDuration::Seconds(3));
+        UNIT_ASSERT(drained.HasValue());
+        UNIT_ASSERT(!read.HasValue());
+        const auto unmount = source.Session->UnmountVolume().GetValue();
         UNIT_ASSERT_C(!HasError(unmount), FormatError(unmount.GetError()));
 
-        NProto::TMountVolumeResponse response;
-        response.SetSessionId("session-2-remounted");
-        response.MutableVolume()->SetDiskId("disk-2");
-        response.MutableVolume()->SetBlockSize(DefaultBlockSize);
-        response.MutableVolume()->SetBlocksCount(DefaultBlockCount);
-        destinationMount.SetValue(std::move(response));
+        targetRemount.SetValue(CreateMountResponse("disk-2", validSessionId));
     }
 
     // Check that the request was completed successfully.
-    const auto& readResponse = readFuture.GetValue();
+    const auto& response = read.GetValue();
     UNIT_ASSERT_VALUES_EQUAL_C(
         S_OK,
-        readResponse.GetError().GetCode(),
-        FormatError(readResponse.GetError()));
+        response.GetError().GetCode(),
+        FormatError(response.GetError()));
 
     // Checking that the old session has drained
     scheduler->RunAllScheduledTasks();
-    UNIT_ASSERT(drainFuture.HasValue());
-    UNIT_ASSERT_VALUES_EQUAL(1, successfulDestinationReads);
+    UNIT_ASSERT(drained.HasValue());
+    UNIT_ASSERT_VALUES_EQUAL(1, successfulTargetReads);
     UNIT_ASSERT_VALUES_EQUAL(0, sourceRemounts);
+    UNIT_ASSERT_VALUES_EQUAL(destinationSessionChanged ? 1 : 0, targetRemounts);
 }
 
 }   // namespace
@@ -635,16 +647,7 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
             return pending.GetFuture();
         };
         size_t sourceRemounts = 0;
-        source.DataClient->MountVolumeHandler =
-            [&sourceRemounts]   //
-            (std::shared_ptr<NProto::TMountVolumeRequest> request)
-        {
-            Y_UNUSED(request);
-
-            ++sourceRemounts;
-            return MakeFuture<NProto::TMountVolumeResponse>(
-                TErrorResponse(E_FAIL, "Unexpected source remount"));
-        };
+        RejectMounts(*source.DataClient, sourceRemounts);
         target.DataClient->ReadBlocksLocalHandler =
             [](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
         {
@@ -653,31 +656,18 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
             return MakeFuture<NProto::TReadBlocksLocalResponse>();
         };
 
-        auto observer = std::make_shared<TSwitchObserver>(
+        source.SwitchableClient = std::make_shared<TSwitchObserver>(
             source.SwitchableClient,
             [pending]() mutable
             {
                 pending.SetValue(TErrorResponse(E_BS_INVALID_SESSION));
             });
-        auto session = CreateSwitchableSession(
-            CreateLoggingService("console"),
-            scheduler,
-            "source",
-            source.Session,
-            observer);
+        auto session = CreateTestSwitchableSession(source);
 
-        auto read = session->ReadBlocksLocal(
-            MakeIntrusive<TCallContext>(),
-            std::make_shared<NProto::TReadBlocksLocalRequest>());
+        auto read = SendRead(*session);
         UNIT_ASSERT(!read.HasValue());
 
-        observer->BeforeSwitching();
-        session->SwitchSession(
-            "target",
-            "new-id",
-            target.Session,
-            target.SwitchableClient);
-        observer->AfterSwitching();
+        SwitchTestSession(*session, source, target);
 
         const auto& response = read.GetValue(TDuration::Seconds(3));
         UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
@@ -692,12 +682,12 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
         auto target = CreateTestSession(timer, scheduler, "target", "new-id");
 
         auto sourceRemount = NewPromise<NProto::TMountVolumeResponse>();
-        auto sourceRemountStarted = NewPromise();
+        size_t sourceRemounts = 0;
         source.DataClient->MountVolumeHandler =
             [&](std::shared_ptr<NProto::TMountVolumeRequest> request)
         {
             UNIT_ASSERT_VALUES_EQUAL("source", request->GetDiskId());
-            sourceRemountStarted.SetValue();
+            ++sourceRemounts;
             return sourceRemount.GetFuture();
         };
         source.DataClient->ReadBlocksLocalHandler =
@@ -718,26 +708,13 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
             return MakeFuture<NProto::TReadBlocksLocalResponse>();
         };
 
-        auto session = CreateSwitchableSession(
-            CreateLoggingService("console"),
-            scheduler,
-            "source",
-            source.Session,
-            source.SwitchableClient);
+        auto session = CreateTestSwitchableSession(source);
 
-        auto read = session->ReadBlocksLocal(
-            MakeIntrusive<TCallContext>(),
-            std::make_shared<NProto::TReadBlocksLocalRequest>());
-        UNIT_ASSERT(sourceRemountStarted.HasValue());
+        auto read = SendRead(*session);
+        UNIT_ASSERT_VALUES_EQUAL(1, sourceRemounts);
         UNIT_ASSERT(!read.HasValue());
 
-        source.SwitchableClient->BeforeSwitching();
-        auto drained = session->SwitchSession(
-            "target",
-            "new-id",
-            target.Session,
-            target.SwitchableClient);
-        source.SwitchableClient->AfterSwitching();
+        auto drained = SwitchTestSession(*session, source, target);
         scheduler->RunAllScheduledTasks();
 
         UNIT_ASSERT(!read.HasValue());
@@ -749,6 +726,7 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
         const auto& response = read.GetValue();
         UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
         UNIT_ASSERT_VALUES_EQUAL(1, targetReads);
+        UNIT_ASSERT_VALUES_EQUAL(1, sourceRemounts);
 
         scheduler->RunAllScheduledTasks();
         UNIT_ASSERT(drained.HasValue());
@@ -783,20 +761,8 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
         UNIT_ASSERT_VALUES_EQUAL(1, sourceRemounts);
         UNIT_ASSERT(nextRemountScheduled.HasValue());
 
-        auto session = CreateSwitchableSession(
-            CreateLoggingService("console"),
-            scheduler,
-            "source",
-            source.Session,
-            source.SwitchableClient);
-
-        source.SwitchableClient->BeforeSwitching();
-        auto drained = session->SwitchSession(
-            "target",
-            "new-id",
-            target.Session,
-            target.SwitchableClient);
-        source.SwitchableClient->AfterSwitching();
+        auto session = CreateTestSwitchableSession(source);
+        auto drained = SwitchTestSession(*session, source, target);
         scheduler->RunAllScheduledTasks();
 
         UNIT_ASSERT(drained.HasValue());
