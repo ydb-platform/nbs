@@ -814,11 +814,11 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv.SendVolumesStatsResponse(balancer, {volume});
         };
 
-        replyToStatsRequest(TDuration::Seconds(603));
+        replyToStatsRequest(TDuration::MilliSeconds(603100));
         UNIT_ASSERT_VALUES_EQUAL(20, cpuWait->Val());
         UNIT_ASSERT(!testEnv.GrabBindingRequest());
 
-        replyToStatsRequest(TDuration::Seconds(615));
+        replyToStatsRequest(TDuration::MilliSeconds(615200));
         UNIT_ASSERT_VALUES_EQUAL(80, cpuWait->Val());
         auto request = testEnv.GrabBindingRequest();
         UNIT_ASSERT(request);

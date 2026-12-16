@@ -216,7 +216,7 @@ Y_UNIT_TEST_SUITE(TStatsFetcherActorTest)
         UNIT_ASSERT_VALUES_EQUAL(0, cpuWait->Val());
 
         TFileOutput(cpuWaitFile)
-            .Write(ToString(TDuration::Seconds(603).NanoSeconds()));
+            .Write(ToString(TDuration::MilliSeconds(603100).NanoSeconds()));
         runtime.SimulateSleep(TDuration::Seconds(15));
         UNIT_ASSERT_VALUES_EQUAL(20, cpuWait->Val());
         UNIT_ASSERT_VALUES_EQUAL(0, readErrors->Val());
