@@ -9,6 +9,7 @@ import (
 	client_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics"
 	nbs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	coreprotos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -22,6 +23,7 @@ import (
 
 type factory struct {
 	config                 *nbs_config.ClientConfig
+	zonePolicy             *zones.Policy
 	credentials            auth.Credentials
 	tlsProvider            TlsConfigProvider
 	sessionMetricsRegistry metrics.Registry
@@ -225,6 +227,10 @@ func (f *factory) getClient(
 	zoneID string,
 ) (*client, error) {
 
+	if f.zonePolicy.IsDisabled(zoneID) {
+		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+	}
+
 	client, ok := f.clients[zoneID]
 	if !ok {
 		return nil, errors.NewNonRetriableErrorf(
@@ -242,6 +248,10 @@ func (f *factory) GetZones() []string {
 }
 
 func (f *factory) HasClient(zoneID string) bool {
+	if f.zonePolicy.IsDisabled(zoneID) {
+		return false
+	}
+
 	_, ok := f.clients[zoneID]
 	return ok
 }
@@ -254,6 +264,23 @@ func (f *factory) GetClient(
 	return f.getClient(ctx, zoneID)
 }
 
+func (f *factory) GetDeleter(
+	ctx context.Context,
+	zoneID string,
+) (Deleter, error) {
+
+	if f.zonePolicy.IsDisabled(zoneID) {
+		return &disabledZoneDeleter{zoneID: zoneID}, nil
+	}
+
+	client, err := f.getClient(ctx, zoneID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &zoneDeleter{client: client}, nil
+}
+
 func (f *factory) GetClientFromDefaultZone(
 	ctx context.Context,
 ) (Client, error) {
@@ -261,6 +288,10 @@ func (f *factory) GetClientFromDefaultZone(
 	var zoneID string
 
 	for id := range f.config.GetZones() {
+		if f.zonePolicy.IsDisabled(id) {
+			continue
+		}
+
 		zoneID = id
 		// It's OK to use first known zone.
 		break
@@ -273,6 +304,12 @@ func (f *factory) GetMultiZoneClient(
 	srcZoneID string,
 	dstZoneID string,
 ) (MultiZoneClient, error) {
+
+	for _, zoneID := range []string{srcZoneID, dstZoneID} {
+		if f.zonePolicy.IsDisabled(zoneID) {
+			return nil, zones.NewZoneError(zoneID, zones.Disabled)
+		}
+	}
 
 	multiZoneClient, ok := f.multiZoneClients[[2]string{srcZoneID, dstZoneID}]
 	if !ok {
@@ -301,6 +338,7 @@ func (f *factory) GetMultiZoneClient(
 func newFactoryWithCreds(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
+	zonePolicy *zones.Policy,
 	creds auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -313,6 +351,7 @@ func newFactoryWithCreds(
 
 	f := &factory{
 		config:                 config,
+		zonePolicy:             zonePolicy,
 		credentials:            creds,
 		tlsProvider:            tlsProvider,
 		sessionMetricsRegistry: sessionMetricsRegistry,
@@ -329,6 +368,7 @@ func newFactoryWithCreds(
 func NewFactoryWithCreds(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
+	zonePolicy *zones.Policy,
 	creds auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -338,6 +378,7 @@ func NewFactoryWithCreds(
 	return newFactoryWithCreds(
 		ctx,
 		config,
+		zonePolicy,
 		creds,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,
@@ -348,6 +389,7 @@ func NewFactoryWithCreds(
 func NewFactory(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
+	zonePolicy *zones.Policy,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
@@ -356,6 +398,7 @@ func NewFactory(
 	return NewFactoryWithCreds(
 		ctx,
 		config,
+		zonePolicy,
 		nil,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,

@@ -179,12 +179,12 @@ func (t *createOverlayDiskTask) Cancel(
 		ZoneId: diskMeta.ZoneID,
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, overlayDisk.ZoneId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, overlayDisk.ZoneId)
 	if err != nil {
 		return err
 	}
 
-	err = client.Delete(ctx, overlayDisk.DiskId)
+	err = deleter.Delete(ctx, overlayDisk.DiskId)
 	if err != nil {
 		return err
 	}

@@ -6,7 +6,6 @@ import (
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	placement_group_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/config"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -17,7 +16,6 @@ import (
 func RegisterForExecution(
 	ctx context.Context,
 	config *placement_group_config.Config,
-	disabledZones *common.DisabledZones,
 	taskRegistry *tasks.Registry,
 	taskScheduler tasks.Scheduler,
 	storage resources.Storage,
@@ -38,10 +36,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("placement_group.DeletePlacementGroup", func() tasks.Task {
 		return &deletePlacementGroupTask{
-			storage:       storage,
-			nbsFactory:    nbsFactory,
-			cellSelector:  cellSelector,
-			disabledZones: disabledZones,
+			storage:      storage,
+			nbsFactory:   nbsFactory,
+			cellSelector: cellSelector,
 		}
 	})
 	if err != nil {
@@ -50,10 +47,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("placement_group.AlterPlacementGroupMembership", func() tasks.Task {
 		return &alterPlacementGroupMembershipTask{
-			storage:       storage,
-			nbsFactory:    nbsFactory,
-			cellSelector:  cellSelector,
-			disabledZones: disabledZones,
+			storage:      storage,
+			nbsFactory:   nbsFactory,
+			cellSelector: cellSelector,
 		}
 	})
 	if err != nil {

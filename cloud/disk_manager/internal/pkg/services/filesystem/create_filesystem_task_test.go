@@ -211,7 +211,7 @@ func TestCancelCreateFilesystemTask(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_mocks.NewStorageMock()
 	nfsFactory := nfs_mocks.NewFactoryMock()
-	nfsClient := nfs_mocks.NewClientMock()
+	nfsDeleter := nfs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	request := &protos.CreateFilesystemRequest{
@@ -239,16 +239,17 @@ func TestCancelCreateFilesystemTask(t *testing.T) {
 		"toplevel_task_id",
 		mock.Anything,
 	).Return(&resources.FilesystemMeta{
+		ZoneID:       "zone",
 		DeleteTaskID: "toplevel_task_id",
 	}, nil)
 	storage.On("FilesystemDeleted", ctx, "filesystem", mock.Anything).Return(nil)
 
-	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
-	nfsClient.On("Delete", ctx, "filesystem", false).Return(nil)
-	nfsClient.On("Close").Return(nil)
+	nfsFactory.On("NewDeleter", ctx, "zone").Return(nfsDeleter, nil)
+	nfsDeleter.On("Delete", ctx, "filesystem", false).Return(nil)
+	nfsDeleter.On("Close").Return(nil)
 
 	err := task.Cancel(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, nfsFactory, nfsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, nfsFactory, nfsDeleter, execCtx)
 	require.NoError(t, err)
 }
 

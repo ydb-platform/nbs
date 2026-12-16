@@ -16,6 +16,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	resources_storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -97,6 +98,7 @@ func testSelectCellForLocalDiskCellReturnsAnError(
 		)
 
 	cellSelector := cellSelector{
+		zonePolicy: zones.NewPolicy(nil),
 		config:     config,
 		nbsFactory: nbsFactory,
 	}
@@ -186,7 +188,8 @@ func TestCellSelectorSelectsCorrectCell(t *testing.T) {
 	}
 
 	selector := cellSelector{
-		config: config,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
 	}
 
 	selectedCell, err := selector.selectCellForDisk(
@@ -261,7 +264,8 @@ func TestCellSelectorSelectsDedicatedCell(t *testing.T) {
 	}
 
 	selector := cellSelector{
-		config: config,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
 	}
 
 	selectedCell, err := selector.selectCellForDisk(
@@ -359,7 +363,7 @@ func TestCellSelectorSelectsDedicatedCell(t *testing.T) {
 
 func TestCellSelectorReturnsCorrectNBSClientIfConfigsIsNotSet(t *testing.T) {
 	ctx := newContext()
-	cellSelector := cellSelector{}
+	cellSelector := cellSelector{zonePolicy: zones.NewPolicy(nil)}
 
 	selectedCell, err := cellSelector.selectCellForDisk(
 		ctx,
@@ -396,8 +400,9 @@ func TestCellSelectorReturnsCorrectCellWithMaxFreeBytesPolicy(t *testing.T) {
 	}, nil)
 
 	selector := cellSelector{
-		config:  config,
-		storage: cellStorage,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
+		storage:    cellStorage,
 	}
 
 	selectedCell, err := selector.selectCellForDisk(
@@ -434,8 +439,9 @@ func TestCellSelectorReturnsCorrectCellWithMaxFreeBytesPolicyIfNoCapacities(
 	).Return([]storage.ClusterCapacity{}, nil)
 
 	selector := cellSelector{
-		config:  config,
-		storage: cellStorage,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
+		storage:    cellStorage,
 	}
 
 	selectedCell, err := selector.selectCellForDisk(
@@ -464,7 +470,8 @@ func TestSelectCellForPlacementGroupFirstInConfig(t *testing.T) {
 	}
 
 	selector := cellSelector{
-		config: config,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
 	}
 
 	selectedCell, err := selector.selectCellForPlacementGroup(
@@ -499,7 +506,7 @@ func TestSelectCellForPlacementGroupFirstInConfig(t *testing.T) {
 
 func TestSelectCellForPlacementGroupNoConfig(t *testing.T) {
 	ctx := newContext()
-	selector := cellSelector{}
+	selector := cellSelector{zonePolicy: zones.NewPolicy(nil)}
 
 	selectedCell, err := selector.selectCellForPlacementGroup(
 		ctx,
@@ -532,8 +539,9 @@ func TestSelectCellForPlacementGroupMaxFreeBytes(t *testing.T) {
 	}, nil)
 
 	selector := cellSelector{
-		config:  config,
-		storage: cellStorage,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
+		storage:    cellStorage,
 	}
 
 	selectedCell, err := selector.selectCellForPlacementGroup(
@@ -570,8 +578,9 @@ func TestSelectCellForPlacementGroupMaxFreeBytesFiltersStaleCells(t *testing.T) 
 	}, nil)
 
 	selector := cellSelector{
-		config:  config,
-		storage: cellStorage,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
+		storage:    cellStorage,
 	}
 
 	selectedCell, err := selector.selectCellForPlacementGroup(
@@ -602,8 +611,9 @@ func TestSelectCellForPlacementGroupMaxFreeBytesNoCapacities(t *testing.T) {
 	).Return([]storage.ClusterCapacity{}, nil)
 
 	selector := cellSelector{
-		config:  config,
-		storage: cellStorage,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
+		storage:    cellStorage,
 	}
 
 	selectedCell, err := selector.selectCellForPlacementGroup(
@@ -623,7 +633,8 @@ func TestResolveCellsWithConfig(t *testing.T) {
 	}
 
 	selector := cellSelector{
-		config: config,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     config,
 	}
 
 	cells, err := selector.ResolveCells(shardedZoneID)
@@ -646,7 +657,7 @@ func TestResolveCellsWithConfig(t *testing.T) {
 }
 
 func TestResolveCellsNoConfig(t *testing.T) {
-	selector := cellSelector{}
+	selector := cellSelector{zonePolicy: zones.NewPolicy(nil)}
 
 	cells, err := selector.ResolveCells(otherZoneID)
 	require.NoError(t, err)
@@ -696,6 +707,7 @@ func TestSelectCellForLocalDiskReturnsCorrectNBSClient(t *testing.T) {
 	)
 
 	cellSelector := cellSelector{
+		zonePolicy: zones.NewPolicy(nil),
 		config:     config,
 		nbsFactory: nbsFactory,
 	}
@@ -750,6 +762,7 @@ func TestSelectCellForLocalDiskShouldReturnErrorIfNoAvailableAgentsFound(
 	)
 
 	cellSelector := cellSelector{
+		zonePolicy: zones.NewPolicy(nil),
 		config:     config,
 		nbsFactory: nbsFactory,
 	}
@@ -820,6 +833,7 @@ func TestSelectCellForLocalDiskReturnsCorrectNBSClientIfConfigsIsNotSet(
 	nbsClient := nbs_mocks.NewClientMock()
 
 	cellSelector := cellSelector{
+		zonePolicy: zones.NewPolicy(nil),
 		nbsFactory: nbsFactory,
 	}
 
@@ -845,7 +859,8 @@ func TestReplaceZoneIdWithCellIdInDiskMeta(t *testing.T) {
 		},
 	}
 	cellSelector := cellSelector{
-		config: cellsConfig,
+		zonePolicy: zones.NewPolicy(nil),
+		config:     cellsConfig,
 	}
 
 	disk1 := &types.Disk{
@@ -923,7 +938,7 @@ func TestReplaceZoneIdWithCellIdInDiskMeta(t *testing.T) {
 func TestReplaceZoneIdWithCellIdInDiskMetaIfConfigIsNotSet(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_storage_mocks.NewStorageMock()
-	cellSelector := cellSelector{}
+	cellSelector := cellSelector{zonePolicy: zones.NewPolicy(nil)}
 
 	disk := &types.Disk{
 		DiskId: "disk",

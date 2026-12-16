@@ -13,7 +13,9 @@ import (
 	nbs_grpc "github.com/ydb-platform/nbs/cloud/blockstore/public/api/grpc"
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
 	nbs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"google.golang.org/grpc"
 )
@@ -156,6 +158,7 @@ func testGrpcClientTimeoutAppliesToSessionReads(
 			// The retry budget must not cut the attempt's deadline.
 			DurableClientTimeout: proto.String("1m"),
 		},
+		zones.NewPolicy(nil),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -236,6 +239,7 @@ func newFactoryForBlockStoreServiceMock(
 			Insecure:                         proto.Bool(true),
 			DiscoveryClientUseRand2Balancing: discoveryClientUseRand2Balancing,
 		},
+		zones.NewPolicy(nil),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -264,4 +268,113 @@ func TestDiscoveryClientDoesNotUseRand2BalancingByDefault(t *testing.T) {
 	require.Never(t, func() bool {
 		return service.pingCount.Load() != 0
 	}, 100*time.Millisecond, 10*time.Millisecond)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The factory does not give a client of a disabled zone, even though the zone
+// is still in the config of the client.
+func TestFactoryDoesNotGiveClientOfDisabledZone(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	_, endpoint := startBlockStoreServiceMock(t)
+
+	factory, err := NewFactory(
+		ctx,
+		&nbs_config.ClientConfig{
+			Zones: map[string]*nbs_config.Zone{
+				testZoneID: {Endpoints: []string{endpoint}},
+				"zone-b":   {Endpoints: []string{endpoint}},
+			},
+			Insecure: proto.Bool(true),
+		},
+		zones.NewPolicy(&server_config.DisabledZonesConfig{
+			Zones: []string{"zone-b"},
+		}),
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	require.NoError(t, err)
+
+	_, err = factory.GetClient(ctx, testZoneID)
+	require.NoError(t, err)
+	require.True(t, factory.HasClient(testZoneID))
+
+	_, err = factory.GetClient(ctx, "zone-b")
+	require.True(t, zones.IsDisabledError(err))
+	require.False(t, factory.HasClient("zone-b"))
+
+	_, err = factory.GetMultiZoneClient(testZoneID, "zone-b")
+	require.True(t, zones.IsDisabledError(err))
+	_, err = factory.GetMultiZoneClient("zone-b", testZoneID)
+	require.True(t, zones.IsDisabledError(err))
+
+	// The default zone is never the disabled one.
+	for i := 0; i < 20; i++ {
+		_, err = factory.GetClientFromDefaultZone(ctx)
+		require.NoError(t, err)
+	}
+}
+
+// The deleter of a disabled zone succeeds without calls to the zone. In an
+// available zone the deleter works with the client of the zone.
+func TestFactoryGetDeleter(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	// The service knows none of the deletion requests: a call would fail.
+	_, endpoint := startBlockStoreServiceMock(t)
+
+	factory, err := NewFactory(
+		ctx,
+		&nbs_config.ClientConfig{
+			Zones: map[string]*nbs_config.Zone{
+				testZoneID: {Endpoints: []string{endpoint}},
+				"zone-b":   {Endpoints: []string{endpoint}},
+			},
+			Insecure: proto.Bool(true),
+		},
+		zones.NewPolicy(&server_config.DisabledZonesConfig{
+			// zone-c is already removed from the config of the client.
+			Zones: []string{"zone-b", "zone-c"},
+		}),
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	require.NoError(t, err)
+
+	saveState := func() error { return nil }
+
+	for _, zoneID := range []string{"zone-b", "zone-c"} {
+		deleter, err := factory.GetDeleter(ctx, zoneID)
+		require.NoError(t, err)
+
+		require.NoError(t, deleter.Delete(ctx, "disk"))
+		require.NoError(t, deleter.DeleteSync(ctx, "disk"))
+		require.NoError(t, deleter.DeleteWithFillGeneration(ctx, "disk", 7))
+		require.NoError(t, deleter.DeleteCheckpoint(ctx, "disk", "checkpoint"))
+		require.NoError(t, deleter.DeletePlacementGroup(ctx, "group"))
+		require.NoError(t, deleter.RemoveDisksFromPlacementGroup(
+			ctx,
+			saveState,
+			"group",
+			2, // placementPartitionIndex
+			[]string{"disk"},
+		))
+		require.NoError(t, deleter.Unfreeze(ctx, saveState, "disk"))
+	}
+
+	deleter, err := factory.GetDeleter(ctx, testZoneID)
+	require.NoError(t, err)
+	require.IsType(t, &zoneDeleter{}, deleter)
+
+	// A zone that is unknown and not disabled has no deleter.
+	_, err = factory.GetDeleter(ctx, "zone-x")
+	require.Error(t, err)
+	require.False(t, zones.IsZoneError(err))
 }

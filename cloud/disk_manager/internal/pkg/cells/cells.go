@@ -17,6 +17,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
@@ -25,13 +26,18 @@ import (
 
 type cellSelector struct {
 	config     *cells_config.CellsConfig
+	zonePolicy *zones.Policy
 	storage    storage.Storage
 	nbsFactory nbs.Factory
 	nfsFactory nfs.Factory
 }
 
+// New resources are not placed into the cells that zonePolicy disables.
+// Existing resources of such cells are still resolved, even if the cell is
+// already removed from config.
 func NewCellSelector(
 	config *cells_config.CellsConfig,
+	zonePolicy *zones.Policy,
 	storage storage.Storage,
 	nbsFactory nbs.Factory,
 	nfsFactory nfs.Factory,
@@ -39,6 +45,7 @@ func NewCellSelector(
 
 	return &cellSelector{
 		config:     config,
+		zonePolicy: zonePolicy,
 		storage:    storage,
 		nbsFactory: nbsFactory,
 		nfsFactory: nfsFactory,
@@ -73,7 +80,9 @@ func (s *cellSelector) ReplaceZoneIdWithCellIdInDiskMeta(
 	}
 
 	// A correct zone ID must be provided; using a cell ID will cause a failure.
-	if !s.ZoneContainsCell(disk.ZoneId, diskMeta.ZoneID) {
+	if !s.ZoneContainsCell(disk.ZoneId, diskMeta.ZoneID) &&
+		!s.IsCellDisabled(diskMeta.ZoneID) {
+
 		return nil, errors.NewNonCancellableErrorf(
 			"disk %s is not in zone %s",
 			disk.DiskId,
@@ -151,6 +160,11 @@ func (s *cellSelector) SelectCellForLocalDisk(
 		)
 	}
 
+	cells, err := s.getAvailableCells(zoneID, cells)
+	if err != nil {
+		return nil, err
+	}
+
 	errGroup := errgroup.Group{}
 
 	selectedClient := make(chan nbs.Client, 1)
@@ -187,7 +201,7 @@ func (s *cellSelector) SelectCellForLocalDisk(
 		}(cellID))
 	}
 
-	err := errGroup.Wait()
+	err = errGroup.Wait()
 
 	select {
 	case client := <-selectedClient:
@@ -217,6 +231,10 @@ func (s *cellSelector) SelectCellForFilesystem(
 	}
 
 	return s.nfsFactory.NewClient(ctx, cellID)
+}
+
+func (s *cellSelector) IsCellDisabled(cellID string) bool {
+	return s.zonePolicy.IsDisabled(cellID)
 }
 
 func (s *cellSelector) ZoneContainsCell(zoneID string, cellID string) bool {
@@ -285,6 +303,11 @@ func (s *cellSelector) isFolderAllowed(folderID string) bool {
 }
 
 func (s *cellSelector) isCell(cellID string) bool {
+	if s.zonePolicy.IsDisabled(cellID) {
+		// A disabled cell may be already removed from the config.
+		return true
+	}
+
 	for zoneID := range s.config.Cells {
 		if s.ZoneContainsCell(zoneID, cellID) {
 			return true
@@ -311,6 +334,27 @@ func (s *cellSelector) isAgentAvailable(
 	}
 
 	return true
+}
+
+// Returns the cells where new resources may be placed.
+func (s *cellSelector) getAvailableCells(
+	zoneID string,
+	cells []string,
+) ([]string, error) {
+
+	available := make([]string, 0, len(cells))
+	for _, cellID := range cells {
+		if s.zonePolicy.IsAvailable(cellID) {
+			available = append(available, cellID)
+		}
+	}
+
+	if len(available) == 0 {
+		// All cells of the zone are disabled.
+		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+	}
+
+	return available, nil
 }
 
 func (s *cellSelector) resolveCells(zoneID string) ([]string, error) {
@@ -375,6 +419,11 @@ func (s *cellSelector) selectCellForDisk(
 		return zoneID, nil
 	}
 
+	cells, err := s.getAvailableCells(zoneID, cells)
+	if err != nil {
+		return "", err
+	}
+
 	switch s.config.GetCellSelectionPolicy() {
 	case cells_config.CellSelectionPolicy_FIRST_IN_CONFIG:
 		return cells[0], nil
@@ -387,6 +436,10 @@ func (s *cellSelector) selectCellForDisk(
 		if err != nil {
 			return "", err
 		}
+
+		capacities = slices.DeleteFunc(capacities, func(c storage.ClusterCapacity) bool {
+			return !slices.Contains(cells, c.CellID)
+		})
 
 		if len(capacities) == 0 {
 			logging.Warn(
@@ -480,6 +533,11 @@ func (s *cellSelector) selectCellForPlacementGroup(
 		return "", err
 	}
 
+	cells, err = s.getAvailableCells(zoneID, cells)
+	if err != nil {
+		return "", err
+	}
+
 	switch s.config.GetCellSelectionPolicy() {
 	case cells_config.CellSelectionPolicy_FIRST_IN_CONFIG:
 		return cells[0], nil
@@ -544,6 +602,11 @@ func (s *cellSelector) selectCellForFilesystem(
 			"incorrect zone ID provided: %q",
 			zoneID,
 		)
+	}
+
+	cells, err := s.getAvailableCells(zoneID, cells)
+	if err != nil {
+		return "", err
 	}
 
 	switch s.config.GetCellSelectionPolicy() {

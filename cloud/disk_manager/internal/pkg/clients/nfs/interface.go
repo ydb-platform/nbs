@@ -142,6 +142,18 @@ type Session interface {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Deletes filesystems of a zone. Tasks get it from Factory.NewDeleter: Client
+// has no such method. In an available zone it deletes with the client of the
+// zone. In a disabled zone Delete succeeds without calls to the zone, because
+// the filesystems are permanently lost together with it.
+type Deleter interface {
+	Close() error
+
+	Delete(ctx context.Context, filesystemID string, force bool) error
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type Client interface {
 	Close() error
 
@@ -152,8 +164,6 @@ type Client interface {
 		filesystemID string,
 		params CreateFilesystemParams,
 	) error
-
-	Delete(ctx context.Context, filesystemID string, force bool) error
 
 	Resize(ctx context.Context, filesystemID string, size uint64) error
 
@@ -253,6 +263,9 @@ type Factory interface {
 	HasZone(zoneID string) bool
 
 	NewClient(ctx context.Context, zoneID string) (Client, error)
+
+	// Returns the deleter of filesystems of the zone, see Deleter.
+	NewDeleter(ctx context.Context, zoneID string) (Deleter, error)
 
 	// Returns client from default zone. Use it carefully.
 	NewClientFromDefaultZone(ctx context.Context) (Client, error)

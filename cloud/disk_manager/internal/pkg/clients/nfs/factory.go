@@ -8,6 +8,7 @@ import (
 	client_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics"
 	nfs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -18,6 +19,7 @@ import (
 
 type factory struct {
 	config                 *nfs_config.ClientConfig
+	zonePolicy             *zones.Policy
 	clientCredentials      *nfs_client.ClientCredentials
 	metrics                client_metrics.Metrics
 	sessionMetricsRegistry metrics.Registry
@@ -36,6 +38,56 @@ func (f *factory) NewClient(
 	ctx context.Context,
 	zoneID string,
 ) (Client, error) {
+
+	return f.newClient(ctx, zoneID)
+}
+
+func (f *factory) NewDeleter(
+	ctx context.Context,
+	zoneID string,
+) (Deleter, error) {
+
+	if f.zonePolicy.IsDisabled(zoneID) {
+		return &disabledZoneDeleter{zoneID: zoneID}, nil
+	}
+
+	client, err := f.newClient(ctx, zoneID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &zoneDeleter{client: client}, nil
+}
+
+func (f *factory) NewClientFromDefaultZone(
+	ctx context.Context,
+) (Client, error) {
+
+	var zoneID string
+
+	for id := range f.config.GetZones() {
+		if f.zonePolicy.IsDisabled(id) {
+			continue
+		}
+
+		zoneID = id
+		// It's OK to use first known zone.
+		break
+	}
+
+	return f.NewClient(ctx, zoneID)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (f *factory) newClient(
+	ctx context.Context,
+	zoneID string,
+) (*client, error) {
+
+	if f.zonePolicy.IsDisabled(zoneID) {
+		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+	}
 
 	zone, ok := f.config.GetZones()[zoneID]
 	if !ok {
@@ -97,26 +149,12 @@ func (f *factory) NewClient(
 	}, nil
 }
 
-func (f *factory) NewClientFromDefaultZone(
-	ctx context.Context,
-) (Client, error) {
-
-	var zoneID string
-
-	for id := range f.config.GetZones() {
-		zoneID = id
-		// It's OK to use first known zone.
-		break
-	}
-
-	return f.NewClient(ctx, zoneID)
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewFactoryWithCreds(
 	ctx context.Context,
 	config *nfs_config.ClientConfig,
+	zonePolicy *zones.Policy,
 	credentials auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -147,6 +185,7 @@ func NewFactoryWithCreds(
 
 	return &factory{
 		config:                 config,
+		zonePolicy:             zonePolicy,
 		clientCredentials:      clientCredentials,
 		metrics:                clientMetrics,
 		sessionMetricsRegistry: sessionMetricsRegistry,
@@ -157,6 +196,7 @@ func NewFactoryWithCreds(
 func NewFactory(
 	ctx context.Context,
 	config *nfs_config.ClientConfig,
+	zonePolicy *zones.Policy,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
@@ -165,6 +205,7 @@ func NewFactory(
 	return NewFactoryWithCreds(
 		ctx,
 		config,
+		zonePolicy,
 		nil,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,

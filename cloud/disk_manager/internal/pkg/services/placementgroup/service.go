@@ -2,7 +2,6 @@ package placementgroup
 
 import (
 	"context"
-	"slices"
 
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells"
@@ -10,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
@@ -49,48 +49,34 @@ func getPlacementStrategy(
 	}
 }
 
-func getZoneIDForPlacementGroup(
+// Returns the zone (cell) where the placement group is located.
+func selectZoneByGroup(
 	ctx context.Context,
 	storage resources.Storage,
 	cellSelector cells.CellSelector,
 	groupID string,
 	reqZoneID string,
-	meta *resources.PlacementGroupMeta,
 ) (string, error) {
 
-	if meta == nil {
-		var err error
-		meta, err = storage.GetPlacementGroupMeta(ctx, groupID)
-		if err != nil {
-			return "", err
-		}
+	pgMeta, err := storage.GetPlacementGroupMeta(ctx, groupID)
+	if err != nil {
+		return "", err
 	}
 
-	return resolvePlacementGroupZoneID(cellSelector, groupID, reqZoneID, meta)
-}
-
-func resolvePlacementGroupZoneID(
-	cellSelector cells.CellSelector,
-	groupID string,
-	reqZoneID string,
-	meta *resources.PlacementGroupMeta,
-) (string, error) {
-
 	zoneID := reqZoneID
-	if meta != nil && len(meta.ZoneID) > 0 {
-		zoneCells, err := cellSelector.ResolveCells(reqZoneID)
-		if err != nil {
-			return "", err
-		}
-		if !slices.Contains(zoneCells, meta.ZoneID) {
+	if pgMeta != nil && len(pgMeta.ZoneID) > 0 {
+		if pgMeta.ZoneID != reqZoneID &&
+			!cellSelector.ZoneContainsCell(reqZoneID, pgMeta.ZoneID) &&
+			!cellSelector.IsCellDisabled(pgMeta.ZoneID) {
+
 			return "", errors.NewNonRetriableErrorf(
 				"placement group %v is in zone %v, not in requested zone %v",
 				groupID,
-				meta.ZoneID,
+				pgMeta.ZoneID,
 				reqZoneID,
 			)
 		}
-		zoneID = meta.ZoneID
+		zoneID = pgMeta.ZoneID
 	}
 
 	return zoneID, nil
@@ -103,16 +89,14 @@ func selectClientByGroup(
 	cellSelector cells.CellSelector,
 	groupID string,
 	reqZoneID string,
-	meta *resources.PlacementGroupMeta,
 ) (nbs.Client, error) {
 
-	zoneID, err := getZoneIDForPlacementGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		storage,
 		cellSelector,
 		groupID,
 		reqZoneID,
-		meta,
 	)
 	if err != nil {
 		return nil, err
@@ -238,6 +222,12 @@ func (s *service) ListPlacementGroups(
 	for _, cellID := range cellIDs {
 		client, err := s.nbsFactory.GetClient(ctx, cellID)
 		if err != nil {
+			if zones.IsDisabledError(err) {
+				// Placement groups of a disabled cell are gone together
+				// with it.
+				continue
+			}
+
 			return nil, err
 		}
 
@@ -275,7 +265,6 @@ func (s *service) DescribePlacementGroup(
 		s.cellSelector,
 		req.GroupId.GroupId,
 		req.GroupId.ZoneId,
-		nil,
 	)
 
 	if err != nil {

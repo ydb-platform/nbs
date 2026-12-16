@@ -79,6 +79,11 @@ func (s *CellSelectorMock) ZoneContainsCell(zoneID string, cellID string) bool {
 	return args.Bool(0)
 }
 
+func (s *CellSelectorMock) IsCellDisabled(cellID string) bool {
+	args := s.Called(cellID)
+	return args.Bool(0)
+}
+
 func (s *CellSelectorMock) ResolveCells(zoneID string) ([]string, error) {
 	args := s.Called(zoneID)
 	return args.Get(0).([]string), args.Error(1)
