@@ -79,6 +79,18 @@ private:
     ui64 PageSize = 0;
 
 public:
+    /**
+     * Calculates the number of the slots of the table: nodesPerGroup rounded
+     * up to whole pages, at most NodeTableSize worth of slots.
+     *
+     * @param nodesPerGroup - The number of the nodes the table is sized for.
+     * @param pageSize - Page size.
+     * @return - The number of the slots.
+     */
+    [[nodiscard]] static ui64 CalcSlotCount(
+        ui64 nodesPerGroup,
+        ui32 pageSize);
+
     [[nodiscard]] static ui64 CalcRequiredPageCount(
         ui64 nodesPerGroup,
         ui32 pageSize);

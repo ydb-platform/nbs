@@ -19,6 +19,13 @@ namespace {
 
 constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
 
+//
+// The handle table is sized for this many handles per node the node table
+// can hold.
+//
+
+constexpr ui64 HandlesPerNode = 10;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 void DumpLayoutComponentsJson(
@@ -217,11 +224,11 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("name table metadata pages=%lu", nameTablePageCount);
     totalPageCount += nameTablePageCount;
 
-    const ui64 handlesPerFile = 10;
-    const ui64 handlesPerGroup = handlesPerFile * config.GetNodesPerGroup();
+    const ui64 nodeSlotCount =
+        TNodeTable::CalcSlotCount(config.GetNodesPerGroup(), pageSize);
     const ui64 handleTablePageCount = THandleTable::CalcRequiredPageCount(
-        config.GetNodesPerGroup(),
-        handlesPerGroup,
+        nodeSlotCount,
+        HandlesPerNode * nodeSlotCount,
         pageSize);
     SILK_INFO("handle table metadata pages=%lu", handleTablePageCount);
     totalPageCount += handleTablePageCount;
@@ -283,11 +290,9 @@ void THashTableIndexShardImpl::InitDataStructures()
 
     const ui64 handleTableOffset = firstPageNo * PageSize;
     SILK_INFO("handle table offset=%lu", handleTableOffset);
-    const ui64 handlesPerFile = 10;
-    const ui64 handlesPerGroup = handlesPerFile * Config.GetNodesPerGroup();
     const ui64 handleTablePageCount = Handles.Init(
-        Config.GetNodesPerGroup(),
-        handlesPerGroup,
+        Nodes.GetSlotCount(),
+        HandlesPerNode * Nodes.GetSlotCount(),
         firstPageNo,
         PageStore);
     firstPageNo += handleTablePageCount;

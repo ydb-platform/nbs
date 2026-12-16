@@ -803,7 +803,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(714ULL, stats.TotalHandleCount);
+        EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(0ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -869,7 +869,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(1ULL, stats.UsedHandleCount);
-        EXPECT_EQ(714ULL, stats.TotalHandleCount);
+        EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -893,7 +893,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(714ULL, stats.TotalHandleCount);
+        EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }

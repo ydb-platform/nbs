@@ -1,9 +1,13 @@
 # Shard data structures
 
-The shard (`IFileSystemShard`) owns five persistent data structures. All of
-them live in pages managed by the page store and are updated through the
-page store's LSN/commit logic, so every filesystem operation is applied
-atomically.
+The shard (`IFileSystemShard`) owns eight persistent data structures
+(components): the superblock, the node, name, handle, lock and session tables,
+the page index and the page allocator. All of them live in pages managed by
+the page store and are updated through the page store's LSN/commit logic, so
+every filesystem operation is applied atomically.
+
+Each component starts with a format page which holds its layout version.
+`Init` checks the format pages before the shard gets ready.
 
 ## Tables
 
@@ -12,6 +16,13 @@ atomically.
 The main building block for the key-value structures in the shard, implemented
 in the `TPersistentHashTable` class. It is an open-addressed hash table with
 linear probing and batch tombstone cleanup upon element deletion.
+
+### Superblock
+
+One slot with the last allocated `NodeId`, `Handle` and session key and the
+numbers of the used entries of the other tables. The counters are updated
+within the same log records as the tables, so the basic stats are reported
+without scanning the tables.
 
 ### Node table
 
@@ -32,17 +43,33 @@ version of the shard implementation.
 
 ### Handle table
 
-Stores the `Handle -> NodeId` mapping and allocates `Handle`s (shard number
-in the high bits as well). Implemented via `TPersistentHashTable`. In our
-production implementation we might also need to add session ids to the keys.
+Stores the `Handle -> (NodeId, SessionKey, SessionGeneration, Flags)` mapping
+and allocates `Handle`s (shard number in the high bits as well). A second hash
+table stores the `NodeId -> HandleCount` mapping: a node is destroyed when its
+last link and its last handle are gone. Both are implemented via
+`TPersistentHashTable`.
+
+### Lock table
+
+Stores the `NodeId -> locks` mapping: a slot holds up to 63 lock entries of
+one node (session key, owner, handle, range, pid, mode). Implemented via
+`TPersistentHashTable`. The table is sized for the locks of one node in ten.
+
+### Session table
+
+Stores the `ClientId -> (SessionId, SessionKey, Generation)` mapping. A client
+has at most one session per shard; a new session of the client gets a new
+`SessionKey`. Implemented via `TPersistentHashTable` with a fixed size of
+32MiB (32768 sessions).
 
 ### Page index
 
 Maps file pages to storage pages. Allocation is done in page clusters -
 groups of 8 consecutive pages.
 
-* Prototype: `TPersistentHashTable` with `<NodeId, PageClusterNo>` keys and
-  `StoragePageClusterNo` values.
+* V0: `TPersistentHashTable` with `<NodeId, PageClusterNo>` keys and
+  `StoragePageClusterNo` values. For M page clusters in the data area the
+  table has M + M / 16 slots, so that it is not full when the data area is.
 * V1: same hash table but page cluster sizes will have variable size - page
   clusters at further offsets relative to the beginning of the file will be
   much larger.
@@ -75,10 +102,13 @@ fit into a single 16KiB physical page.
 
 ### Page allocator
 
-Tracks which pages are free. Implemented via `TPersistentBitmap` in the
-prototype: one bit per 8-page cluster, stored in page-sized chunks (with
+Tracks which pages are free. Implemented via `TPersistentBitmap` in V0: one
+bit per 8-page cluster, stored in page-sized chunks (with
 `PageSize == 4KiB` each chunk stores `2^15 bits`), plus an in-memory stack of
 chunks that have zero bits.
+
+The data area holds `ExpectedGroupCapacity` from the persistent shard config,
+rounded up to whole page clusters. There is no other limit on its size.
 
 V1 version - one bit per 4-page min-size cluster, larger clusters will be
 tracked as groups of 4-page clusters.
@@ -153,27 +183,53 @@ answered `E_FS_INVAL`.
 
 ## Per-group layout
 
-Offsets are in bytes; the implementation rounds each region up to `PageSize`.
-N - node slots per group, M - page clusters per group. This is the storage group
-layout for the prototype.
+The layout follows from the persistent shard config
+(`TPersistentFastShardConfig`): N = `NodesPerGroup` and M =
+`ExpectedGroupCapacity` / 32KiB page clusters. Each component is rounded up to
+whole pages and starts with its format page. The components follow each other
+in this order, and the data area starts at the first page cluster boundary
+after the page allocator bitmap:
 
-```
-Offset 0: --------------------------------------------- Node Table - 96 bytes per slot, N slots
-Offset 96 * N: ---------------------------------------- Name Table - 32 bytes per slot, N slots
-Offset 96 * N + 32 * N: ------------------------------- Handle Table - 16 bytes per slot, 10 * N slots
-Offset 96 * N + 32 * N + 160 * N: --------------------- Page Index - 24 bytes per slot, M slots
-Offset 96 * N + 32 * N + 160 * N + 24 * M ------------- Page Allocator Bitmap - M bits, M / 2^15 pages
-Offset 96 * N + 32 * N + 160 * N + 24 * M + M / 8 ----- Data Pages
-```
+| Component | Slot size | Slots |
+|-----------|-----------|-------|
+| Superblock | 4KiB | 1 |
+| Node table | 96 bytes | N, at most 512MiB |
+| Name table | 48 bytes | N, at most 512MiB |
+| Handle table | 40 bytes (handles) + 16 bytes (handle counts) | 10 * S + S |
+| Lock table | 4KiB | N / 10, at most 256MiB |
+| Session table | 1KiB | 32768 |
+| Page index | 24 bytes | M + M / 16 |
+| Page allocator bitmap | 1 bit | M |
+| Data pages | 32KiB | M |
 
-For N == 100'000 (100k files per storage group), M == 3'000'000 (3m page
-clusters, i.e. 3m x 32KiB = 91.5GiB of space) and a hash table load factor
-of 0.5, the metadata takes:
+S is the number of the node table slots: N rounded up to whole pages, at most
+512MiB worth of slots. The handle table holds 10 handles per node the node
+table can hold.
 
-```
-(100000 * 96 + 100000 * 32 + 10 * 100000 * 16 + 3000000 * 24 + 3000000 / 8)
-    / 1024 / 1024 / 0.5 = 193MiB
-```
+All the metadata pages are pinned in the page store cache, so the metadata
+size is also the memory the shard needs for them.
+
+A shard is supposed to hold 1TiB of data. With `ExpectedGroupCapacity ==
+1TiB`, `NodesPerGroup = ExpectedGroupCapacity / SizeToNodesRatio` (65536, the
+way the service sets it) and `PageSize == 4KiB`, N == 16'777'216 and M ==
+33'554'432, and the layout is:
+
+| Component | Offset | Size | Slots |
+|-----------|--------|------|-------|
+| Superblock | 0 | 8KiB | 1 |
+| Node table | 8KiB | 512MiB | 5'505'024 |
+| Name table | 512MiB | 512MiB | 11'141'120 |
+| Handle table | 1GiB | 2.14GiB | 55'050'318 + 5'505'024 |
+| Lock table | 3.14GiB | 256MiB | 65'536 |
+| Session table | 3.39GiB | 32MiB | 32'768 |
+| Page index | 3.42GiB | 819.2MiB | 35'651'720 |
+| Page allocator bitmap | 4.22GiB | 4MiB | 33'554'432 bits |
+| Data pages | 4.23GiB | 1TiB | 33'554'432 |
+
+The metadata takes 4.23GiB. The node and name tables reach their 512MiB caps,
+so the shard holds at most 5'505'024 nodes - a third of N - and the handle
+table is sized for them, not for N. The handle table is the largest part of
+the metadata. The page index grows with the data area by about 0.08% of it.
 
 ## Multiple groups
 
