@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -19,16 +18,17 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+const maxFailedSnapshotIDs = 100
+
 type restoreSnapshotsDataplaneDataTask struct {
-	backup interface {
-		backup.SnapshotLister
-		backup.ChunkMetadataReader
-	}
-	storage       storage.SnapshotsRestoreStorage
-	scheduler     tasks.Scheduler
-	inflightLimit int
-	batchSize     int
-	state         *protos.RestoreSnapshotsDataplaneDataTaskState
+	backupFactory recoveryBackupFactory
+	request       *protos.RestoreSnapshotsDataplaneDataRequest
+
+	storageFactory func(string) (storage.SnapshotsRestoreStorage, error)
+	scheduler      tasks.Scheduler
+	inflightLimit  int
+	batchSize      int
+	state          *protos.RestoreSnapshotsDataplaneDataTaskState
 }
 
 func (t *restoreSnapshotsDataplaneDataTask) Save() ([]byte, error) {
@@ -36,14 +36,23 @@ func (t *restoreSnapshotsDataplaneDataTask) Save() ([]byte, error) {
 }
 
 func (t *restoreSnapshotsDataplaneDataTask) Load(request, state []byte) error {
+	t.request = &protos.RestoreSnapshotsDataplaneDataRequest{}
 	if err := proto.Unmarshal(
-		request, &protos.RestoreSnapshotsDataplaneDataRequest{},
+		request, t.request,
 	); err != nil {
 		return err
 	}
 
 	t.state = &protos.RestoreSnapshotsDataplaneDataTaskState{}
-	return proto.Unmarshal(state, t.state)
+	if err := proto.Unmarshal(state, t.state); err != nil {
+		return err
+	}
+
+	if len(t.state.FailedSnapshotIds) > maxFailedSnapshotIDs {
+		t.state.FailedSnapshotIds = t.state.FailedSnapshotIds[:maxFailedSnapshotIDs]
+	}
+
+	return nil
 }
 
 func (t *restoreSnapshotsDataplaneDataTask) GetMetadata(
@@ -63,13 +72,13 @@ func (t *restoreSnapshotsDataplaneDataTask) schedule(
 	snapshot *protos.RestoreSnapshotDataRequest,
 ) (string, error) {
 
-	key := fmt.Sprintf(
+	idempotencyKey := fmt.Sprintf(
 		"%s_restore_snapshot_dataplane_metadata_%s",
 		snapshot.SnapshotId,
 		masterTaskID,
 	)
 	return t.scheduler.ScheduleTask(
-		headers.SetIncomingIdempotencyKey(ctx, key),
+		headers.SetIncomingIdempotencyKey(ctx, idempotencyKey),
 		"dataplane.RestoreSnapshotDataTask",
 		"",
 		snapshot,
@@ -85,17 +94,39 @@ func (t *restoreSnapshotsDataplaneDataTask) Run(
 		return errors.NewNonRetriableErrorf("restore limits must be positive")
 	}
 
-	snapshots, err := t.backup.ListSnapshots(ctx)
+	if t.request.RecoveryId == "" {
+		return errors.NewNonRetriableErrorf("recovery ID is required")
+	}
+
+	restoreStorage, err := t.storageFactory(t.request.RecoveryId)
 	if err != nil {
 		return err
 	}
 
-	snapshotIDs, err := t.storage.ListSnapshots(ctx)
+	source, err := t.backupFactory(t.request.BackupSource)
+	if err != nil {
+		return err
+	}
+
+	snapshots, err := source.ListSnapshots(ctx)
+	if err != nil {
+		return err
+	}
+
+	snapshotIDs, err := restoreStorage.ListSnapshots(ctx)
 	if err != nil {
 		return err
 	}
 
 	existing := snapshotIDs.Ready
+
+	// Keep a bounded sample of failed snapshots for diagnostics. After restart,
+	// omitted failures may be polled again, but stable idempotency keys return
+	// the original terminal child tasks instead of executing another restore.
+	for _, snapshotID := range t.state.FailedSnapshotIds {
+		existing.Add(snapshotID)
+	}
+
 	children := make(map[string]*protos.RestoreSnapshotDataRequest)
 	for _, snapshot := range t.state.InflightSnapshots {
 		// Recover children even if they made their snapshots Ready already.
@@ -110,6 +141,8 @@ func (t *restoreSnapshotsDataplaneDataTask) Run(
 
 	var pending []*protos.RestoreSnapshotDataRequest
 	for _, snapshot := range snapshots {
+		snapshot.RecoveryId = t.request.RecoveryId
+		snapshot.BackupSource = t.request.BackupSource
 		if !existing.Has(snapshot.SnapshotId) {
 			pending = append(pending, snapshot)
 			existing.Add(snapshot.SnapshotId)
@@ -163,9 +196,15 @@ func (t *restoreSnapshotsDataplaneDataTask) Run(
 		}
 	}
 
-	return t.storage.FinalizeRestoreChunkBlobs(
-		ctx, t.batchSize, t.backup.GetChunkMetadata,
-	)
+	if len(t.state.FailedSnapshotIds) != 0 {
+		return errors.NewNonRetriableErrorf(
+			"snapshot restoration failed; recorded up to %d failed IDs: %v",
+			maxFailedSnapshotIDs,
+			t.state.FailedSnapshotIds,
+		)
+	}
+
+	return nil
 }
 
 func (t *restoreSnapshotsDataplaneDataTask) waitChildren(
@@ -190,6 +229,14 @@ func (t *restoreSnapshotsDataplaneDataTask) waitChildren(
 		}
 
 		if op.GetError() != nil {
+			snapshotID := children[taskID].SnapshotId
+			if len(t.state.FailedSnapshotIds) < maxFailedSnapshotIDs &&
+				!slices.Contains(t.state.FailedSnapshotIds, snapshotID) {
+				t.state.FailedSnapshotIds = append(
+					t.state.FailedSnapshotIds, snapshotID,
+				)
+			}
+
 			logging.Warn(
 				ctx,
 				"restore snapshot %s child %s failed: %s",

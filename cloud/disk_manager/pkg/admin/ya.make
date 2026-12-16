@@ -20,17 +20,19 @@ SRCS(
     run.go
     snapshots.go
     export_task.go
+    sync_backup_s3.go
     tasks.go
 )
 
 GO_TEST_SRCS(
-    restore_backup_chunks_to_normal_s3_test.go
-    restore_snapshot_test.go
-    restore_snapshots_dataplane_data_test.go
     export_task_test.go
     images_export_test.go
     snapshots_export_s3_test.go
     snapshots_export_source_test.go
+    restore_backup_chunks_to_normal_s3_test.go
+    restore_snapshot_test.go
+    restore_snapshots_dataplane_data_test.go
+    sync_backup_s3_test.go
 )
 
 END()

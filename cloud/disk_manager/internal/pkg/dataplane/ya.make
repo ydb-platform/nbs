@@ -1,7 +1,6 @@
 GO_LIBRARY()
 
 SRCS(
-    copy_backup_chunks_to_normal_s3_task.go
     backup_chunks_task.go
     backup_snapshot_data_task.go
     collect_snapshot_metrics_task.go
@@ -13,6 +12,7 @@ SRCS(
     export_snapshot_errors.go
     export_snapshot_retry.go
     export_snapshot_upload_limiter.go
+    copy_backup_chunks_to_normal_s3_task.go
     create_dr_based_disk_checkpoint_task.go
     create_snapshot_from_disk_task.go
     create_snapshot_from_snapshot_task.go
@@ -27,19 +27,20 @@ SRCS(
     recovery_backup.go
     register.go
     register_backup_chunks_copy.go
+    register_backup_sync.go
     register_restore.go
     replicate_disk_task.go
     restore_backup_chunks_to_normal_s3_task.go
     restore_snapshot_data_task.go
     restore_snapshots_dataplane_data_task.go
     schedule_backup_chunks_tasks.go
+    sync_backup_s3_task.go
     transfer_from_backup_to_disk_task.go
     transfer_from_disk_to_disk_task.go
     transfer_from_snapshot_to_disk_task.go
 )
 
 GO_TEST_SRCS(
-    snapshot_fallback_task_test.go
     export_snapshot_checkpoint_test.go
     export_snapshot_errors_test.go
     export_image_task_test.go
@@ -51,10 +52,12 @@ GO_TEST_SRCS(
     delete_snapshot_task_test.go
     register_test.go
     replicate_disk_task_test.go
-    schedule_backup_chunks_tasks_test.go
-    transfer_from_backup_to_disk_task_test.go
     restore_snapshot_task_test.go
     restore_snapshots_dataplane_data_task_test.go
+    schedule_backup_chunks_tasks_test.go
+    snapshot_fallback_task_test.go
+    sync_backup_s3_task_test.go
+    transfer_from_backup_to_disk_task_test.go
 )
 
 END()

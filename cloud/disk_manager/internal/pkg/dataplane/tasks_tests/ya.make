@@ -15,6 +15,7 @@ GO_TEST_SRCS(
     ../delete_snapshot_data_task_test.go
     ../restore_backup_chunks_to_normal_s3_integration_test.go
     ../snapshot_fallback_integration_test.go
+    ../sync_backup_s3_integration_test.go
     ../transfer_from_backup_to_disk_task_nbs_test.go
 )
 
