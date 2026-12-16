@@ -8,7 +8,6 @@
 #include <contrib/ydb/core/tablet_flat/flat_dbase_scheme.h>
 
 #include <util/generic/hash.h>
-#include <util/generic/maybe.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -46,7 +45,7 @@ struct TQueryResult
     TVector<TVector<TQueryValue>> Rows;
 };
 
-TMaybe<TQueryResult> Execute(
+TResultOrError<TQueryResult> Execute(
     NKikimr::NTable::TDatabase& db,
     const TBoundSelect& query);
 

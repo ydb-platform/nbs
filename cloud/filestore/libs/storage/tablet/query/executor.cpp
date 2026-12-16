@@ -213,21 +213,25 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TQueryValue ReadValue(const TCell& cell, NScheme::TTypeId type)
+TQueryValue ReadValue(const TCell& cell, NScheme::TTypeInfo type)
 {
     if (cell.IsNull()) {
         return std::monostate{};
     }
 
-    switch (type) {
+    switch (type.GetTypeId()) {
         case NScheme::NTypeIds::Uint32:
             return static_cast<ui64>(cell.AsValue<ui32>());
         case NScheme::NTypeIds::Uint64:
             return cell.AsValue<ui64>();
         case NScheme::NTypeIds::String:
             return TString(cell.Data(), cell.Size());
-        default:
-            Y_ABORT("Unsupported type in bound query");
+        default: {
+            // Other types are display-only, the binder rejects them in WHERE
+            TString value;
+            DbgPrintValue(value, cell, type);
+            return value;
+        }
     }
 }
 
@@ -375,7 +379,7 @@ TResultOrError<TBoundSelect> Bind(
     return binder.Run();
 }
 
-TMaybe<TQueryResult> Execute(
+TResultOrError<TQueryResult> Execute(
     NKikimr::NTable::TDatabase& db,
     const TBoundSelect& query)
 {
@@ -397,7 +401,7 @@ TMaybe<TQueryResult> Execute(
     while (output.Rows.size() < limit) {
         const auto ready = iterator->Next(ENext::Data);
         if (ready == EReady::Page) {
-            return Nothing();
+            return MakeError(E_TRY_AGAIN, "Query requires a page to be loaded");
         }
         if (ready == EReady::Gone) {
             break;
@@ -406,8 +410,7 @@ TMaybe<TQueryResult> Execute(
         const auto values = iterator->GetValues();
         row.clear();
         for (ui32 i = 0; i < values.ColumnCount; ++i) {
-            row.push_back(
-                ReadValue(values.Columns[i], values.Types[i].GetTypeId()));
+            row.push_back(ReadValue(values.Columns[i], values.Types[i]));
         }
         if (query.Query.Where && !evaluator.Evaluate(*query.Query.Where)) {
             continue;
