@@ -26,6 +26,9 @@ SET(
 
 SET(QEMU_VIRTIO fs)
 
+DEPENDS(contrib/ydb/apps/ydbd)
+SET(YDB_BINARY_PATH contrib/ydb/apps/ydbd/ydbd)
+
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/service-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-endpoint.inc)
