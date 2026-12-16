@@ -561,14 +561,41 @@ void TVolumeActor::StartPartitionsImpl(const TActorContext& ctx)
     }
 }
 
+bool TVolumeActor::IsTidyUpPartitionModeAllowed() const
+{
+    return Config->GetAllowTidyUpPartitionMode();
+}
+
+void TVolumeActor::DisableTidyUpPartitionMode(const TActorContext& ctx)
+{
+    if (!TidyUpPartitionMode) {
+        return;
+    }
+
+    TidyUpPartitionMode = false;
+    if (PartitionsStartedReason == EPartitionsStartedReason::STARTED_FOR_GC) {
+        PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_USE;
+    }
+    for (const auto& partition: State->GetPartitions()) {
+        if (const auto actorId = partition.GetTopActorId()) {
+            NCloud::Send(
+                ctx,
+                actorId,
+                std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(false));
+        }
+    }
+}
+
 void TVolumeActor::StartPartitionsForUse(const TActorContext& ctx)
 {
+    TidyUpPartitionMode = false;
     StartPartitionsImpl(ctx);
     PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_USE;
 }
 
 void TVolumeActor::StartPartitionsForGc(const TActorContext& ctx)
 {
+    TidyUpPartitionMode = IsTidyUpPartitionModeAllowed();
     StartPartitionsImpl(ctx);
     PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_GC;
 }
@@ -1012,6 +1039,16 @@ void TVolumeActor::HandleTabletStatus(
                     ctx,
                     msg->TabletUser,
                     msg->TabletId);
+            }
+
+            // Partitions start with tidy-up mode off. Apply the current mode
+            // now that the partition actor is available.
+            if (IsTidyUpPartitionModeAllowed()) {
+                NCloud::Send(
+                    ctx,
+                    msg->TabletUser,
+                    std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(
+                        TidyUpPartitionMode));
             }
             break;
         }
