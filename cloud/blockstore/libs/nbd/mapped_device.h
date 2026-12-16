@@ -18,6 +18,8 @@ constexpr TStringBuf DEVICE_MAPPER_PREFIX = "/dev/dm-nbd";
 // `nbdDevicePrefix` with the same suffix. Other paths produce raw NBD devices.
 //
 // CreateFree maps new devices only when `mapNewDevices` is true.
+//
+// Device mapper operations on devices from this factory are serialized.
 IDeviceFactoryPtr CreateMappedDeviceFactory(
     TLog log,
     TExecutorPtr executor,
