@@ -9,7 +9,7 @@
 #include <cloud/filestore/libs/diagnostics/metrics/service.h>
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
-#include <cloud/filestore/libs/diagnostics/restart_count.h>
+#include <cloud/storage/core/libs/diagnostics/restart_count.h>
 #include <cloud/filestore/libs/diagnostics/trace_serializer.h>
 #include <cloud/filestore/libs/server/probes.h>
 #include <cloud/filestore/libs/server/server.h>
