@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/gofrs/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
@@ -24,6 +25,14 @@ import (
 
 // Bounds the working memory used for DM states and ID matching in one comparison batch.
 const diskConsistencyComparisonBatchSize = 1000
+
+type diskConsistencyDiskType int
+
+const (
+	diskConsistencyDiskTypeCommon diskConsistencyDiskType = iota
+	diskConsistencyDiskTypeBase
+	diskConsistencyDiskTypeProxyOverlay
+)
 
 type diskConsistencyNBSClient interface {
 	List(context.Context) ([]string, error)
@@ -54,6 +63,7 @@ func checkDiskConsistency(
 	nbsClient diskConsistencyNBSClient,
 	poolStorage pool_storage.Storage,
 	zoneID string,
+	baseDiskIDPrefix string,
 	describeParallelism int,
 ) (*diskConsistencyCheckResult, error) {
 
@@ -71,7 +81,7 @@ func checkDiskConsistency(
 		Warnings:                []string{},
 	}
 
-	ids, err := collectBaseDiskIDs(ctx, nbsClient, result)
+	ids, err := collectBaseDiskIDs(ctx, nbsClient, baseDiskIDPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -98,10 +108,30 @@ func checkDiskConsistency(
 	return result, nil
 }
 
+func classifyDiskForConsistency(diskID, baseDiskIDPrefix string) diskConsistencyDiskType {
+	diskID = strings.TrimSuffix(diskID, "-copy")
+	if suffix, hasPrefix := strings.CutPrefix(diskID, baseDiskIDPrefix); hasPrefix {
+		diskUUID, err := uuid.FromString(suffix)
+		matchesGeneratedUUID := err == nil &&
+			diskUUID.Version() == uuid.V4 &&
+			diskUUID.Variant() == uuid.VariantRFC4122 &&
+			diskUUID.String() == suffix
+		if matchesGeneratedUUID {
+			return diskConsistencyDiskTypeBase
+		}
+	}
+
+	if strings.HasPrefix(diskID, "proxy-") || strings.HasPrefix(diskID, "proxy_") {
+		return diskConsistencyDiskTypeProxyOverlay
+	}
+
+	return diskConsistencyDiskTypeCommon
+}
+
 func collectBaseDiskIDs(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
-	result *diskConsistencyCheckResult,
+	baseDiskIDPrefix string,
 ) ([]string, error) {
 
 	ids, err := nbsClient.List(ctx)
@@ -115,17 +145,8 @@ func collectBaseDiskIDs(
 			return nil, err
 		}
 
-		// TODO: replace these placeholder prefixes with the agreed disk ID patterns.
-		switch {
-		case strings.HasPrefix(id, "base-"):
+		if classifyDiskForConsistency(id, baseDiskIDPrefix) == diskConsistencyDiskTypeBase {
 			baseDiskIDs = append(baseDiskIDs, id)
-		case strings.HasPrefix(id, "proxy-"), strings.HasPrefix(id, "common-"):
-			// Proxy overlays and common disks will be checked in separate steps.
-			continue
-		default:
-			result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-				DiskID: id, Error: "unrecognized disk ID format",
-			})
 		}
 	}
 
@@ -147,7 +168,7 @@ func findBaseDiskDesynchronizationCandidates(
 		var dmIDs []string
 		missingDiskIDs := make(map[string]struct{}, len(batchIDs))
 		for _, id := range batchIDs {
-			// TODO: verify that a physical -copy volume belongs to the DM ID without the suffix.
+			// DM stores the disk under its ID without the physical -copy suffix.
 			dmID := strings.TrimSuffix(id, "-copy")
 			if _, seen := missingDiskIDs[dmID]; !seen {
 				dmIDs = append(dmIDs, dmID)
@@ -306,7 +327,10 @@ func (c *diskConsistencyCheck) run(
 		return nil, err
 	}
 
-	return checkDiskConsistency(ctx, nbsClient, poolStorage, c.zoneID, c.describeParallelism)
+	return checkDiskConsistency(
+		ctx, nbsClient, poolStorage, c.zoneID,
+		c.serverConfig.GetPoolsConfig().GetBaseDiskIdPrefix(), c.describeParallelism,
+	)
 }
 
 func (c *diskConsistencyCheck) command(
