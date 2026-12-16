@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -99,3 +100,55 @@ func NewImageMeta(meta resources.ImageMeta) (ImageMeta, error) {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Backup metadata contains only completed resources. Fields absent from the
+// backup, such as the original create request, cannot be reconstructed.
+func (m ImageMeta) ToImageMeta() resources.ImageMeta {
+	return resources.ImageMeta{
+		ID:                m.ID,
+		FolderID:          m.FolderID,
+		SrcDiskID:         m.SrcDiskID,
+		CheckpointID:      m.CheckpointID,
+		SrcImageID:        m.SrcImageID,
+		SrcSnapshotID:     m.SrcSnapshotID,
+		CreateTaskID:      m.CreateTaskID,
+		CreatingAt:        m.CreatingAt,
+		CreatedBy:         m.CreatedBy,
+		UseDataplaneTasks: true,
+		Size:              m.Size,
+		StorageSize:       m.StorageSize,
+		Encryption: restoredEncryption(
+			m.EncryptionMode, m.EncryptionKeyHash,
+		),
+		Ready:           true,
+		BackupCompleted: true,
+	}
+}
+
+func (m SnapshotMeta) ToSnapshotMeta() resources.SnapshotMeta {
+	return resources.SnapshotMeta{
+		BlockSize:         m.BlockSize,
+		ID:                m.ID,
+		FolderID:          m.FolderID,
+		Disk:              &types.Disk{ZoneId: m.ZoneID, DiskId: m.DiskID},
+		CheckpointID:      m.CheckpointID,
+		CreateTaskID:      m.CreateTaskID,
+		CreatingAt:        m.CreatingAt,
+		CreatedBy:         m.CreatedBy,
+		UseDataplaneTasks: true,
+		Size:              m.Size,
+		StorageSize:       m.StorageSize,
+		Encryption: restoredEncryption(
+			m.EncryptionMode, m.EncryptionKeyHash,
+		),
+		Ready:           true,
+		BackupCompleted: true,
+	}
+}
+
+func restoredEncryption(mode uint32, keyHash []byte) *types.EncryptionDesc {
+	return &types.EncryptionDesc{
+		Mode: types.EncryptionMode(mode),
+		Key:  &types.EncryptionDesc_KeyHash{KeyHash: keyHash},
+	}
+}

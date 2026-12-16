@@ -610,6 +610,8 @@ class DiskManagerLauncher:
         snapshot_list_nodes_max_bytes=100,
         scrubbing_config_content="",
         image_s3_default_storage_class="",
+        backup_s3_port=None,
+        backup_s3_credentials_file=None,
         # 100s is long enough in tests with concurrent resource creation and deletion to prevent
         # creating an already deleted resourse (see #5539).
         deleted_disk_expiration_timeout="100s",
@@ -774,6 +776,53 @@ class DiskManagerLauncher:
                 ) + extra_config
                 self.__server_config += snapshot_backup_config
                 f.write(self.__server_config)
+
+        if backup_s3_port is not None:
+            if not is_dataplane:
+                with open(self.config_file) as f:
+                    config = f.read()
+                restore_settings = (
+                    "\n    RestoreMetadataWorkerCount: 2"
+                    "\n    RestoreMetadataBatchSize: 1"
+                )
+                for message in ("ImagesConfig", "SnapshotsConfig"):
+                    config = config.replace(
+                        "\n" + message + ": <",
+                        "\n" + message + ": <" + restore_settings,
+                        1,
+                    )
+                self.__server_config = config
+                with open(self.config_file, "w") as f:
+                    f.write(config)
+            backup_configs = [
+                ("SnapshotStorageBackupConfig",
+                 "metadata-backup", "restore-metadata-tests"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-backup", "restore-metadata-tests"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-read-only-1", "read-only-metadata"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-read-only-2", "read-only-metadata"),
+            ]
+            with open(self.config_file, "a") as f:
+                for message, bucket, prefix in backup_configs:
+                    f.write("""
+{message}: <
+    S3Config: <
+        Endpoint: "http://localhost:{port}"
+        Region: "test"
+        CredentialsFilePath: "{credentials}"
+    >
+    S3Bucket: "{bucket}"
+    S3KeyPrefix: "{prefix}"
+>
+""".format(
+                        message=message,
+                        port=backup_s3_port,
+                        credentials=backup_s3_credentials_file,
+                        bucket=bucket,
+                        prefix=prefix,
+                    ))
 
         init_database_command = [
             yatest_common.binary_path(

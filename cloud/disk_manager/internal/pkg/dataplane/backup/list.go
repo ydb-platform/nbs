@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
@@ -20,8 +21,16 @@ func (s *S3) ListSnapshots(
 	ctx context.Context,
 ) ([]*protos.RestoreSnapshotDataRequest, error) {
 
+	return s.listMetadata(ctx, []string{"snapshots/", "images/"})
+}
+
+func (s *S3) listMetadata(
+	ctx context.Context,
+	prefixes []string,
+) ([]*protos.RestoreSnapshotDataRequest, error) {
+
 	var snapshots []*protos.RestoreSnapshotDataRequest
-	for _, prefix := range []string{"snapshots/", "images/"} {
+	for _, prefix := range prefixes {
 		token := ""
 		for {
 			keys, nextToken, err := s.s3.ListObjectKeys(
@@ -37,7 +46,8 @@ func (s *S3) ListSnapshots(
 			for _, key := range keys {
 				if !strings.HasPrefix(key, s.Key(prefix)) {
 					return nil, errors.NewNonRetriableErrorf(
-						"backup listing escaped prefix %q", s.Key(prefix),
+						"backup listing escaped prefix %q",
+						s.Key(prefix),
 					)
 				}
 
@@ -86,4 +96,53 @@ func snapshotFromMetadataKey(
 	}
 
 	return nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type ImageMetadataReader interface {
+	ObjectReader
+	ListImageMetadata(context.Context) ([]string, error)
+}
+
+type SnapshotMetadataReader interface {
+	ObjectReader
+	ListSnapshotMetadata(context.Context) ([]resources.SnapshotBackupID, error)
+}
+
+func (s *S3) ListImageMetadata(ctx context.Context) ([]string, error) {
+	entries, err := s.listMetadata(ctx, []string{"images/"})
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.SnapshotId)
+	}
+
+	return ids, nil
+}
+
+func (s *S3) ListSnapshotMetadata(
+	ctx context.Context,
+) ([]resources.SnapshotBackupID, error) {
+
+	entries, err := s.listMetadata(ctx, []string{"snapshots/"})
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]resources.SnapshotBackupID, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(
+			ids,
+			resources.SnapshotBackupID{
+				SnapshotID: entry.SnapshotId,
+				DiskID:     entry.DiskId,
+			},
+		)
+	}
+
+	return ids, nil
 }

@@ -738,3 +738,29 @@ func (s *StorageMock) UnlockDisk(
 
 	return s.Called(ctx, tx, diskID, taskID).Error(0)
 }
+
+func (s *StorageMock) RestoreImagesMetadata(
+	ctx context.Context,
+	meta []resources.ImageMeta,
+) error {
+
+	return s.Called(ctx, meta).Error(0)
+}
+
+func (s *StorageMock) RestoreSnapshotsMetadata(
+	ctx context.Context,
+	meta []resources.SnapshotMeta,
+) error {
+
+	return s.Called(ctx, meta).Error(0)
+}
+
+func (s *StorageMock) ListImageIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}
+
+func (s *StorageMock) ListSnapshotIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}
