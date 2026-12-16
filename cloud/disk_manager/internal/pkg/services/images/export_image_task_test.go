@@ -210,6 +210,7 @@ func TestImageExportRegistrationRequiresConfig(t *testing.T) {
 			nil, // cellSelector
 			nil, // backupS3
 			nil, // backupMetricsRegistry
+			nil, // restoration backup sources
 			exportConfig,
 		)
 		require.NoError(t, err)

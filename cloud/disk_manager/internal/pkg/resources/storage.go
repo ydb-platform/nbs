@@ -140,6 +140,11 @@ type PlacementGroupMeta struct {
 	DeleteTaskID            string                  `json:"delete_task_id"`
 }
 
+type SnapshotBackupID struct {
+	DiskID     string
+	SnapshotID string
+}
+
 type SnapshotBackupRequest struct {
 	SnapshotID string
 	BackupID   string
@@ -218,6 +223,12 @@ type Storage interface {
 	) error
 
 	GetImageMeta(ctx context.Context, imageID string) (*ImageMeta, error)
+
+	// Upserts completed backup metadata in a single batch.
+	RestoreImagesMetadata(ctx context.Context, metadata []ImageMeta) error
+
+	// Lists every row, including creating and deleting resources.
+	ListImageIDs(ctx context.Context) ([]string, error)
 
 	// Returns image if action has been accepted by storage and nil otherwise.
 	DeleteImage(
@@ -300,6 +311,12 @@ type Storage interface {
 	) error
 
 	GetSnapshotMeta(ctx context.Context, snapshotID string) (*SnapshotMeta, error)
+
+	// Upserts completed backup metadata in a single batch.
+	RestoreSnapshotsMetadata(ctx context.Context, metadata []SnapshotMeta) error
+
+	// Lists every row, including creating and deleting resources.
+	ListSnapshotIDs(ctx context.Context) ([]string, error)
 
 	// Returns snapshot if action has been accepted by storage and nil otherwise.
 	DeleteSnapshot(

@@ -287,3 +287,40 @@ func GetEncryptionModeAndKeyHash(
 
 	return desc.Mode, keyHash, nil
 }
+
+// Unlike ListImages/ListSnapshots, restore discovery has no time or folder
+// filter: even rows with missing creation timestamps must be preserved.
+func listResourceIDs(
+	ctx context.Context,
+	session *persistence.Session,
+	folder string,
+	table string,
+) ([]string, error) {
+
+	var ids []string
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
+ --!syntax_v1
+ pragma TablePathPrefix = "%v";
+ select id from %v;
+ `, folder, table))
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var id string
+			if err := res.ScanNamed(persistence.OptionalWithDefault("id", &id)); err != nil {
+				return nil, err
+			}
+
+			ids = append(ids, id)
+		}
+	}
+
+	if err := res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
+
+	return ids, nil
+}

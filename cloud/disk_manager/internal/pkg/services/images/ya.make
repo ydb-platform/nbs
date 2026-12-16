@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    restore_image_metadata_task.go
     backup_image_task.go
     clear_deleted_images_task.go
     collect_backup_queue_metrics_task.go
@@ -20,6 +21,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_image_metadata_task_test.go
     create_image_from_disk_task_test.go
     export_image_task_test.go
     collect_backup_queue_metrics_task_test.go

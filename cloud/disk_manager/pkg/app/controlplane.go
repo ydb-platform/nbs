@@ -161,6 +161,7 @@ func registerControlplaneTasks(
 	cellSelector cells.CellSelector,
 	filestoreCellsSelector cells.CellSelector,
 	backupS3 *backup.S3,
+	restorationBackpuS3s []*backup.S3,
 ) error {
 
 	logging.Info(ctx, "Registering pool tasks")
@@ -223,6 +224,7 @@ func registerControlplaneTasks(
 		cellSelector,
 		backupS3,
 		backupQueueMetricsRegistry,
+		restorationBackpuS3s,
 		config.GetExportConfig(),
 	)
 	if err != nil {
@@ -243,6 +245,7 @@ func registerControlplaneTasks(
 		backupS3,
 		config.GetSnapshotStorageBackupConfig().GetSnapshotsWithoutDiskKeyPrefix(),
 		backupQueueMetricsRegistry,
+		restorationBackpuS3s,
 		config.GetExportConfig(),
 	)
 	if err != nil {
@@ -337,6 +340,7 @@ func initControlplane(
 	nfsClientMetricsRegistry metrics.Registry,
 	nfsTlsProvider nfs.TlsConfigProvider,
 	backupS3 *backup.S3,
+	restorationBackpuS3s []*backup.S3,
 ) (serve func() error, err error) {
 
 	logging.Info(ctx, "Initializing pool storage")
@@ -451,6 +455,7 @@ func initControlplane(
 		cellSelector,
 		filestoreCellsSelector,
 		backupS3,
+		restorationBackpuS3s,
 	)
 	if err != nil {
 		return nil, err

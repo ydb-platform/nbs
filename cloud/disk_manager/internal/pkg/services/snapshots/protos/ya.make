@@ -7,6 +7,7 @@ SRCS(
     backup_snapshot_task.proto
     create_snapshot_from_disk_task.proto
     delete_snapshot_task.proto
+    restore_snapshot_metadata_task.proto
 )
 
 PEERDIR(

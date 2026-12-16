@@ -318,6 +318,15 @@ func run(
 		}
 	}
 
+	var restorationBackpuS3s []*backup.S3
+	for index, readOnlyConfig := range config.GetReadOnlySnapshotStorageBackupConfigs() {
+		reader, err := newBackupS3(readOnlyConfig, creds, mon.NewRegistry(fmt.Sprintf("read_only_backup_s3_client_%v", index)), mon.NewRegistry(fmt.Sprintf("read_only_backup_%v", index)), 0)
+		if err != nil {
+			return err
+		}
+		restorationBackpuS3s = append(restorationBackpuS3s, reader)
+	}
+
 	dataplaneConfig := config.GetDataplaneConfig()
 	if dataplaneConfig == nil {
 		logging.Info(ctx, "Registering dataplane tasks")
@@ -520,6 +529,7 @@ func run(
 			nfsClientMetricsRegistry,
 			nfsTlsProvider,
 			backupS3,
+			restorationBackpuS3s,
 		)
 		if err != nil {
 			logging.Error(ctx, "Failed to initialize GRPC services: %v", err)
