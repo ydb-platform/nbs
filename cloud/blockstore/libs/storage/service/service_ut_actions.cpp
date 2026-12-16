@@ -532,6 +532,103 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
         UNIT_ASSERT_VALUES_EQUAL(DefaultDiskId, backup.GetDisks(0).GetDiskId());
     }
 
+    Y_UNIT_TEST(ShouldRestoreDiskRegistryFromBackupOutput)
+    {
+        using TRequest = TEvDiskRegistry::TEvRestoreDiskRegistryStateRequest;
+        using TResponse = TEvDiskRegistry::TEvRestoreDiskRegistryStateResponse;
+
+        NProto::TRestoreDiskRegistryStateRequest restored;
+        TTestEnv env;
+        const auto nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+
+        runtime.SetEventFilter(
+            [&](auto&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() != TRequest::EventType) {
+                    return false;
+                }
+
+                restored = event->Get<TRequest>()->Record;
+                runtime.SendAsync(
+                    new IEventHandle(
+                        event->Sender,
+                        event->Recipient,
+                        new TResponse(),
+                        0,
+                        event->Cookie),
+                    nodeIdx);
+                return true;
+            });
+
+        auto checkRestore = [&](const auto& backup, const auto& expected)
+        {
+            TString input;
+            UNIT_ASSERT(
+                google::protobuf::util::MessageToJsonString(backup, &input)
+                    .ok());
+            restored.Clear();
+            service.ExecuteAction("RestoreDiskRegistryState", input);
+            UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+                expected,
+                restored.GetBackup()));
+            UNIT_ASSERT(!restored.HasLocalDBBackup());
+            UNIT_ASSERT(!restored.HasMemoryBackup());
+        };
+
+        NProto::TBackupDiskRegistryStateResponse backup;
+        backup.SetSnapshotTs(123);
+        backup.MutableLocalDBBackup()->AddDisks()->SetDiskId("db");
+        backup.MutableMemoryBackup();
+        checkRestore(backup, backup.GetLocalDBBackup());
+        UNIT_ASSERT(!restored.GetForce());
+
+        backup.SetBackupFilePath("backup.json");
+        backup.MutableMemoryBackup()->AddDisks()->SetDiskId("memory");
+        checkRestore(backup, backup.GetLocalDBBackup());
+        backup.MutableLocalDBBackup()->Clear();
+        checkRestore(backup, backup.GetMemoryBackup());
+        backup.ClearLocalDBBackup();
+        checkRestore(backup, backup.GetMemoryBackup());
+
+        NProto::TRestoreDiskRegistryStateRequest forced;
+        forced.SetForce(true);
+        forced.MutableLocalDBBackup()->MutableConfig()->SetVersion(42);
+        *forced.MutableMemoryBackup() = backup.GetMemoryBackup();
+        forced.MutableBackup()->AddDisks()->SetDiskId("legacy");
+        checkRestore(forced, forced.GetLocalDBBackup());
+        UNIT_ASSERT(restored.GetForce());
+
+        NProto::TRestoreDiskRegistryStateRequest legacy;
+        legacy.MutableBackup()->AddDisks()->SetDiskId("legacy");
+        legacy.MutableHeaders()->SetClientId("client");
+        legacy.SetForce(true);
+        checkRestore(legacy, legacy.GetBackup());
+        UNIT_ASSERT_VALUES_EQUAL("client", restored.GetHeaders().GetClientId());
+        UNIT_ASSERT(restored.GetForce());
+    }
+
+    Y_UNIT_TEST(ShouldRejectEmptyDiskRegistryBackup)
+    {
+        TTestEnv env;
+        TServiceClient service(env.GetRuntime(), SetupTestEnv(env));
+
+        service.SendExecuteActionRequest(
+            "RestoreDiskRegistryState",
+            R"({"LocalDBBackup":{},"MemoryBackup":{},"Force":true})");
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            service.RecvExecuteActionResponse()->GetStatus());
+
+        service.SendExecuteActionRequest(
+            "RestoreDiskRegistryState",
+            R"({"SnapshotTs":"123","Force":true})");
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            service.RecvExecuteActionResponse()->GetStatus());
+    }
+
     Y_UNIT_TEST(ShouldForwardUpdatePlacementGroupSettingsRequestsToDiskRegistry)
     {
         auto drState = MakeIntrusive<TDiskRegistryState>();
