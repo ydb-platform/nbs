@@ -18,7 +18,6 @@ import (
 	nbs_client "github.com/ydb-platform/nbs/cloud/blockstore/public/sdk/go/client"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	resource_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
-	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	pool_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/mocks"
 )
 
@@ -44,15 +43,15 @@ func (s diskConsistencyNBSStub) DescribeExact(
 func newDiskConsistencyStorage(
 	t *testing.T,
 	ids []string,
-	disks []pool_storage.BaseDiskState,
+	existingIDs []string,
 	err error,
 ) *pool_mocks.StorageMock {
 
 	t.Helper()
 
 	storage := pool_mocks.NewStorageMock()
-	storage.On("GetBaseDiskStates", mock.Anything, ids).
-		Return(disks, err).Once()
+	storage.On("GetExistingBaseDiskIDs", mock.Anything, ids).
+		Return(existingIDs, err).Once()
 	t.Cleanup(func() { storage.AssertExpectations(t) })
 
 	return storage
@@ -244,54 +243,6 @@ func TestDiskConsistencyCommandJSON(t *testing.T) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestDiskConsistencyStates(t *testing.T) {
-	testCases := []struct {
-		status         string
-		desynchronized bool
-	}{
-		{status: "", desynchronized: true},
-		{status: "scheduling"},
-		{status: "creating"},
-		{status: "ready"},
-		{status: "deleting"},
-		{status: "deleted", desynchronized: true},
-		{status: "creation_failed"},
-	}
-
-	for _, tc := range testCases {
-		t.Run("dm="+tc.status, func(t *testing.T) {
-			ids := []string{diskConsistencyTestBaseDiskID(1)}
-			var disks []pool_storage.BaseDiskState
-			if tc.status != "" {
-				disks = append(disks, pool_storage.BaseDiskState{ID: ids[0], Status: tc.status})
-			}
-
-			storage := newDiskConsistencyStorage(t, ids, disks, nil)
-			var describedIDs []string
-			client := diskConsistencyNBSStub{
-				list: func(context.Context) ([]string, error) { return ids, nil },
-				describe: func(ctx context.Context, id string) (nbs.DiskParams, error) {
-					describedIDs = append(describedIDs, id)
-					return nbs.DiskParams{}, nil
-				},
-			}
-
-			result, err := checkDiskConsistency(context.Background(), client, storage, resource_mocks.NewStorageMock(), "cell", "base-", 1)
-			require.NoError(t, err)
-
-			expected := newDiskConsistencyTestReport()
-			if tc.desynchronized {
-				expected.DesynchronizedBaseDisks = []diskConsistencyDisk{{DiskID: ids[0]}}
-				require.Equal(t, ids, describedIDs)
-			} else {
-				require.Empty(t, describedIDs)
-			}
-
-			require.Equal(t, expected, result)
-		})
-	}
-}
-
 func TestDiskConsistencyDiskTypes(t *testing.T) {
 	baseID := diskConsistencyTestBaseDiskID(1)
 	testCases := []struct {
@@ -329,7 +280,7 @@ func TestDiskConsistencyChecksBaseAndCommonDisks(t *testing.T) {
 	const readyID = prefix + "00000000-0000-4000-8000-000000000002"
 
 	storage := newDiskConsistencyStorage(t, []string{missingID, readyID},
-		[]pool_storage.BaseDiskState{{ID: readyID, Status: "ready"}}, nil)
+		[]string{readyID}, nil)
 	resourceStorage := newDiskConsistencyResourceStorage(t,
 		[]string{"ordinary-ready", "ordinary-missing", prefix + "not-a-uuid", diskConsistencyTestBaseDiskID(3)},
 		[]string{"ordinary-ready", prefix + "not-a-uuid", diskConsistencyTestBaseDiskID(3)}, nil)
@@ -402,8 +353,7 @@ func TestDiskConsistencyConfirmation(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := []string{diskConsistencyTestBaseDiskID(1)}
-			storage := newDiskConsistencyStorage(t, ids,
-				[]pool_storage.BaseDiskState{{ID: ids[0], Status: "deleted"}}, nil)
+			storage := newDiskConsistencyStorage(t, ids, nil, nil)
 
 			client := diskConsistencyNBSStub{
 				list: func(context.Context) ([]string, error) { return ids, nil },
@@ -435,18 +385,17 @@ func TestDiskConsistencyConfirmation(t *testing.T) {
 func TestDiskConsistencyCopyDiskIDs(t *testing.T) {
 	testCases := []struct {
 		name           string
-		disks          []pool_storage.BaseDiskState
+		existingIDs    []string
 		desynchronized bool
 	}{
-		{name: "present", disks: []pool_storage.BaseDiskState{{ID: diskConsistencyTestBaseDiskID(1), Status: "ready"}}},
+		{name: "present", existingIDs: []string{diskConsistencyTestBaseDiskID(1)}},
 		{name: "missing", desynchronized: true},
-		{name: "deleted", disks: []pool_storage.BaseDiskState{{ID: diskConsistencyTestBaseDiskID(1), Status: "deleted"}}, desynchronized: true},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := []string{diskConsistencyTestBaseDiskID(1), diskConsistencyTestBaseDiskID(1) + "-copy"}
-			storage := newDiskConsistencyStorage(t, []string{diskConsistencyTestBaseDiskID(1)}, tc.disks, nil)
+			storage := newDiskConsistencyStorage(t, []string{diskConsistencyTestBaseDiskID(1)}, tc.existingIDs, nil)
 			var describedIDs []string
 			client := diskConsistencyNBSStub{
 				list: func(context.Context) ([]string, error) { return ids, nil },
@@ -476,11 +425,11 @@ func TestDiskConsistencyDMReadBatches(t *testing.T) {
 	const batchSize = diskConsistencyComparisonBatchSize
 
 	ids := make([]string, batchSize+1)
-	var disks []pool_storage.BaseDiskState
+	var existingIDs []string
 	for i := range ids {
 		ids[i] = diskConsistencyTestBaseDiskID(i)
 		if i > 0 && i < batchSize {
-			disks = append(disks, pool_storage.BaseDiskState{ID: ids[i], Status: "ready"})
+			existingIDs = append(existingIDs, ids[i])
 		}
 	}
 
@@ -489,14 +438,14 @@ func TestDiskConsistencyDMReadBatches(t *testing.T) {
 		readErr error
 	}{
 		{name: "success"},
-		{name: "later batch error", readErr: errors.New("DM read failed after a row")},
+		{name: "later batch error", readErr: errors.New("DM read failed in later batch")},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			storage := newDiskConsistencyStorage(t, ids[:batchSize], disks, nil)
-			storage.On("GetBaseDiskStates", mock.Anything, ids[batchSize:]).
-				Return([]pool_storage.BaseDiskState{{ID: ids[batchSize], Status: "deleted"}}, tc.readErr).Once()
+			storage := newDiskConsistencyStorage(t, ids[:batchSize], existingIDs, nil)
+			storage.On("GetExistingBaseDiskIDs", mock.Anything, ids[batchSize:]).
+				Return(nil, tc.readErr).Once()
 
 			var describedIDs []string
 			client := diskConsistencyNBSStub{

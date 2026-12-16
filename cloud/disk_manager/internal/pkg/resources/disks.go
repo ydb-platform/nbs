@@ -16,9 +16,6 @@ import (
 
 var ErrDiskOperationInProgress = fmt.Errorf("disk operation is in progress")
 
-// ExecuteDataQuery limits query results to 1000 rows by default.
-const getExistingDiskIDsBatchSize = 1000
-
 ////////////////////////////////////////////////////////////////////////////////
 
 type diskStatus uint32
@@ -333,7 +330,7 @@ func (s *storageYDB) getExistingDiskIDs(
 		values = append(values, persistence.UTF8Value(id))
 	}
 
-	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
 		declare $ids as List<Utf8>;
@@ -367,6 +364,10 @@ func (s *storageYDB) getExistingDiskIDs(
 	if err = res.Err(); err != nil {
 		return nil, errors.NewRetriableError(err)
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	return existingIDs, nil
 }
 
@@ -1091,28 +1092,18 @@ func (s *storageYDB) GetExistingDiskIDs(
 	ids []string,
 ) ([]string, error) {
 
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
 	var existingIDs []string
-	for start := 0; start < len(ids); start += getExistingDiskIDsBatchSize {
-		end := start + getExistingDiskIDsBatchSize
-		if end > len(ids) {
-			end = len(ids)
-		}
-
-		var existingIDsInBatch []string
-		err := s.db.Execute(ctx, func(ctx context.Context, session *persistence.Session) error {
-			var err error
-			existingIDsInBatch, err = s.getExistingDiskIDs(ctx, session, ids[start:end])
-			if err != nil {
-				return err
-			}
-
-			return ctx.Err()
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		existingIDs = append(existingIDs, existingIDsInBatch...)
+	err := s.db.Execute(ctx, func(ctx context.Context, session *persistence.Session) error {
+		var err error
+		existingIDs, err = s.getExistingDiskIDs(ctx, session, ids)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return existingIDs, nil

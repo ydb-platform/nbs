@@ -90,8 +90,8 @@ func checkDiskConsistency(
 		return nil, err
 	}
 
-	baseCandidates, err := findBaseDiskDesynchronizationCandidates(
-		ctx, poolStorage, idsByType[diskConsistencyDiskTypeBase],
+	baseCandidates, err := findDiskDesynchronizationCandidates(
+		ctx, idsByType[diskConsistencyDiskTypeBase], poolStorage.GetExistingBaseDiskIDs,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
@@ -166,30 +166,6 @@ func collectDiskIDs(
 	}
 
 	return idsByType, ctx.Err()
-}
-
-func findBaseDiskDesynchronizationCandidates(
-	ctx context.Context,
-	poolStorage pool_storage.Storage,
-	ids []string,
-) ([]string, error) {
-	return findDiskDesynchronizationCandidates(ctx, ids,
-		func(ctx context.Context, ids []string) ([]string, error) {
-			disks, err := poolStorage.GetBaseDiskStates(ctx, ids)
-			if err != nil {
-				return nil, err
-			}
-
-			var existingIDs []string
-			for _, disk := range disks {
-				if disk.Status != "deleted" {
-					existingIDs = append(existingIDs, disk.ID)
-				}
-			}
-
-			return existingIDs, nil
-		},
-	)
 }
 
 func findDiskDesynchronizationCandidates(
