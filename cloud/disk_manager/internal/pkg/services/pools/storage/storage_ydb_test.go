@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	pools_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
+	storage_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -104,6 +105,24 @@ func newStorage(
 		makeDefaultConfig(),
 		metrics.NewEmptyRegistry(),
 	)
+}
+
+// Cancel after a successful read, before the storage callback returns.
+type cancelAfterBaseDiskReadMetrics struct {
+	storage_metrics.Metrics
+	callName string
+	cancel   context.CancelFunc
+}
+
+func (m *cancelAfterBaseDiskReadMetrics) StatCall(name string) func(err *error) {
+	finish := m.Metrics.StatCall(name)
+
+	return func(err *error) {
+		finish(err)
+		if name == m.callName && *err == nil {
+			m.cancel()
+		}
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -262,6 +281,24 @@ func TestStorageYDBGetBaseDiskStates(t *testing.T) {
 
 		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
 		require.Error(t, err)
+		require.Nil(t, states)
+	})
+
+	t.Run("cancelled after read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		s := storage.(*storageYDB)
+		originalMetrics := s.metrics
+		s.metrics = &cancelAfterBaseDiskReadMetrics{
+			Metrics:  originalMetrics,
+			callName: "findBaseDisks",
+			cancel:   cancel,
+		}
+		t.Cleanup(func() { s.metrics = originalMetrics })
+
+		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
+		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, states)
 	})
 }
