@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    recovery.go
     disk_service.go
     filesystem_service.go
     filesystem_snapshot_service.go
@@ -34,6 +35,7 @@ RECURSE_FOR_TESTS(
     placement_group_service_test
     private_service_nemesis_test
     private_service_test
+    recovery_test
     restore_metadata_nemesis_test
     restore_metadata_test
     snapshot_restore_nemesis_test
