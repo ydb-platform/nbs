@@ -1,46 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1150" height="780" viewBox="0 0 1150 780">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="790" viewBox="0 0 1180 790">
 <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9" fill="none" stroke="#495057" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<rect x="0" y="0" width="1150" height="780" fill="#ffffff"/>
-<rect x="60" y="40" width="1030" height="130" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
-<text x="74" y="64" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">IFileSystemShard operations</text>
-<rect x="60" y="250" width="1030" height="310" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
-<text x="74" y="274" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">Persistent data structures (one set per storage group)</text>
-<line x1="193.5" y1="154.0" x2="187.2" y2="296.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="224.3" y1="153.0" x2="352.3" y2="297.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="407.3" y1="152.6" x2="240.0" y2="297.4" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="437.5" y1="153.9" x2="405.9" y2="296.1" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="468.7" y1="153.3" x2="570.7" y2="296.7" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="651.7" y1="153.9" x2="616.9" y2="296.1" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="697.7" y1="152.6" x2="853.4" y2="287.4" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="844.5" y1="152.5" x2="664.1" y2="297.5" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="890.3" y1="154.0" x2="910.8" y2="286.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="800.0" y1="150.0" x2="735.0" y2="440.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="924.2" y1="404.0" x2="927.2" y2="446.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="979.7142857142858" y="425.0">maps file pages</tspan></text>
-<line x1="744.0" y1="485.0" x2="796.0" y2="485.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="770" y="540.0">allocates 8-page clusters</tspan></text>
-<line x1="620.0" y1="530.0" x2="575.0" y2="660.0" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="487.5" y="586.9">all reads and updates</tspan><tspan x="487.5" y="603.1">go through IPageStore</tspan></text>
-<rect x="90" y="90" width="210" height="60" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="195" y="110.5" font-weight="600">CreateNode /</tspan><tspan x="195" y="129.4">UnlinkNode</tspan></text>
-<rect x="330" y="90" width="230" height="60" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="445" y="110.5" font-weight="600">CreateHandle /</tspan><tspan x="445" y="129.4">DestroyHandle</tspan></text>
-<rect x="590" y="90" width="140" height="60" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="660" y="120.0">ReadData</tspan></text>
-<rect x="760" y="90" width="250" height="60" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="885" y="110.5" font-weight="600">WriteData /</tspan><tspan x="885" y="129.4">AllocateData</tspan></text>
-<rect x="90" y="300" width="190" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="185" y="326.1" font-weight="600">Node table</tspan><tspan x="185" y="345.0">NodeId -&gt; NodeAttr</tspan><tspan x="185" y="363.9">TPersistentHashTable</tspan></text>
-<rect x="300" y="300" width="190" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="395" y="326.1" font-weight="600">Name table</tspan><tspan x="395" y="345.0">Name -&gt; NodeId</tspan><tspan x="395" y="363.9">TPersistentHashTable</tspan></text>
-<rect x="510" y="300" width="190" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="605" y="326.1" font-weight="600">Handle table</tspan><tspan x="605" y="345.0">Handle -&gt; NodeId</tspan><tspan x="605" y="363.9">TPersistentHashTable</tspan></text>
-<rect x="780" y="290" width="280" height="110" rx="9" fill="#ffec99" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="920" y="316.6" font-weight="600">Page index</tspan><tspan x="920" y="335.5">file page -&gt; storage page</tspan><tspan x="920" y="354.4">prototype: hash table</tspan><tspan x="920" y="373.3">production: radix tree (TBD)</tspan></text>
-<rect x="500" y="440" width="240" height="90" rx="9" fill="#d0bfff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="620" y="466.1" font-weight="600">Page allocator</tspan><tspan x="620" y="485.0">TPersistentBitmap</tspan><tspan x="620" y="503.9">1 bit per 8-page cluster</tspan></text>
-<rect x="800" y="450" width="260" height="70" rx="9" fill="#ffd8a8" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="930" y="485.0">Data pages</tspan></text>
-<rect x="400" y="660" width="350" height="70" rx="9" fill="#e9ecef" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="575" y="695.0">IPageStore</tspan></text>
+<rect x="0" y="0" width="1180" height="790" fill="#ffffff"/>
+<rect x="40" y="40" width="1100" height="150" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
+<text x="54" y="64" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">IFileSystemShard operations and the cleanup fiber</text>
+<rect x="40" y="250" width="1100" height="340" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
+<text x="54" y="274" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">Persistent data structures (one set per storage group)</text>
+<text x="54" y="568" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-style="italic" fill="#495057">Solid arrows: the structure an operation looks up first. Dashed arrows: NodeId references.</text>
+<line x1="165" y1="172" x2="165" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="349" y1="172" x2="349" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="496" y1="172" x2="496" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="643" y1="172" x2="643" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="770" y1="172" x2="770" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="885" y1="172" x2="885" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="945" y1="172" x2="1000" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1060" y1="172" x2="1060" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="349" y1="390" x2="349" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<line x1="496" y1="390" x2="496" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<line x1="643" y1="390" x2="550" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+<line x1="842" y1="390" x2="842" y2="450" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="842" y="420">maps file pages</tspan></text>
+<line x1="1047" y1="390" x2="1047" y2="450" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="1047" y="420">allocates clusters</tspan></text>
+<line x1="590" y1="590" x2="590" y2="700" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="700" y="637">all reads and updates</tspan><tspan x="700" y="653">go through IPageStore</tspan></text>
+<rect x="60" y="92" width="210" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="115.0" font-size="14" font-weight="600">CreateSessionInternal /</tspan><tspan x="165" y="132.0" font-size="13">ResetSession /</tspan><tspan x="165" y="149.0" font-size="13">DestroySessionInternal</tspan></text>
+<rect x="287" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="349.5" y="123.5" font-size="14" font-weight="600">CreateNode /</tspan><tspan x="349.5" y="140.5" font-size="13">UnlinkNode</tspan></text>
+<rect x="429" y="92" width="135" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="496.5" y="123.5" font-size="14" font-weight="600">CreateHandle /</tspan><tspan x="496.5" y="140.5" font-size="13">DestroyHandle</tspan></text>
+<rect x="581" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="643.5" y="115.0" font-size="14" font-weight="600">AcquireLock /</tspan><tspan x="643.5" y="132.0" font-size="13">ReleaseLock /</tspan><tspan x="643.5" y="149.0" font-size="13">TestLock</tspan></text>
+<rect x="723" y="92" width="95" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="770.5" y="132.0" font-size="14">ReadData</tspan></text>
+<rect x="835" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="897.5" y="115.0" font-size="14" font-weight="600">WriteData /</tspan><tspan x="897.5" y="132.0" font-size="13">AllocateData /</tspan><tspan x="897.5" y="149.0" font-size="13">SetNodeAttr</tspan></text>
+<rect x="977" y="92" width="140" height="80" rx="9" fill="#d0ebff" stroke="#1e1e1e" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="1047" y="115.0" font-size="14" font-weight="600">Cleanup fiber</tspan><tspan x="1047" y="132.0" font-size="13">releases clusters</tspan><tspan x="1047" y="149.0" font-size="13">of orphan nodes</tspan></text>
+<rect x="60" y="300" width="210" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="328.0" font-size="14" font-weight="600">Session table</tspan><tspan x="165" y="345.0" font-size="13">ClientId -&gt; SessionId,</tspan><tspan x="165" y="362.0" font-size="13">SessionKey, Generation</tspan></text>
+<rect x="287" y="300" width="125" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="349.5" y="336.5" font-size="14" font-weight="600">Name table</tspan><tspan x="349.5" y="353.5" font-size="13">Name -&gt; NodeId</tspan></text>
+<rect x="429" y="300" width="135" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="496.5" y="328.0" font-size="14" font-weight="600">Handle table</tspan><tspan x="496.5" y="345.0" font-size="13">Handle -&gt; NodeId,</tspan><tspan x="496.5" y="362.0" font-size="13">SessionKey, Flags</tspan></text>
+<rect x="581" y="300" width="125" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="643.5" y="336.5" font-size="14" font-weight="600">Lock table</tspan><tspan x="643.5" y="353.5" font-size="13">NodeId -&gt; locks</tspan></text>
+<rect x="723" y="300" width="237" height="90" rx="9" fill="#ffec99" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="841.5" y="319.5" font-size="14" font-weight="600">Page index</tspan><tspan x="841.5" y="336.5" font-size="13">(NodeId, cluster) -&gt;</tspan><tspan x="841.5" y="353.5" font-size="13">storage cluster</tspan><tspan x="841.5" y="370.5" font-size="13">V0: hash table</tspan></text>
+<rect x="977" y="300" width="140" height="90" rx="9" fill="#d0bfff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="1047" y="328.0" font-size="14" font-weight="600">Page allocator</tspan><tspan x="1047" y="345.0" font-size="13">TPersistentBitmap</tspan><tspan x="1047" y="362.0" font-size="13">1 bit per cluster</tspan></text>
+<rect x="60" y="450" width="210" height="80" rx="9" fill="#fcc2d7" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="473.0" font-size="14" font-weight="600">Superblock</tspan><tspan x="165" y="490.0" font-size="13">last ids,</tspan><tspan x="165" y="507.0" font-size="13">used entry counters</tspan></text>
+<rect x="287" y="450" width="277" height="80" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="425.5" y="481.5" font-size="14" font-weight="600">Node table</tspan><tspan x="425.5" y="498.5" font-size="13">NodeId -&gt; NodeAttr</tspan></text>
+<rect x="723" y="450" width="394" height="80" rx="9" fill="#ffd8a8" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="920" y="481.5" font-size="14" font-weight="600">Data pages</tspan><tspan x="920" y="498.5" font-size="13">32KiB page clusters</tspan></text>
+<rect x="415" y="700" width="350" height="60" rx="9" fill="#e9ecef" stroke="#1e1e1e" stroke-width="1.4"/>
+<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="590" y="730.0" font-size="14">IPageStore</tspan></text>
 </svg>
