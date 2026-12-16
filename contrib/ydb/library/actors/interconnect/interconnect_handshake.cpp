@@ -1542,7 +1542,7 @@ namespace NActors {
                 const NInterconnect::TAddress address(Common->Settings.RdmaAddress, 0);
                 rdmaCtx = NLinkMgr::GetCtx(address);
                 if (rdmaCtx) {
-                    LOG_TRACE_IC("ICRDMA", "Found verbs context for specified RDMA address: %s",
+                    LOG_WARN_IC("ICRDMA", "Found verbs context for specified RDMA address: %s",
                         Common->Settings.RdmaAddress.data());
                 } else {
                     const TString fallbackTarget = Common->Settings.RdmaInterface
@@ -1556,7 +1556,7 @@ namespace NActors {
             if (!rdmaCtx && Common->Settings.RdmaInterface) {
                 rdmaCtx = NLinkMgr::GetCtxByInterface(Common->Settings.RdmaInterface);
                 if (rdmaCtx) {
-                    LOG_TRACE_IC("ICRDMA", "Found verbs context for specified RDMA interface: %s",
+                    LOG_WARN_IC("ICRDMA", "Found verbs context for specified RDMA interface: %s",
                         Common->Settings.RdmaInterface.data());
                 } else {
                     LOG_WARN_IC("ICRDMA", "Unable to find verbs context for specified RDMA interface: %s. Falling back to the local TCP socket address",
@@ -1569,7 +1569,7 @@ namespace NActors {
                 if (const NInterconnect::TAddress* addr = std::get_if<NInterconnect::TAddress>(&sockname)) {
                     rdmaCtx = NLinkMgr::GetCtx(*addr);
                     if (rdmaCtx) {
-                        LOG_TRACE_IC("ICRDMA", "Found verbs context for local TCP address: %s",
+                        LOG_WARN_IC("ICRDMA", "Found verbs context for local TCP address: %s",
                             addr->ToString().data());
                     } else {
                         LOG_WARN_IC("ICRDMA", "Unable to find verbs context using local TCP address: %s",
@@ -1597,7 +1597,7 @@ namespace NActors {
 
             if (rdmaCtx) {
                 if (ICq::TPtr cqPtr = CreateRdmaCq(rdmaCtx)) {
-                    LOG_TRACE_IC("ICRDMA", "Got CQ handle at: %p", static_cast<void*>(cqPtr.get()));
+                    LOG_ERROR_IC("ICRDMA", "Got CQ handle at: %p", static_cast<void*>(cqPtr.get()));
 
                     const TMonotonic now = TActivationContext::Monotonic();
                     const TMonotonic qpCacheDeadline = now + (Deadline - now) / 2;
@@ -1637,7 +1637,6 @@ namespace NActors {
                             Y_ABORT_UNLESS(std::holds_alternative<ICq::TQpCacheError>(result));
                             LOG_ERROR_IC("ICRDMA", "Unable to get QP due to RDMA QP cache error");
                         }
-
                         RunDelayedRdmaHandshake = true;
                         break;
                     }
