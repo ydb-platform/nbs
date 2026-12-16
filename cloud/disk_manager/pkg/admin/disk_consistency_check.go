@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -21,7 +22,8 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-const diskConsistencyDMReadBatchSize = 1000
+// Bounds the working memory used for DM states and ID matching in one comparison batch.
+const diskConsistencyComparisonBatchSize = 1000
 
 type diskConsistencyNBSClient interface {
 	List(context.Context) ([]string, error)
@@ -29,10 +31,7 @@ type diskConsistencyNBSClient interface {
 }
 
 type diskConsistencyBaseDisk struct {
-	DiskID         string   `json:"disk_id"`
-	ExistsIn       string   `json:"exists_in"`
-	DMStatus       string   `json:"dm_status"`
-	OverlayDiskIDs []string `json:"overlay_disk_ids"`
+	DiskID string `json:"disk_id"`
 }
 
 type diskConsistencyUncheckedDisk struct {
@@ -46,12 +45,6 @@ type diskConsistencyCheckResult struct {
 	UncheckedDisks          []diskConsistencyUncheckedDisk `json:"unchecked_disks"`
 	Warnings                []string                       `json:"warnings"`
 	Interrupted             bool                           `json:"interrupted"`
-}
-
-type diskConsistencyNBSInventory struct {
-	volumesByID                map[string]nbs.DiskParams
-	unknownIDs                 map[string]bool
-	overlayDiskIDsByBaseDiskID map[string][]string
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -78,44 +71,23 @@ func checkDiskConsistency(
 		Warnings:                []string{},
 	}
 
-	inventory, err := collectNBSInventory(ctx, nbsClient, describeParallelism, result)
+	ids, err := collectBaseDiskIDs(ctx, nbsClient, result)
 	if err != nil {
 		return nil, err
 	}
 
-	disks, err := poolStorage.ListAllBaseDiskStatesInZone(ctx, zoneID)
+	desynchronizationCandidates, err := findBaseDiskDesynchronizationCandidates(ctx, poolStorage, ids)
 	if err != nil {
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("reading DM base disks: %w", err)
-	}
 
-	dmDisks := make(map[string]pool_storage.BaseDiskState, len(disks))
-	for _, disk := range disks {
-		if ctx.Err() != nil {
-			break
-		}
-		dmDisks[disk.ID] = disk
-	}
-
-	desynchronizationCandidates := findBaseDiskDesynchronizationCandidates(
-		ctx, inventory, dmDisks,
+	err = confirmBaseDiskDesynchronization(
+		ctx, nbsClient, describeParallelism, desynchronizationCandidates, result,
 	)
-	stage := "base disk comparison"
-	err = ctx.Err()
-	if err == nil {
-		stage = "base disk confirmation"
-		err = confirmBaseDiskDesynchronization(
-			ctx, nbsClient, poolStorage, describeParallelism, dmDisks, inventory.overlayDiskIDsByBaseDiskID,
-			desynchronizationCandidates, result,
-		)
-	}
-
 	if err != nil {
 		result.Interrupted = true
 		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("Check interrupted during %s; some base disks may not have been checked.", stage),
+			"Check interrupted during base disk confirmation; some base disks may not have been checked.",
 		)
 		return result, fmt.Errorf("disk consistency check interrupted: %w", err)
 	}
@@ -126,207 +98,110 @@ func checkDiskConsistency(
 	return result, nil
 }
 
-func collectNBSInventory(
+func collectBaseDiskIDs(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
-	parallelism int,
 	result *diskConsistencyCheckResult,
-) (diskConsistencyNBSInventory, error) {
-
-	inventory := diskConsistencyNBSInventory{
-		volumesByID:                make(map[string]nbs.DiskParams),
-		unknownIDs:                 make(map[string]bool),
-		overlayDiskIDsByBaseDiskID: make(map[string][]string),
-	}
+) ([]string, error) {
 
 	ids, err := nbsClient.List(ctx)
 	if err != nil {
-		return inventory, fmt.Errorf("listing NBS volumes: %w", err)
+		return nil, fmt.Errorf("listing NBS volumes: %w", err)
 	}
 
-	err = describeDisksForConsistency(ctx, nbsClient, ids, parallelism,
-		func(id string, params nbs.DiskParams, err error) {
-			if err != nil {
-				// NotFound IDs never enter the working inventory.
-				if nbs.IsNotFoundError(err) {
-					return
-				}
-				inventory.unknownIDs[id] = true
-				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-					DiskID: id, Error: fmt.Sprintf("initial describe: %v", err),
-				})
-				return
-			}
+	var baseDiskIDs []string
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 
-			inventory.volumesByID[id] = params
-			if params.BaseDiskID != "" {
-				inventory.overlayDiskIDsByBaseDiskID[params.BaseDiskID] = append(
-					inventory.overlayDiskIDsByBaseDiskID[params.BaseDiskID], id,
-				)
-			}
-		},
-	)
-
-	if err != nil {
-		return inventory, fmt.Errorf("describing NBS volumes: %w", err)
-	}
-	if len(inventory.unknownIDs) != 0 {
-		result.Warnings = append(result.Warnings,
-			"Overlay references may be incomplete: some volumes could not be described.",
-		)
+		// TODO: replace these placeholder prefixes with the agreed disk ID patterns.
+		switch {
+		case strings.HasPrefix(id, "base-"):
+			baseDiskIDs = append(baseDiskIDs, id)
+		case strings.HasPrefix(id, "proxy-"), strings.HasPrefix(id, "common-"):
+			// Proxy overlays and common disks will be checked in separate steps.
+			continue
+		default:
+			result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
+				DiskID: id, Error: "unrecognized disk ID format",
+			})
+		}
 	}
 
-	return inventory, nil
+	return baseDiskIDs, ctx.Err()
 }
 
 func findBaseDiskDesynchronizationCandidates(
 	ctx context.Context,
-	inventory diskConsistencyNBSInventory,
-	dmDisks map[string]pool_storage.BaseDiskState,
-) map[string]string {
+	poolStorage pool_storage.Storage,
+	ids []string,
+) ([]string, error) {
+	var desynchronizationCandidates []string
+	for start := 0; start < len(ids); start += diskConsistencyComparisonBatchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 
-	desynchronizationCandidates := make(map[string]string)
-	for id, volume := range inventory.volumesByID {
-		if ctx.Err() != nil {
-			break
+		batchIDs := ids[start:min(start+diskConsistencyComparisonBatchSize, len(ids))]
+		var dmIDs []string
+		missingDiskIDs := make(map[string]struct{}, len(batchIDs))
+		for _, id := range batchIDs {
+			// TODO: verify that a physical -copy volume belongs to the DM ID without the suffix.
+			dmID := strings.TrimSuffix(id, "-copy")
+			if _, seen := missingDiskIDs[dmID]; !seen {
+				dmIDs = append(dmIDs, dmID)
+				missingDiskIDs[dmID] = struct{}{}
+			}
 		}
-		if !volume.IsSystem || volume.BaseDiskID != "" {
-			continue
+
+		disks, err := poolStorage.GetBaseDiskStates(ctx, dmIDs)
+		if err != nil {
+			return nil, err
 		}
-		if disk, ok := dmDisks[id]; !ok || disk.Status == "deleted" {
-			desynchronizationCandidates[id] = "nbs"
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		for _, disk := range disks {
+			if disk.Status != "deleted" {
+				delete(missingDiskIDs, disk.ID)
+			}
+		}
+
+		for _, id := range batchIDs {
+			if _, missing := missingDiskIDs[strings.TrimSuffix(id, "-copy")]; missing {
+				desynchronizationCandidates = append(desynchronizationCandidates, id)
+			}
 		}
 	}
 
-	for id, disk := range dmDisks {
-		if ctx.Err() != nil {
-			break
-		}
-		if disk.Status != "ready" || inventory.unknownIDs[id] {
-			continue
-		}
-		if _, ok := inventory.volumesByID[id]; !ok {
-			desynchronizationCandidates[id] = "dm"
-		}
-	}
-	return desynchronizationCandidates
+	return desynchronizationCandidates, ctx.Err()
 }
 
 func confirmBaseDiskDesynchronization(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
-	poolStorage pool_storage.Storage,
 	parallelism int,
-	dmDisks map[string]pool_storage.BaseDiskState,
-	overlayDiskIDsByBaseDiskID map[string][]string,
-	desynchronizationCandidates map[string]string,
+	desynchronizationCandidates []string,
 	result *diskConsistencyCheckResult,
 ) error {
 
-	desynchronizationCandidateIDs := make([]string, 0, len(desynchronizationCandidates))
-	for id := range desynchronizationCandidates {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		desynchronizationCandidateIDs = append(desynchronizationCandidateIDs, id)
-	}
-
-	var dmCandidateIDs []string
-	err := describeDisksForConsistency(ctx, nbsClient, desynchronizationCandidateIDs, parallelism,
-		func(id string, params nbs.DiskParams, err error) {
-			existsIn := desynchronizationCandidates[id]
-
-			if err != nil && !nbs.IsNotFoundError(err) {
-				operation := "confirming describe NBS -> DM"
-				if existsIn == "dm" {
-					operation = "confirming describe DM -> NBS"
-				}
-
+	return describeDisksForConsistency(ctx, nbsClient, desynchronizationCandidates, parallelism,
+		func(id string, err error) {
+			if nbs.IsNotFoundError(err) {
+				return
+			}
+			if err != nil {
 				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-					DiskID: id, Error: fmt.Sprintf("%s: %v", operation, err),
+					DiskID: id, Error: fmt.Sprintf("confirming describe: %v", err),
 				})
 				return
 			}
 
-			diskDisappearedFromNBS := existsIn == "nbs" && nbs.IsNotFoundError(err)
-			diskAppearedInNBS := existsIn == "dm" && err == nil
-			if diskDisappearedFromNBS || diskAppearedInNBS {
-				return
-			}
-
-			if existsIn == "dm" {
-				dmCandidateIDs = append(dmCandidateIDs, id)
-				return
-			}
-
-			links := overlayDiskIDsByBaseDiskID[id]
-			if links == nil {
-				links = []string{}
-			}
-
-			result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
-				DiskID: id, ExistsIn: existsIn, DMStatus: dmDisks[id].Status,
-				OverlayDiskIDs: links,
-			})
+			result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{DiskID: id})
 		},
 	)
-	if err != nil {
-		return err
-	}
-
-	return confirmDMBaseDiskDesynchronization(
-		ctx, poolStorage, dmCandidateIDs, overlayDiskIDsByBaseDiskID, result,
-	)
-}
-
-func confirmDMBaseDiskDesynchronization(
-	ctx context.Context,
-	poolStorage pool_storage.Storage,
-	ids []string,
-	overlayDiskIDsByBaseDiskID map[string][]string,
-	result *diskConsistencyCheckResult,
-) error {
-
-	for start := 0; start < len(ids); start += diskConsistencyDMReadBatchSize {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		batchIDs := ids[start:min(start+diskConsistencyDMReadBatchSize, len(ids))]
-		disks, err := poolStorage.GetBaseDiskStates(ctx, batchIDs)
-		if err != nil {
-			reason := fmt.Sprintf("confirming DM state DM -> NBS: %v", err)
-			for _, id := range batchIDs {
-				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-					DiskID: id, Error: reason,
-				})
-			}
-
-			continue
-		}
-
-		for _, disk := range disks {
-			switch disk.Status {
-			case "ready":
-				links := overlayDiskIDsByBaseDiskID[disk.ID]
-				if links == nil {
-					links = []string{}
-				}
-
-				result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
-					DiskID: disk.ID, ExistsIn: "dm", DMStatus: disk.Status, OverlayDiskIDs: links,
-				})
-			case "scheduling", "creating", "deleting", "deleted", "creation_failed":
-				continue
-			default:
-				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-					DiskID: disk.ID, Error: fmt.Sprintf("confirming DM state DM -> NBS: unknown status %q", disk.Status),
-				})
-			}
-		}
-	}
-
-	return ctx.Err()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -336,7 +211,7 @@ func describeDisksForConsistency(
 	nbsClient diskConsistencyNBSClient,
 	ids []string,
 	parallelism int,
-	consume func(string, nbs.DiskParams, error),
+	consume func(string, error),
 ) error {
 
 	if err := ctx.Err(); err != nil {
@@ -347,9 +222,8 @@ func describeDisksForConsistency(
 	}
 
 	type description struct {
-		id     string
-		params nbs.DiskParams
-		err    error
+		id  string
+		err error
 	}
 
 	jobs := make(chan string)
@@ -365,9 +239,9 @@ func describeDisksForConsistency(
 				if ctx.Err() != nil {
 					return
 				}
-				params, err := nbsClient.DescribeExact(ctx, id)
+				_, err := nbsClient.DescribeExact(ctx, id)
 				// Drain completed calls even after cancellation to preserve their results.
-				results <- description{id: id, params: params, err: err}
+				results <- description{id: id, err: err}
 			}
 		}()
 	}
@@ -395,7 +269,7 @@ func describeDisksForConsistency(
 	}()
 
 	for description := range results {
-		consume(description.id, description.params, description.err)
+		consume(description.id, description.err)
 	}
 
 	return ctx.Err()
@@ -441,7 +315,7 @@ func (c *diskConsistencyCheck) command(
 
 	cmd := &cobra.Command{
 		Use:   "check-consistency",
-		Short: "Checks base disk consistency between NBS and Disk Manager",
+		Short: "Finds base disks present in NBS but absent from Disk Manager",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if c.zoneID == "" {

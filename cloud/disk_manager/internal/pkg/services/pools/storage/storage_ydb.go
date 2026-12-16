@@ -15,6 +15,9 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// ExecuteDataQuery limits query results to 1000 rows by default.
+const getBaseDiskStatesBatchSize = 1000
+
 type storageYDB struct {
 	db                                 *persistence.YDBClient
 	tablesPath                         string
@@ -431,27 +434,6 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
-func (s *storageYDB) ListAllBaseDiskStatesInZone(
-	ctx context.Context,
-	zoneID string,
-) ([]BaseDiskState, error) {
-
-	var baseDisks []BaseDiskState
-	err := s.db.Execute(
-		ctx,
-		func(ctx context.Context, session *persistence.Session) error {
-			var err error
-			baseDisks, err = s.listAllBaseDiskStatesInZone(ctx, session, zoneID)
-			return err
-		},
-	)
-
-	if err != nil {
-		return nil, err
-	}
-	return baseDisks, nil
-}
-
 func (s *storageYDB) GetBaseDiskStates(
 	ctx context.Context,
 	ids []string,
@@ -461,28 +443,40 @@ func (s *storageYDB) GetBaseDiskStates(
 		return nil, nil
 	}
 
-	var disks []baseDisk
-	err := s.db.Execute(
-		ctx,
-		func(ctx context.Context, session *persistence.Session) error {
-			var err error
-			disks, err = s.findBaseDisks(ctx, session, ids)
-			return err
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
+	states := make([]BaseDiskState, 0)
+	for start := 0; start < len(ids); start += getBaseDiskStatesBatchSize {
+		end := start + getBaseDiskStatesBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
 
-	states := make([]BaseDiskState, 0, len(disks))
-	for _, disk := range disks {
-		states = append(states, BaseDiskState{
-			ID:           disk.id,
-			ZoneID:       disk.zoneID,
-			Status:       baseDiskStatusToString(disk.status),
-			CreateTaskID: disk.createTaskID,
-			DeletedAt:    disk.deletedAt,
-		})
+		batchIDs := ids[start:end]
+		var disks []baseDisk
+		err := s.db.Execute(
+			ctx,
+			func(ctx context.Context, session *persistence.Session) error {
+				var err error
+				disks, err = s.findBaseDisks(ctx, session, batchIDs)
+				if err != nil {
+					return err
+				}
+
+				return ctx.Err()
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, disk := range disks {
+			states = append(states, BaseDiskState{
+				ID:           disk.id,
+				ZoneID:       disk.zoneID,
+				Status:       baseDiskStatusToString(disk.status),
+				CreateTaskID: disk.createTaskID,
+				DeletedAt:    disk.deletedAt,
+			})
+		}
 	}
 
 	return states, nil

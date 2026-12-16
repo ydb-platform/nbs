@@ -185,13 +185,8 @@ type Storage interface {
 		zoneID string,
 	) ([]BaseDisk, error)
 
-	// Lists all persisted base disks in the zone, including deleted disks.
-	ListAllBaseDiskStatesInZone(
-		ctx context.Context,
-		zoneID string,
-	) ([]BaseDiskState, error)
-
 	// Returns persisted states for the requested IDs, including deleted disks.
+	// IDs are expected to be unique.
 	GetBaseDiskStates(
 		ctx context.Context,
 		ids []string,
