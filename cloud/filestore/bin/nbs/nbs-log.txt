@@ -1,0 +1,34 @@
+Entry {
+  Component: "BLOCKSTORE_SERVICE"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_SERVER"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_DISK_REGISTRY"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_DISK_REGISTRY_PROXY"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_DISK_REGISTRY_WORKER"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_DISK_AGENT"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_DISK_AGENT_WORKER"
+  Level: 6
+}
+Entry {
+  Component: "BLOCKSTORE_BOOTSTRAPPER"
+  Level: 6
+}
+SysLog: false
+DefaultLevel: 3

@@ -1,0 +1,4 @@
+SchemeShardDir: "/Root/NBS"
+AuthorizationMode: AUTHORIZATION_IGNORE
+NonReplicatedAgentMinTimeout: 600000
+NonReplicatedAgentMaxTimeout: 600000

@@ -165,5 +165,7 @@ C:\Program Files\Virtio-Win\VioFS>virtiofs.exe -D - -d -1
 ./initctl.sh stopendpoint   # stops endpoint
 ```
 
+`fastshard.sh` takes the same commands and runs the setup with fast shards, see [FASTSHARD.md](FASTSHARD.md).
+
 # NOTES
 - due to multiple grpc issues under thread sanitizer you should run them with ```TSAN_OPTIONS='report_atomic_races=0' ya make ...```

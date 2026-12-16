@@ -12,6 +12,7 @@ IC_PORT=${IC_PORT:-29011}
 KIKIMR_PORT=${KIKIMR_PORT:-9001}
 SERVER_PORT=${SERVER_PORT:-9021}
 MON_PORT=${MON_PORT:-8767}
+STORAGE_FILE=${STORAGE_FILE:-$CONFIG_DIR/nfs-storage.txt}
 
 # ya tool gdb --args \
 $BIN_DIR/filestore-server \
@@ -29,7 +30,7 @@ $BIN_DIR/filestore-server \
     --domains-file       $CONFIG_DIR/nfs-domains.txt \
     --naming-file        $CONFIG_DIR/nfs-names.txt \
     --ic-file            $CONFIG_DIR/nfs-ic.txt \
-    --storage-file       $CONFIG_DIR/nfs-storage.txt \
+    --storage-file       $STORAGE_FILE \
     --features-file      $CONFIG_DIR/nfs-features.txt \
     --bs-file            $CONFIG_DIR/bs.txt \
     --profile-file       $LOG_DIR/filestore-server-profile-log.bin \
