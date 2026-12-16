@@ -1,60 +1,189 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="790" viewBox="0 0 1180 790">
+<svg xmlns="http://www.w3.org/2000/svg" width="1460" height="1384" viewBox="0 0 1460 1384">
 <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9" fill="none" stroke="#495057" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<rect x="0" y="0" width="1180" height="790" fill="#ffffff"/>
-<rect x="40" y="40" width="1100" height="150" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
-<text x="54" y="64" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">IFileSystemShard operations and the cleanup fiber</text>
-<rect x="40" y="250" width="1100" height="340" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
-<text x="54" y="274" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#495057">Persistent data structures (one set per storage group)</text>
-<text x="54" y="568" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-style="italic" fill="#495057">Solid arrows: the structure an operation looks up first. Dashed arrows: NodeId references.</text>
-<line x1="165" y1="172" x2="165" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="349" y1="172" x2="349" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="496" y1="172" x2="496" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="643" y1="172" x2="643" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="770" y1="172" x2="770" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="885" y1="172" x2="885" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="945" y1="172" x2="1000" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="1060" y1="172" x2="1060" y2="300" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<line x1="349" y1="390" x2="349" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
-<line x1="496" y1="390" x2="496" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
-<line x1="643" y1="390" x2="550" y2="450" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr)"/>
-<line x1="842" y1="390" x2="842" y2="450" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="842" y="420">maps file pages</tspan></text>
-<line x1="1047" y1="390" x2="1047" y2="450" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="1047" y="420">allocates clusters</tspan></text>
-<line x1="590" y1="590" x2="590" y2="700" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round"><tspan x="700" y="637">all reads and updates</tspan><tspan x="700" y="653">go through IPageStore</tspan></text>
-<rect x="60" y="92" width="210" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="115.0" font-size="14" font-weight="600">CreateSessionInternal /</tspan><tspan x="165" y="132.0" font-size="13">ResetSession /</tspan><tspan x="165" y="149.0" font-size="13">DestroySessionInternal</tspan></text>
-<rect x="287" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="349.5" y="123.5" font-size="14" font-weight="600">CreateNode /</tspan><tspan x="349.5" y="140.5" font-size="13">UnlinkNode</tspan></text>
-<rect x="429" y="92" width="135" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="496.5" y="123.5" font-size="14" font-weight="600">CreateHandle /</tspan><tspan x="496.5" y="140.5" font-size="13">DestroyHandle</tspan></text>
-<rect x="581" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="643.5" y="115.0" font-size="14" font-weight="600">AcquireLock /</tspan><tspan x="643.5" y="132.0" font-size="13">ReleaseLock /</tspan><tspan x="643.5" y="149.0" font-size="13">TestLock</tspan></text>
-<rect x="723" y="92" width="95" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="770.5" y="132.0" font-size="14">ReadData</tspan></text>
-<rect x="835" y="92" width="125" height="80" rx="9" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="897.5" y="115.0" font-size="14" font-weight="600">WriteData /</tspan><tspan x="897.5" y="132.0" font-size="13">AllocateData /</tspan><tspan x="897.5" y="149.0" font-size="13">SetNodeAttr</tspan></text>
-<rect x="977" y="92" width="140" height="80" rx="9" fill="#d0ebff" stroke="#1e1e1e" stroke-width="1.4" stroke-dasharray="6 4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="1047" y="115.0" font-size="14" font-weight="600">Cleanup fiber</tspan><tspan x="1047" y="132.0" font-size="13">releases clusters</tspan><tspan x="1047" y="149.0" font-size="13">of orphan nodes</tspan></text>
-<rect x="60" y="300" width="210" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="328.0" font-size="14" font-weight="600">Session table</tspan><tspan x="165" y="345.0" font-size="13">ClientId -&gt; SessionId,</tspan><tspan x="165" y="362.0" font-size="13">SessionKey, Generation</tspan></text>
-<rect x="287" y="300" width="125" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="349.5" y="336.5" font-size="14" font-weight="600">Name table</tspan><tspan x="349.5" y="353.5" font-size="13">Name -&gt; NodeId</tspan></text>
-<rect x="429" y="300" width="135" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="496.5" y="328.0" font-size="14" font-weight="600">Handle table</tspan><tspan x="496.5" y="345.0" font-size="13">Handle -&gt; NodeId,</tspan><tspan x="496.5" y="362.0" font-size="13">SessionKey, Flags</tspan></text>
-<rect x="581" y="300" width="125" height="90" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="643.5" y="336.5" font-size="14" font-weight="600">Lock table</tspan><tspan x="643.5" y="353.5" font-size="13">NodeId -&gt; locks</tspan></text>
-<rect x="723" y="300" width="237" height="90" rx="9" fill="#ffec99" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="841.5" y="319.5" font-size="14" font-weight="600">Page index</tspan><tspan x="841.5" y="336.5" font-size="13">(NodeId, cluster) -&gt;</tspan><tspan x="841.5" y="353.5" font-size="13">storage cluster</tspan><tspan x="841.5" y="370.5" font-size="13">V0: hash table</tspan></text>
-<rect x="977" y="300" width="140" height="90" rx="9" fill="#d0bfff" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="1047" y="328.0" font-size="14" font-weight="600">Page allocator</tspan><tspan x="1047" y="345.0" font-size="13">TPersistentBitmap</tspan><tspan x="1047" y="362.0" font-size="13">1 bit per cluster</tspan></text>
-<rect x="60" y="450" width="210" height="80" rx="9" fill="#fcc2d7" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="165" y="473.0" font-size="14" font-weight="600">Superblock</tspan><tspan x="165" y="490.0" font-size="13">last ids,</tspan><tspan x="165" y="507.0" font-size="13">used entry counters</tspan></text>
-<rect x="287" y="450" width="277" height="80" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="425.5" y="481.5" font-size="14" font-weight="600">Node table</tspan><tspan x="425.5" y="498.5" font-size="13">NodeId -&gt; NodeAttr</tspan></text>
-<rect x="723" y="450" width="394" height="80" rx="9" fill="#ffd8a8" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="920" y="481.5" font-size="14" font-weight="600">Data pages</tspan><tspan x="920" y="498.5" font-size="13">32KiB page clusters</tspan></text>
-<rect x="415" y="700" width="350" height="60" rx="9" fill="#e9ecef" stroke="#1e1e1e" stroke-width="1.4"/>
-<text text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e"><tspan x="590" y="730.0" font-size="14">IPageStore</tspan></text>
+<rect x="0" y="0" width="1460" height="1384" fill="#ffffff"/>
+<rect x="40" y="40" width="1380" height="616" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
+<text x="54" y="60" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#495057" font-weight="600">IFileSystemShard operations and the structures they use</text>
+<rect x="40" y="696" width="1380" height="532" rx="12" fill="#f8f9fa" stroke="#adb5bd" stroke-width="1.3"/>
+<text x="54" y="716" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#495057" font-weight="600">Persistent data structures (one set per storage group)</text>
+<rect x="60" y="80" width="242" height="48" rx="7" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="72" y="104" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Operation</text>
+<rect x="313" y="80" width="70" height="48" rx="7" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="348" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Session</text>
+<text x="348" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">table</text>
+<rect x="389" y="80" width="70" height="48" rx="7" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="424" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Name</text>
+<text x="424" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">table</text>
+<rect x="465" y="80" width="70" height="48" rx="7" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="500" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Handle</text>
+<text x="500" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">table</text>
+<rect x="541" y="80" width="70" height="48" rx="7" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="576" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Lock</text>
+<text x="576" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">table</text>
+<rect x="617" y="80" width="70" height="48" rx="7" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="652" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Node</text>
+<text x="652" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">table</text>
+<rect x="693" y="80" width="70" height="48" rx="7" fill="#ffec99" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="728" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Page</text>
+<text x="728" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">index</text>
+<rect x="769" y="80" width="70" height="48" rx="7" fill="#d0bfff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="804" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Page</text>
+<text x="804" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">allocator</text>
+<rect x="845" y="80" width="70" height="48" rx="7" fill="#ffd8a8" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="880" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Data</text>
+<text x="880" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">pages</text>
+<rect x="921" y="80" width="70" height="48" rx="7" fill="#fcc2d7" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="956" y="95.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Super-</text>
+<text x="956" y="112.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">block</text>
+<text x="1010" y="104" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Notes</text>
+<rect x="54" y="136" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="150" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">CreateSessionInternal</text>
+<text x="348" y="150" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="150" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="150" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">allocates a SessionKey for a new session</text>
+<text x="72" y="178" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">ResetSession</text>
+<text x="348" y="178" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="178" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">bumps Generation: old handles are no longer valid</text>
+<rect x="54" y="192" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="206" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">DestroySessionInternal</text>
+<text x="348" y="206" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="206" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="72" y="234" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">GetNodeAttr, GetNodeAttrBatch</text>
+<text x="424" y="234" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="652" y="234" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="1010" y="234" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">by NodeId or by name</text>
+<rect x="54" y="248" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="262" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">CreateNode</text>
+<text x="424" y="262" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="652" y="262" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="262" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="262" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">creates a node or links an existing one</text>
+<text x="72" y="290" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">UnlinkNode</text>
+<text x="424" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="500" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="652" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="728" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="804" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="956" y="290" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="290" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">(W): the node has no links and no handles left</text>
+<rect x="54" y="304" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="318" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">CreateHandle</text>
+<text x="348" y="318" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="424" y="318" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="500" y="318" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="652" y="318" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="956" y="318" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="318" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">(W): creates the node (E_CREATE)</text>
+<text x="72" y="346" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">DestroyHandle</text>
+<text x="500" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="576" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="652" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="728" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="804" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="956" y="346" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="346" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">releases its locks; (W): last handle of an unlinked node</text>
+<rect x="54" y="360" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="374" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">AcquireLock, ReleaseLock</text>
+<text x="348" y="374" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="500" y="374" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="576" y="374" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="374" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="72" y="402" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">TestLock</text>
+<text x="348" y="402" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="500" y="402" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="576" y="402" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<rect x="54" y="416" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="430" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">ReadData</text>
+<text x="500" y="430" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="728" y="430" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="804" y="430" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">pin</text>
+<text x="880" y="430" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="1010" y="430" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">pins the clusters in memory, reads them without the shard lock</text>
+<text x="72" y="458" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">WriteData</text>
+<text x="500" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="652" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="728" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="804" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="880" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="458" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="458" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">allocates clusters for the new parts of the file</text>
+<rect x="54" y="472" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="486" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">SetNodeAttr</text>
+<text x="652" y="486" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="728" y="486" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="804" y="486" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="880" y="486" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="956" y="486" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">(W)</text>
+<text x="1010" y="486" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">(W): the file shrinks - zeroes the tail, releases clusters</text>
+<text x="72" y="514" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">AccessNode, AllocateData</text>
+<text x="1010" y="514" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">no-op</text>
+<rect x="54" y="528" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="542" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Get/Set/List/RemoveNodeXAttr</text>
+<text x="1010" y="542" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">E_FS_NOTSUPP</text>
+<text x="72" y="570" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-style="italic">Cleanup fiber</text>
+<text x="652" y="570" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="728" y="570" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="804" y="570" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="956" y="570" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">W</text>
+<text x="1010" y="570" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">releases the clusters of orphan nodes in chunks</text>
+<rect x="54" y="584" width="1352" height="28" fill="#f1f3f5"/>
+<text x="72" y="598" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-style="italic">Init</text>
+<text x="652" y="598" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e" font-weight="600">R</text>
+<text x="1010" y="598" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057">checks the format pages, collects orphan nodes</text>
+<text x="60" y="634" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" font-style="italic">R - lookup, W - update, (W) - lookup, update only in the case given in the notes, pin - in-memory pin in the page allocator</text>
+<path d="M 560 812 L 480 812" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="520" y="812" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">SessionKey</text>
+<path d="M 940 812 L 860 812" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="900" y="812" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">Handle</text>
+<path d="M 1150 766 L 1150 736 L 270 736 L 270 766" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="710" y="736" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">SessionKey</text>
+<path d="M 710 858 L 710 926" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="710" y="892" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">NodeId</text>
+<path d="M 980 858 L 820 926" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="900" y="892" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">NodeId</text>
+<path d="M 480 972 L 560 972" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="520" y="972" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">NodeId</text>
+<path d="M 440 1086 L 600 1018" fill="none" stroke="#495057" stroke-width="1.6" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="520" y="1052" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">NodeId</text>
+<path d="M 480 1132 L 560 1132" fill="none" stroke="#495057" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="520" y="1132" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">maps</text>
+<path d="M 940 1132 L 860 1132" fill="none" stroke="#495057" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="900" y="1132" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">allocates</text>
+<rect x="180" y="766" width="300" height="92" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="330" y="795" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Session table</text>
+<text x="330" y="812" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">ClientId -&gt; SessionId,</text>
+<text x="330" y="829" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">SessionKey, Generation</text>
+<rect x="560" y="766" width="300" height="92" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="710" y="786.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Handle table</text>
+<text x="710" y="803.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Handle -&gt; NodeId, SessionKey,</text>
+<text x="710" y="820.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Generation, Flags</text>
+<text x="710" y="837.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">+ NodeId -&gt; HandleCount</text>
+<rect x="940" y="766" width="300" height="92" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="1090" y="795" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Lock table</text>
+<text x="1090" y="812" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">NodeId -&gt; up to 63 locks</text>
+<text x="1090" y="829" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">(SessionKey, Handle, range, ...)</text>
+<rect x="180" y="926" width="300" height="92" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="330" y="963.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Name table</text>
+<text x="330" y="980.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">Name -&gt; NodeId</text>
+<rect x="560" y="926" width="300" height="92" rx="9" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="710" y="963.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Node table</text>
+<text x="710" y="980.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">NodeId -&gt; NodeAttr</text>
+<rect x="940" y="926" width="300" height="92" rx="9" fill="#fcc2d7" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="1090" y="955" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Superblock</text>
+<text x="1090" y="972" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">last NodeId, Handle, SessionKey,</text>
+<text x="1090" y="989" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">used entry counters</text>
+<rect x="180" y="1086" width="300" height="92" rx="9" fill="#ffec99" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="330" y="1115" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Page index</text>
+<text x="330" y="1132" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">(NodeId, cluster) -&gt; storage cluster</text>
+<text x="330" y="1149" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">V0: hash table</text>
+<rect x="560" y="1086" width="300" height="92" rx="9" fill="#ffd8a8" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="710" y="1123.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Data pages</text>
+<text x="710" y="1140.5" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">32KiB page clusters</text>
+<rect x="940" y="1086" width="300" height="92" rx="9" fill="#d0bfff" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="1090" y="1115" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#1e1e1e" font-weight="600">Page allocator</text>
+<text x="1090" y="1132" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">TPersistentBitmap,</text>
+<text x="1090" y="1149" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">1 bit per cluster, pins</text>
+<text x="54" y="1210" text-anchor="start" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#495057" font-style="italic">Dashed arrows: references by id. Every structure is read and updated through IPageStore.</text>
+<line x1="730" y1="1228" x2="730" y2="1288" stroke="#495057" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="560" y="1288" width="300" height="56" rx="9" fill="#e9ecef" stroke="#1e1e1e" stroke-width="1.4"/>
+<text x="710" y="1316" text-anchor="middle" dominant-baseline="middle" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1e1e1e">IPageStore</text>
 </svg>
