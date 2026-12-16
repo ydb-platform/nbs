@@ -19,6 +19,9 @@ struct TTestSession final
 {
     ui32 MaxTransfer = 8*1024*1024;
 
+    void StopRemounting() override
+    {}
+
     ui32 GetMaxTransfer() const override
     {
         return MaxTransfer;

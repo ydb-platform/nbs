@@ -139,6 +139,12 @@ struct TSessionInfo: public TAtomicRefCount<TSessionInfo>
         , Session(std::move(session))
         , SwitchableClient(std::move(switchableClient))
     {}
+
+    void CompleteRequest()
+    {
+        i64 current = --InflightRequestCounter;
+        Y_DEBUG_ABORT_UNLESS(current >= 0);
+    }
 };
 
 using TSessionInfoPtr = TIntrusivePtr<TSessionInfo>;
@@ -178,8 +184,7 @@ public:
         TCallContextPtr callContext,
         TRequest request)
     {
-        TSessionInfoPtr currentSession = Session.AtomicLoad();
-        ++currentSession->InflightRequestCounter;
+        TSessionInfoPtr currentSession = RegisterRequest();
 
         auto future = DoExecute(
             currentSession->Session.get(),
@@ -192,10 +197,47 @@ public:
             {
                 Y_UNUSED(f);
 
-                i64 current = --currentSession->InflightRequestCounter;
-                Y_DEBUG_ABORT_UNLESS(current >= 0);
+                currentSession->CompleteRequest();
             });
         return future;
+    }
+
+    template <typename TRequest>
+    auto ExecuteIO(
+        TCallContextPtr callContext,
+        std::shared_ptr<TRequest> request)
+        -> decltype(DoExecute(nullptr, callContext, request))
+    {
+        auto sessionInfo = RegisterRequest();
+
+        auto future =
+            DoExecute(sessionInfo->Session.get(), callContext, request);
+        return future.Apply(
+            [weakSelf = weak_from_this(),
+             callContext = std::move(callContext),
+             request = std::move(request),
+             sessionInfo = std::move(sessionInfo)]   //
+            (const auto& result) mutable
+            {
+                sessionInfo->CompleteRequest();
+
+                const auto& error = result.GetValue().GetError();
+                if (error.GetCode() != E_BS_INVALID_SESSION) {
+                    return result;
+                }
+
+                auto self = weakSelf.lock();
+                if (!self || self->Session.AtomicLoad() == sessionInfo) {
+                    return result;
+                }
+
+                // A forwarded request can carry the destination's original
+                // session ID after the serving host changed. Retry through the
+                // current session so it can remount.
+                return self->ExecuteIO(
+                    std::move(callContext),
+                    std::move(request));
+            });
     }
 
     // Implements ISwitchableSession
@@ -212,16 +254,17 @@ public:
                        << currentSession->DiskId.Quote() << " to "
                        << newDiskId.Quote() << ". Inflight requests:"
                        << currentSession->InflightRequestCounter.load());
-        currentSession->SwitchableClient->Switch(
-            newSwitchableClient,
-            newDiskId,
-            newSessionId);
 
-        TSessionInfoPtr newSessionInfo = MakeIntrusive<TSessionInfo>(
+        // Redirected I/O can fail as soon as the lower client switches.
+        Session.AtomicStore(MakeIntrusive<TSessionInfo>(
             newDiskId,
             std::move(newSession),
-            std::move(newSwitchableClient));
-        Session.AtomicStore(newSessionInfo);
+            newSwitchableClient));
+        currentSession->Session->StopRemounting();
+        currentSession->SwitchableClient->Switch(
+            std::move(newSwitchableClient),
+            newDiskId,
+            newSessionId);
 
         ScheduleCheckAllRequestsDrained(currentSession);
         return currentSession->DrainPromise;
@@ -275,31 +318,30 @@ public:
             TEnsureVolumeMountedArgs{});
     }
 
+    void StopRemounting() override
+    {
+        Session.AtomicLoad()->Session->StopRemounting();
+    }
+
     TFuture<NProto::TReadBlocksLocalResponse> ReadBlocksLocal(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TReadBlocksLocalRequest> request) override
     {
-        return ExecuteRequestWithInflightCount(
-            std::move(callContext),
-            std::move(request));
+        return ExecuteIO(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TWriteBlocksLocalResponse> WriteBlocksLocal(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteBlocksLocalRequest> request) override
     {
-        return ExecuteRequestWithInflightCount(
-            std::move(callContext),
-            std::move(request));
+        return ExecuteIO(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TZeroBlocksResponse> ZeroBlocks(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TZeroBlocksRequest> request) override
     {
-        return ExecuteRequestWithInflightCount(
-            std::move(callContext),
-            std::move(request));
+        return ExecuteIO(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TError> EraseDevice(
@@ -323,6 +365,21 @@ public:
     }
 
 private:
+    TSessionInfoPtr RegisterRequest()
+    {
+        for (;;) {
+            auto sessionInfo = Session.AtomicLoad();
+            ++sessionInfo->InflightRequestCounter;
+
+            // The old session may have drained before we registered.
+            if (Session.AtomicLoad() == sessionInfo) {
+                return sessionInfo;
+            }
+
+            sessionInfo->CompleteRequest();
+        }
+    }
+
     void ScheduleCheckAllRequestsDrained(TSessionInfoPtr sessionInfo)
     {
         Scheduler->Schedule(
