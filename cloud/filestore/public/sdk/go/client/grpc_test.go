@@ -41,6 +41,7 @@ func testRequestTimeoutOverride(
 		call func(ctx context.Context) (response, error),
 	) (response, error),
 ) {
+
 	defaultTimeout := 20 * time.Second
 	overrideTimeout := 2 * time.Minute
 	headerTimeout := 10 * time.Second
@@ -99,6 +100,7 @@ func testRequestTimeoutOverride(
 				if !ok {
 					t.Fatal("request context has no deadline")
 				}
+
 				return &protos.TPingResponse{}, nil
 			}
 
@@ -108,8 +110,10 @@ func testRequestTimeoutOverride(
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			if deadline.Before(started.Add(test.expectedTimeout)) ||
 				deadline.After(finished.Add(test.expectedTimeout)) {
+
 				t.Fatalf(
 					"unexpected deadline: %v, want between %v and %v",
 					deadline,
@@ -186,7 +190,8 @@ func TestRequestTimeoutOverridePreservesParent(t *testing.T) {
 	for _, timeout := range []time.Duration{0, -time.Second} {
 		t.Run(timeout.String(), func(t *testing.T) {
 			child := WithRequestTimeout(ctx, timeout)
-			if got := getRequestTimeout(child, time.Second); got != parentTimeout {
+			got := getRequestTimeout(child, time.Second)
+			if got != parentTimeout {
 				t.Fatalf("got timeout %v, want %v", got, parentTimeout)
 			}
 		})

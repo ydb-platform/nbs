@@ -34,6 +34,7 @@ func (c *recordingFileStoreClient) CreateFileStore(
 	ctx context.Context,
 	_ *protos.TCreateFileStoreRequest,
 ) (*protos.TCreateFileStoreResponse, error) {
+
 	c.createCtx = ctx
 	return &protos.TCreateFileStoreResponse{}, nil
 }
@@ -42,6 +43,7 @@ func (c *recordingFileStoreClient) DestroyFileStore(
 	ctx context.Context,
 	_ *protos.TDestroyFileStoreRequest,
 ) (*protos.TDestroyFileStoreResponse, error) {
+
 	c.deleteCtx = ctx
 	return &protos.TDestroyFileStoreResponse{}, nil
 }
@@ -50,6 +52,7 @@ func (c *recordingFileStoreClient) GetFileStoreInfo(
 	ctx context.Context,
 	_ *protos.TGetFileStoreInfoRequest,
 ) (*protos.TGetFileStoreInfoResponse, error) {
+
 	c.infoCtx = ctx
 	return &protos.TGetFileStoreInfoResponse{
 		FileStore: &protos.TFileStore{BlockSize: 4096, ConfigVersion: 7},
@@ -60,6 +63,7 @@ func (c *recordingFileStoreClient) ResizeFileStore(
 	ctx context.Context,
 	_ *protos.TResizeFileStoreRequest,
 ) (*protos.TResizeFileStoreResponse, error) {
+
 	c.resizeCtx = ctx
 	return &protos.TResizeFileStoreResponse{}, nil
 }
@@ -73,9 +77,10 @@ func newControlTimeoutTestClient() (*client, *recordingFileStoreClient) {
 		&nfs_client.DurableClientOpts{Timeout: durationPtr(testDefaultTimeout)},
 		nfs_client.NewStderrLog(nfs_client.LOG_ERROR),
 	)
+	clientMetrics := client_metrics.NewClientMetrics(metrics.NewEmptyRegistry())
 	return &client{
 		nfs:                             &nfs_client.Client{Impl: durable},
-		metrics:                         client_metrics.NewClientMetrics(metrics.NewEmptyRegistry()),
+		metrics:                         clientMetrics,
 		filestoreControlRequestsTimeout: testExtendedTimeout,
 	}, recording
 }
@@ -91,6 +96,7 @@ func requireRequestDeadline(
 	finished time.Time,
 	timeout time.Duration,
 ) {
+
 	t.Helper()
 	require.NotNil(t, ctx)
 	deadline, ok := ctx.Deadline()
@@ -104,14 +110,24 @@ func requireRequestDeadline(
 func TestCreateUsesControlRequestTimeout(t *testing.T) {
 	c, recording := newControlTimeoutTestClient()
 	started := time.Now()
-	err := c.Create(context.Background(), "fs-1", CreateFilesystemParams{
-		BlockSize:   4096,
-		BlocksCount: 2,
-		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
-	})
+	err := c.Create(
+		context.Background(),
+		"fs-1",
+		CreateFilesystemParams{
+			BlockSize:   4096,
+			BlocksCount: 2,
+			Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+		},
+	)
 	finished := time.Now()
 	require.NoError(t, err)
-	requireRequestDeadline(t, recording.createCtx, started, finished, testExtendedTimeout)
+	requireRequestDeadline(
+		t,
+		recording.createCtx,
+		started,
+		finished,
+		testExtendedTimeout,
+	)
 }
 
 func TestDeleteUsesControlRequestTimeout(t *testing.T) {
@@ -120,7 +136,13 @@ func TestDeleteUsesControlRequestTimeout(t *testing.T) {
 	err := c.Delete(context.Background(), "fs-1", false)
 	finished := time.Now()
 	require.NoError(t, err)
-	requireRequestDeadline(t, recording.deleteCtx, started, finished, testExtendedTimeout)
+	requireRequestDeadline(
+		t,
+		recording.deleteCtx,
+		started,
+		finished,
+		testExtendedTimeout,
+	)
 }
 
 func TestResizeUsesControlRequestTimeout(t *testing.T) {
@@ -129,6 +151,18 @@ func TestResizeUsesControlRequestTimeout(t *testing.T) {
 	err := c.Resize(context.Background(), "fs-1", 8192)
 	finished := time.Now()
 	require.NoError(t, err)
-	requireRequestDeadline(t, recording.infoCtx, started, finished, testDefaultTimeout)
-	requireRequestDeadline(t, recording.resizeCtx, started, finished, testExtendedTimeout)
+	requireRequestDeadline(
+		t,
+		recording.infoCtx,
+		started,
+		finished,
+		testDefaultTimeout,
+	)
+	requireRequestDeadline(
+		t,
+		recording.resizeCtx,
+		started,
+		finished,
+		testExtendedTimeout,
+	)
 }

@@ -38,6 +38,7 @@ func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid %s %q: %w", name, value, err)
 	}
+
 	if timeout < 0 {
 		return 0, fmt.Errorf("%s %q must be non-negative", name, value)
 	}
@@ -53,6 +54,7 @@ func ValidateClientTimeouts(config *nfs_config.ClientConfig) error {
 	if err != nil {
 		return err
 	}
+
 	_, err = parseNonNegativeTimeout(
 		"GrpcClientTimeout",
 		config.GetGrpcClientTimeout(),
@@ -60,6 +62,7 @@ func ValidateClientTimeouts(config *nfs_config.ClientConfig) error {
 	if err != nil {
 		return err
 	}
+
 	_, err = parseNonNegativeTimeout(
 		"FilestoreControlRequestsTimeout",
 		config.GetFilestoreControlRequestsTimeout(),
@@ -95,6 +98,7 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
+
 	grpcClientTimeout, err := parseNonNegativeTimeout(
 		"GrpcClientTimeout",
 		f.config.GetGrpcClientTimeout(),
@@ -102,6 +106,7 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
+
 	filestoreControlRequestsTimeout, err := parseNonNegativeTimeout(
 		"FilestoreControlRequestsTimeout",
 		f.config.GetFilestoreControlRequestsTimeout(),

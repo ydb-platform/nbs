@@ -232,9 +232,11 @@ func run(
 	}
 
 	nfsConfig := config.GetNfsConfig()
-	if err := nfs.ValidateClientTimeouts(nfsConfig); err != nil {
+	err = nfs.ValidateClientTimeouts(nfsConfig)
+	if err != nil {
 		return err
 	}
+
 	nfsClientMetricsRegistry := mon.NewRegistry("nfs_client")
 	nfsRefreshCertsPeriod, err := time.ParseDuration(
 		nfsConfig.GetRefreshCertsPeriod(),
