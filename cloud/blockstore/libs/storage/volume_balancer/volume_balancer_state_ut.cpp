@@ -1029,6 +1029,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 test.ExpectedPushSuppressed,
                 testEnv.IsPushSuppressed(),
                 test.Name);
+        }
     }
 
     Y_UNIT_TEST(ShouldRespectCpuLackHysteresis)
