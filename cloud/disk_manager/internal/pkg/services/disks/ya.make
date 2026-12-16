@@ -1,8 +1,6 @@
 GO_LIBRARY()
 
 SRCS(
-    restore_disks_task.go
-    register_restore.go
     alter_disk_task.go
     assign_disk_task.go
     clear_deleted_disks_task.go
@@ -16,26 +14,27 @@ SRCS(
     disk_operation_execution_context.go
     exclusive_disk_access.go
     exclusive_disk_access_task.go
-    migrate_disk_task.go
-    resize_disk_task.go
-    unassign_disk_task.go
-
     interface.go
+    migrate_disk_task.go
     register.go
+    register_restore.go
+    resize_disk_task.go
+    restore_disks_task.go
     service.go
+    unassign_disk_task.go
 )
 
 GO_TEST_SRCS(
-    restore_disks_task_test.go
+    create_disk_from_base_disk_task_test.go
     create_disk_backup_source_test.go
     create_disk_disabled_zones_test.go
-    create_disk_from_base_disk_task_test.go
     create_empty_disk_task_test.go
     create_overlay_disk_task_test.go
     delete_disk_disabled_zones_test.go
     delete_disk_task_test.go
     exclusive_disk_access_task_test.go
     migrate_disk_task_test.go
+    restore_disks_task_test.go
     service_test.go
 )
 

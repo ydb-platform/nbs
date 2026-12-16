@@ -3,7 +3,6 @@ PROTO_LIBRARY()
 ONLY_TAGS(GO_PROTO)
 
 SRCS(
-    restore_image_metadata_task.proto
     backup_image_task.proto
     create_image_from_disk_task.proto
     create_image_from_image_task.proto
@@ -11,6 +10,7 @@ SRCS(
     create_image_from_url_task.proto
     delete_image_task.proto
     export_image_task.proto
+    restore_image_metadata_task.proto
 )
 
 PEERDIR(

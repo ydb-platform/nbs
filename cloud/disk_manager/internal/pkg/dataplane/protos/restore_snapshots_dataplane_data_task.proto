@@ -2,14 +2,20 @@ syntax = "proto3";
 
 package dataplane;
 
+import "cloud/disk_manager/internal/pkg/dataplane/backup/config/config.proto";
+
 import "cloud/disk_manager/internal/pkg/dataplane/protos/restore_snapshot_data_task.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-message RestoreSnapshotsDataplaneDataRequest {}
+message RestoreSnapshotsDataplaneDataRequest {
+    string RecoveryId = 1;
+    backup.ReadOnlySnapshotStorageBackupConfig BackupSource = 2;
+}
 
 message RestoreSnapshotsDataplaneDataTaskState {
     repeated RestoreSnapshotDataRequest InflightSnapshots = 1;
+    repeated string FailedSnapshotIds = 2;
 }

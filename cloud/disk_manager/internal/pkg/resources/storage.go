@@ -44,12 +44,12 @@ type DiskMeta struct {
 	ScannedAt            time.Time `json:"scanned_at"`
 	ScanFoundBrokenBlobs bool      `json:"scan_found_broken_blobs"`
 
-	FillGeneration       uint64 `json:"fill_generation"`
-	BaseDiskID           string `json:"base_disk_id"`
-	BaseDiskCheckpointID string `json:"base_disk_checkpoint_id"`
+	FillGeneration uint64 `json:"fill_generation"`
 
 	// LockTaskID identifies the task holding exclusive disk access.
-	LockTaskID string `json:"lock_task_id"`
+	LockTaskID           string `json:"lock_task_id"`
+	BaseDiskID           string `json:"base_disk_id"`
+	BaseDiskCheckpointID string `json:"base_disk_checkpoint_id"`
 }
 
 type ImageMeta struct {
@@ -139,14 +139,14 @@ type PlacementGroupMeta struct {
 	DeleteTaskID            string                  `json:"delete_task_id"`
 }
 
-type SnapshotBackupID struct {
-	DiskID     string
-	SnapshotID string
-}
-
 type SnapshotBackupRequest struct {
 	SnapshotID string
 	BackupID   string
+}
+
+type SnapshotBackupID struct {
+	DiskID     string
+	SnapshotID string
 }
 
 type ImageBackupRequest struct {

@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
-	"os"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
@@ -118,8 +116,9 @@ func initDataplane(
 		mon,
 		creds,
 		taskRegistry,
-		snapshotStorage,
 		taskScheduler,
+		snapshotDB,
+		s3,
 	); err != nil {
 		return err
 	}
@@ -276,56 +275,38 @@ func initSnapshotRecovery(
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	registry *tasks.Registry,
-	snapshotStorage snapshot_storage.Storage,
 	taskScheduler tasks.Scheduler,
+	snapshotDB *persistence.YDBClient,
+	normalS3 *persistence.S3Client,
 ) error {
 
-	backupConfig := config.GetRestoreBackupConfig()
-	if backupConfig == nil {
-		return nil
-	}
-
-	client, err := persistence.NewS3ClientFromConfig(
-		backupConfig.GetS3Config(),
-		mon.NewRegistry("restore_s3_client"),
-		nil,
-		creds,
+	backupFactory := dataplane.NewRecoveryBackupFactory(
+		mon.NewRegistry("restore_backup_s3"), creds,
 	)
-	if err != nil {
-		return err
-	}
 
-	var kek []byte
-	if backupConfig.GetKekFile() != "" || backupConfig.GetKekId() != "" {
-		if backupConfig.GetKekFile() == "" || backupConfig.GetKekId() == "" {
-			return fmt.Errorf("set kek file and kek id together")
-		}
-
-		kek, err = os.ReadFile(backupConfig.GetKekFile())
-		if err != nil {
-			return err
-		}
-	}
-
-	backupStore, err := backup.NewS3(
-		client,
-		backupConfig.GetS3Bucket(),
-		backupConfig.GetS3KeyPrefix(),
-		backupConfig.GetKekId(),
-		kek,
-		0, // Recovery only reads the backup.
-		mon.NewRegistry("restore_backup_s3"),
+	syncStore := snapshot_storage.NewBackupSyncStorage(
+		config.GetSnapshotConfig(),
+		mon.NewRegistry("backup_sync"),
+		snapshotDB,
+		normalS3,
+		config.GetSyncBackupS3Config().GetTemporaryTablesFolder(),
 	)
-	if err != nil {
-		return err
-	}
-
-	return dataplane.RegisterSnapshotRecovery(
+	if err := dataplane.RegisterSnapshotRecovery(
 		registry,
-		snapshotStorage,
-		backupStore,
+		syncStore,
+		backupFactory,
 		int(config.GetRestoreSnapshotDataBatchSize()),
 		taskScheduler,
 		int(config.GetRestoreSnapshotsDataplaneDataInflightLimit()),
+	); err != nil {
+		return err
+	}
+
+	return dataplane.RegisterBackupSync(
+		registry,
+		syncStore,
+		backupFactory,
+		taskScheduler,
+		int(config.GetSyncBackupS3Config().GetBatchSize()),
 	)
 }

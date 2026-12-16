@@ -46,7 +46,7 @@ func TestCheckSnapshotReadyOrBackedUp(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, result.Close())
 				// Reinitializing the schema must not overwrite the operator's flag.
-				require.NoError(t, schema.Create(f.ctx, f.config, f.db, nil, false))
+				require.NoError(t, schema.Create(f.ctx, f.config, f.db, nil, false, false))
 			}
 
 			meta, err := f.storage.CheckSnapshotReadyOrBackedUp(f.ctx, "snapshot")

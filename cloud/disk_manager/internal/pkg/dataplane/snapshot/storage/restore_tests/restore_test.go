@@ -222,9 +222,9 @@ func createRestoreFixture(t *testing.T) *restoreFixture {
 		ChunkBlobsTableShardCount:    proto.Uint64(2),
 		ChunkMapTableShardCount:      proto.Uint64(2),
 	}
-	require.NoError(t, schema.Create(ctx, config, db, nil, false))
+	require.NoError(t, schema.Create(ctx, config, db, nil, false, false))
 
-	st, err := storage.NewStorage(config, metrics.NewEmptyRegistry(), db, nil)
+	st, err := storage.NewStorage(config, metrics.NewEmptyRegistry(), db, nil, false)
 	require.NoError(t, err)
 
 	return &restoreFixture{

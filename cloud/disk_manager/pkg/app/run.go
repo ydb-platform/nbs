@@ -267,57 +267,17 @@ func run(
 	if backupConfig != nil {
 		var s3Registry, backupRegistry metrics.Registry
 		if exportRegistry != nil {
-			s3Registry = exportRegistry.WithPrefix("s3").WithTags(map[string]string{
-				"s3_role": "source", "resource_kind": "all",
-			})
+			s3Registry = exportRegistry.WithPrefix("s3").WithTags(map[string]string{"s3_role": "source", "resource_kind": "all"})
 			backupRegistry = exportRegistry
 		} else {
 			s3Registry = mon.NewRegistry("backup_s3_client")
 			backupRegistry = mon.NewRegistry("backup")
 		}
-		var s3Client *persistence.S3Client
-		s3Client, err = persistence.NewS3ClientFromConfig(
-			backupConfig.GetS3Config(),
-			s3Registry,
-			nil, // availabilityMonitoring
-			creds,
-		)
-		if err != nil {
-			return err
-		}
-
-		kekFile := backupConfig.GetKekFile()
-		kekID := backupConfig.GetKekId()
-		var kek []byte
-		if len(kekFile) != 0 || len(kekID) != 0 {
-			if len(kekFile) == 0 || len(kekID) == 0 {
-				return fmt.Errorf(
-					"set kek file and kek id together",
-				)
-			}
-
-			kek, err = os.ReadFile(kekFile)
-			if err != nil {
-				return err
-			}
-		}
-
-		backupS3, err = backup.NewS3(
-			s3Client,
-			backupConfig.GetS3Bucket(),
-			backupConfig.GetS3KeyPrefix(),
-			kekID,
-			kek,
-			performance.ConvertMiBsToBytes(
-				backupConfig.GetUploadBandwidthMiBsPerHost(),
-			),
-			backupRegistry,
-		)
+		backupS3, err = newBackupS3(backupConfig, creds, s3Registry, backupRegistry, performance.ConvertMiBsToBytes(backupConfig.GetUploadBandwidthMiBsPerHost()))
 		if err != nil {
 			return err
 		}
 	}
-
 	var restorationBackpuS3s []*backup.S3
 	for index, readOnlyConfig := range config.GetReadOnlySnapshotStorageBackupConfigs() {
 		reader, err := newBackupS3(readOnlyConfig, creds, mon.NewRegistry(fmt.Sprintf("read_only_backup_s3_client_%v", index)), mon.NewRegistry(fmt.Sprintf("read_only_backup_%v", index)), 0)

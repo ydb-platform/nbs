@@ -83,15 +83,28 @@ message DataplaneConfig {
     // Make NBS read the source disk's blobs from BlobStorage with the LowRead
     // handle class when creating a snapshot or an image from a disk.
     optional bool UseLowPriorityBlobStorageReadsForSnapshots = 31 [default = false];
+    // Restore one snapshot's metadata, chunk map and references from backup S3.
+    // Chunk payloads and incremental chains are not restored. The caller must
+    // prevent concurrent operations with this snapshot; other snapshots may
+    // continue to be used normally. Restored payloads are read through normal
+    // snapshot S3 configuration; their availability is handled externally.
     optional backup.SnapshotStorageBackupConfig RestoreBackupConfig = 33;
     optional uint32 RestoreSnapshotDataBatchSize = 34 [default = 1000];
     optional uint32 RestoreSnapshotsDataplaneDataInflightLimit = 35 [default = 10];
     optional BackupChunksCopyConfig BackupChunksCopyConfig = 36;
+    optional SyncBackupS3Config SyncBackupS3Config = 37;
 }
 
 message BackupChunksCopyConfig {
     optional uint32 BatchSize = 1 [default = 100];
     optional uint32 InflightLimit = 2 [default = 4];
     optional uint32 IoDepth = 3 [default = 4];
+    // Empty selects <SnapshotConfig.StorageFolder>/backup_chunks_copy.
     optional string TemporaryTablesFolder = 4;
+}
+
+message SyncBackupS3Config {
+    optional uint32 BatchSize = 1 [default = 100];
+    // Empty selects <SnapshotConfig.StorageFolder>/backup_sync_temporary.
+    optional string TemporaryTablesFolder = 2;
 }

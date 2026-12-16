@@ -33,6 +33,7 @@ message SnapshotsConfig {
     // exactly matches an entry. Only restricts
     // UseProxyOverlayDisk; an empty list preserves its value.
     repeated string UseProxyOverlayDiskZoneBlacklist = 16;
+    // Positive limits for restoring missing metadata from backup S3.
     optional uint32 RestoreMetadataWorkerCount = 17 [default = 50];
     optional uint32 RestoreMetadataBatchSize = 18 [default = 1000];
 }

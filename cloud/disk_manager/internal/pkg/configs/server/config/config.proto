@@ -113,8 +113,6 @@ message ExportConfig {
     optional uint32 PartsCleanupBatchSize = 21 [default = 1000];
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
 // Recovery stages are advanced by updating config and restarting Disk Manager.
 // Defaults preserve normal operation when recovery configuration is omitted.
 message RecoveryConfig {

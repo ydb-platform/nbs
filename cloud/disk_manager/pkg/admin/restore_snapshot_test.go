@@ -13,6 +13,7 @@ import (
 func TestRestoreSnapshotRequest(t *testing.T) {
 	for _, kind := range []string{"snapshot", "image"} {
 		c := &scheduleRestoreSnapshotDataTaskCmd{
+			recoveryID: "recovery", backupSource: syncAdminSourceConfig(),
 			snapshotID: "snapshot",
 			diskID:     "disk",
 			kind:       kind,
@@ -30,15 +31,16 @@ func TestRestoreSnapshotRequest(t *testing.T) {
 	}
 
 	for _, c := range []scheduleRestoreSnapshotDataTaskCmd{
-		{snapshotID: "id", kind: "snapshot"},
-		{snapshotID: "id", kind: "unknown"},
-		{kind: "image"},
+		{recoveryID: "recovery", backupSource: syncAdminSourceConfig(), snapshotID: "id", kind: "snapshot"},
+		{recoveryID: "recovery", backupSource: syncAdminSourceConfig(), snapshotID: "id", kind: "unknown"},
+		{recoveryID: "recovery", backupSource: syncAdminSourceConfig(), kind: "image"},
 	} {
 		_, err := c.request()
 		require.Error(t, err)
 	}
 
 	c := &scheduleRestoreSnapshotDataTaskCmd{
+		recoveryID: "recovery", backupSource: syncAdminSourceConfig(),
 		snapshotID: "image",
 		kind:       "image",
 	}
@@ -67,6 +69,7 @@ func (s *restoreTaskScheduler) ScheduleTask(
 func TestScheduleRestoreSnapshotTask(t *testing.T) {
 	scheduler := &restoreTaskScheduler{}
 	c := &scheduleRestoreSnapshotDataTaskCmd{
+		recoveryID: "recovery", backupSource: syncAdminSourceConfig(),
 		commandWithScheduler: commandWithScheduler{
 			ctx:       context.Background(),
 			scheduler: scheduler,

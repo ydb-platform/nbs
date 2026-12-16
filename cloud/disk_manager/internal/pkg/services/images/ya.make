@@ -1,7 +1,6 @@
 GO_LIBRARY()
 
 SRCS(
-    restore_image_metadata_task.go
     backup_image_task.go
     clear_deleted_images_task.go
     collect_backup_queue_metrics_task.go
@@ -16,18 +15,19 @@ SRCS(
     export_image_task.go
     interface.go
     register.go
+    restore_image_metadata_task.go
     schedule_backup_image_tasks.go
     service.go
 )
 
 GO_TEST_SRCS(
-    restore_image_metadata_task_test.go
     create_image_from_disk_task_test.go
     export_image_task_test.go
     collect_backup_queue_metrics_task_test.go
     delete_backup_meta_task_test.go
     delete_image_disabled_zones_test.go
     delete_image_task_test.go
+    restore_image_metadata_task_test.go
     schedule_backup_image_tasks_test.go
 )
 

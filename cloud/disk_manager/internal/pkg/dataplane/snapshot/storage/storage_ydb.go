@@ -13,8 +13,10 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type storageYDB struct {
-	chunkBlobsTableName      string
 	backupEnabled            bool
+	backupSyncStorage        *BackupSyncStorage
+	recoveryID               string
+	chunkBlobsTableName      string
 	db                       *persistence.YDBClient
 	tablesPath               string
 	metrics                  metrics.Metrics

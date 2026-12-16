@@ -90,6 +90,10 @@ func (s *storageYDB) restoreSnapshot(
 
 	defer tx.Rollback(ctx)
 
+	if err := s.checkRestorePhase(ctx, tx, SyncRestoreMetadata); err != nil {
+		return false, err
+	}
+
 	state, err := s.getSnapshotState(ctx, tx, id)
 	if err != nil {
 		return false, err
@@ -132,6 +136,10 @@ func (s *storageYDB) restoreSnapshot(
 	}
 
 	defer tx.Rollback(ctx)
+
+	if err := s.checkRestorePhase(ctx, tx, SyncRestoreMetadata); err != nil {
+		return false, err
+	}
 
 	_, err = tx.Execute(ctx, fmt.Sprintf(`
 		--!syntax_v1
@@ -196,6 +204,10 @@ func (s *storageYDB) writeRestoreChunkMapBatch(
 	}
 
 	defer tx.Rollback(ctx)
+
+	if err := s.checkRestorePhase(ctx, tx, SyncRestoreMetadata); err != nil {
+		return err
+	}
 
 	state, err := s.getSnapshotState(ctx, tx, id)
 	if err != nil {
@@ -288,6 +300,10 @@ func (s *storageYDB) snapshotRestored(
 	}
 
 	defer tx.Rollback(ctx)
+
+	if err := s.checkRestorePhase(ctx, tx, SyncRestoreMetadata); err != nil {
+		return err
+	}
 
 	state, err := s.getSnapshotState(ctx, tx, id)
 	if err != nil {
@@ -398,6 +414,10 @@ func (s *storageYDB) cancelRestoreBatch(
 	}
 
 	defer tx.Rollback(ctx)
+
+	if err := s.checkRestorePhase(ctx, tx, SyncRestoreMetadata); err != nil {
+		return false, err
+	}
 
 	state, err := s.getSnapshotState(ctx, tx, id)
 	if err != nil {
@@ -677,25 +697,64 @@ func (s *storageYDB) writeRestoreChunkCounts(
 	}
 
 	// Absolute counts make replay safe. Preserve existing chunk payload fields.
-	res, err := s.db.ExecuteRW(ctx, fmt.Sprintf(`
-        --!syntax_v1
-        pragma TablePathPrefix = "%s";
-        declare $rows as List<Struct<
-            shard_id: Uint64,
-            chunk_id: Utf8,
-            referer: Utf8,
-            refcnt: Uint32,
-            checksum: Uint32,
-            compression: Utf8
-        >>;
+	return s.db.Execute(ctx, func(
+		ctx context.Context,
+		session *persistence.Session,
+	) error {
 
-        upsert into %s select * from AS_TABLE($rows);
-    `, s.tablesPath, s.chunkBlobsTableName),
-		persistence.ValueParam("$rows", persistence.ListValue(rows...)),
-	)
-	if err != nil {
-		return err
+		tx, err := session.BeginRWTransaction(ctx)
+		if err != nil {
+			return err
+		}
+
+		defer tx.Rollback(ctx)
+		if err := s.checkRestorePhase(ctx, tx, SyncFinalizeReferences); err != nil {
+			return err
+		}
+
+		err = syncExec(
+			ctx,
+			tx,
+			fmt.Sprintf(`
+				--!syntax_v1
+				pragma TablePathPrefix = "%s";
+				declare $rows as List<Struct<
+					shard_id: Uint64,
+					chunk_id: Utf8,
+					referer: Utf8,
+					refcnt: Uint32,
+					checksum: Uint32,
+					compression: Utf8
+				>>;
+
+				upsert into %s select * from AS_TABLE($rows);
+			`,
+				s.tablesPath,
+				s.chunkBlobsTableName,
+			),
+			persistence.ValueParam("$rows", persistence.ListValue(rows...)),
+		)
+		if err != nil {
+			return err
+		}
+
+		return tx.Commit(ctx)
+	})
+}
+
+// Read the control row in the write transaction so phase changes and ownership
+// changes prevent paused metadata writers from committing obsolete writes.
+func (s *storageYDB) checkRestorePhase(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	phase uint32,
+) error {
+
+	if s.backupSyncStorage == nil {
+		return nil
 	}
 
-	return res.Close()
+	return s.backupSyncStorage.checkRecoveryPhase(
+		ctx, tx, s.recoveryID, phase,
+	)
 }

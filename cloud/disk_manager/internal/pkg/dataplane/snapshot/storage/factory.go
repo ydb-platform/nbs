@@ -50,9 +50,10 @@ func NewStorage(
 	}
 
 	ydbMetrics := metrics.New(metricsRegistry, "ydb")
+
 	return &storageYDB{
-		chunkBlobsTableName:      config.GetChunkBlobsTableName(),
 		backupEnabled:            backupEnabled,
+		chunkBlobsTableName:      config.GetChunkBlobsTableName(),
 		db:                       db,
 		tablesPath:               tablesPath,
 		metrics:                  ydbMetrics,

@@ -14,6 +14,7 @@ import (
 	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
+	backup_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
@@ -23,9 +24,11 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_metrics_mocks "github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
+	persistence_config "github.com/ydb-platform/nbs/cloud/tasks/persistence/config"
 )
 
 type recoveryTestStore struct {
+	recoveryBackup
 	objects map[string][]byte
 }
 
@@ -141,9 +144,11 @@ func newRestoreDataTest(
 		Size:       3 * uint64(chunkSize),
 	}
 	request := &protos.RestoreSnapshotDataRequest{
-		SnapshotId: meta.ID,
-		DiskId:     "disk",
-		Kind:       kind,
+		RecoveryId:   "recovery",
+		BackupSource: restoreTestBackupConfig(),
+		SnapshotId:   meta.ID,
+		DiskId:       "disk",
+		Kind:         kind,
 	}
 	key, err := restoreMetaKey(request)
 	require.NoError(t, err)
@@ -179,10 +184,18 @@ func newRestoreDataTest(
 
 	return &restoreSnapshotDataTask{
 		backupReader: store,
-		storage:      st,
-		batchSize:    2,
-		request:      request,
-		state:        &protos.RestoreSnapshotDataTaskState{},
+		backupFactory: func(
+			*backup_config.ReadOnlySnapshotStorageBackupConfig,
+		) (recoveryBackup, error) {
+
+			return store, nil
+		},
+		storageFactory: func(string) (storage.RestoreStorage, error) {
+			return st, nil
+		},
+		batchSize: 2,
+		request:   request,
+		state:     &protos.RestoreSnapshotDataTaskState{},
 	}, st, &recoveryTestExecution{}
 }
 
@@ -222,7 +235,12 @@ func TestRestoreSnapshotDataReadySkipsBackup(t *testing.T) {
 
 func TestRestoreSnapshotDataMissingBackupHasNoWrites(t *testing.T) {
 	task, st, exec := newRestoreDataTest(t, protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT)
-	task.backupReader = nil
+	task.backupFactory = func(
+		*backup_config.ReadOnlySnapshotStorageBackupConfig,
+	) (recoveryBackup, error) {
+
+		return nil, errors.NewNonRetriableErrorf("source unavailable")
+	}
 
 	err := task.Run(newContext(), exec)
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
@@ -239,7 +257,7 @@ func TestRestoreSnapshotDataInvalidBackupHasNoWrites(t *testing.T) {
 	require.Error(t, task.Run(newContext(), exec))
 	require.Zero(t, st.writes)
 	require.NoError(t, task.Cancel(newContext(), exec))
-	require.True(t, st.cancelled)
+	require.False(t, st.cancelled)
 }
 
 func TestRestoreBackupChunkObjects(t *testing.T) {
@@ -366,4 +384,27 @@ func restoreMetaKey(r *protos.RestoreSnapshotDataRequest) (string, error) {
 	}
 
 	return backup.SnapshotMetaKey(r.DiskId, r.SnapshotId), nil
+}
+
+func TestRestoreSnapshotDataRequiresRecoveryID(t *testing.T) {
+	task, st, exec := newRestoreDataTest(
+		t, protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+	)
+	task.request.RecoveryId = ""
+	require.Error(t, task.Run(newContext(), exec))
+	require.Zero(t, st.writes)
+	require.NoError(t, task.Load(nil, nil))
+	require.Error(t, task.Run(newContext(), exec))
+	require.NoError(t, task.Cancel(newContext(), exec))
+	require.False(t, st.cancelled)
+}
+
+func restoreTestBackupConfig() *backup_config.ReadOnlySnapshotStorageBackupConfig {
+	return &backup_config.ReadOnlySnapshotStorageBackupConfig{
+		S3Config: &persistence_config.S3Config{
+			Endpoint: proto.String("http://backup"),
+			Region:   proto.String("test"),
+		},
+		S3Bucket: proto.String("backup"),
+	}
 }

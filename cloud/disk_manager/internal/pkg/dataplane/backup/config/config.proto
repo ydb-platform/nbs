@@ -36,6 +36,7 @@ message SnapshotStorageBackupConfig {
     optional string SnapshotsWithoutDiskKeyPrefix = 8;
 }
 
+// Used to discover and read metadata and payload during restoration.
 message ReadOnlySnapshotStorageBackupConfig {
     required persistence.S3Config S3Config = 1;
     required string S3Bucket = 2;

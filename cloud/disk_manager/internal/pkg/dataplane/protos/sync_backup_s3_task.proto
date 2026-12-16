@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package dataplane;
+
+import "cloud/disk_manager/internal/pkg/dataplane/backup/config/config.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
+
+message SyncBackupS3Request {
+    repeated backup.ReadOnlySnapshotStorageBackupConfig BackupSources = 1;
+    // Requires all backup chunks to already exist in normal S3.
+    bool SkipChunkCopy = 2;
+    bool ContinueRecovery = 3;
+}
+
+message SyncBackupS3TaskState {
+    repeated string FailedSourceTaskIds = 1;
+    map<uint32, BackupSyncImportCursor> ImportCursors = 2;
+    repeated uint32 CompletedChunkCopySourceIndices = 3;
+}
+
+message BackupSyncImportCursor {
+    bool Started = 1;
+    uint64 Shard = 2;
+    string Id = 3;
+    string Ref = 4;
+    uint32 Index = 5;
+}

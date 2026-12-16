@@ -1,7 +1,6 @@
 GO_LIBRARY()
 
 SRCS(
-    recovery.go
     disk_service.go
     filesystem_service.go
     filesystem_snapshot_service.go
@@ -11,6 +10,7 @@ SRCS(
     placement_group_service.go
     private_service.go
     quota_service.go
+    recovery.go
     snapshot_service.go
 )
 

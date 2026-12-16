@@ -10,6 +10,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/disk_manager/test/recipe/recipe.inc)
 
 GO_XTEST_SRCS(
     ../snapshot_restore_test/incremental_snapshot_restore_test.go
+    ../snapshot_restore_test/recovery_test.go
     ../snapshot_restore_test/snapshot_restore_test.go
 )
 

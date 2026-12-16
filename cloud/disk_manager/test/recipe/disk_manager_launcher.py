@@ -266,10 +266,10 @@ SnapshotsConfig: <
     DeletedSnapshotExpirationTimeout: "1s"
     ClearDeletedSnapshotsTaskScheduleInterval: "2s"
     UseS3Percentage: {use_s3_percentage}
+    {snapshot_backup_schedule_config}
     UseProxyOverlayDisk: true
     RetryBrokenDRBasedDiskCheckpoint: {retry_broken_disk_registry_based_disk_checkpoint}
     {snapshot_backup_schedule}
-    {snapshot_backup_schedule_config}
 >
 LoggingConfig: <
     LoggingStderr: <>
@@ -617,11 +617,11 @@ class DiskManagerLauncher:
         deleted_disk_expiration_timeout="100s",
         released_slot_expiration_timeout="100s",
         # Controlplane only, the proto default is used when None.
-        snapshot_backup_enabled=False,
-        snapshot_backup_schedule_interval=None,
         backup_schedule_interval=None,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        snapshot_backup_enabled=False,
+        snapshot_backup_schedule_interval=None,
     ):
         self.__idx = idx
 
@@ -663,7 +663,6 @@ class DiskManagerLauncher:
             ) + 'S3Bucket: "snapshot"\nS3KeyPrefix: "backup"\n'
             snapshot_backup_config = "SnapshotStorageBackupConfig: <\n" + store_config + ">\n"
             snapshot_restore_config = (
-                "RestoreBackupConfig: <\n" + store_config + ">\n"
                 'BackupChunksTaskScheduleInterval: "1s"\n'
                 "BackupSnapshotDataBatchSize: 1\n"
                 "RestoreSnapshotDataBatchSize: 1\n"
@@ -713,7 +712,7 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                     ),
-                ) + extra_config)
+                ) + extra_config + snapshot_backup_config)
         else:
             with open(self.client_config_file, "w") as f:
                 f.write(
@@ -773,8 +772,7 @@ class DiskManagerLauncher:
                     snapshot_backup_schedule="" if backup_schedule_interval is None else (
                         f'ScheduleBackupSnapshotTasksScheduleInterval: "{backup_schedule_interval}"'
                     ),
-                ) + extra_config
-                self.__server_config += snapshot_backup_config
+                ) + extra_config + snapshot_backup_config
                 f.write(self.__server_config)
 
         if backup_s3_port is not None:

@@ -2,8 +2,9 @@ GO_LIBRARY()
 
 SRCS(
     s3.go
-    s3_list.go
     s3_attempt_limiter.go
+
+    s3_list.go
     s3_export.go
     s3_metrics.go
     ydb.go
