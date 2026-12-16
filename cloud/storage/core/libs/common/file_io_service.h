@@ -27,6 +27,10 @@ struct TFileIOCompletion
         ui32 bytesTransferred);
 
     TFunc Func = nullptr;
+
+    // Start time of the in-flight operation,
+    // set only when the backend collects statistics
+    ui64 StartCycles = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

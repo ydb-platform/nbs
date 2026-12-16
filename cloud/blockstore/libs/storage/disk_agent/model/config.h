@@ -159,6 +159,7 @@ public:
     [[nodiscard]] bool GetJournalEnabled() const;
     [[nodiscard]] ui32 GetJournalRestoreConcurrency() const;
     [[nodiscard]] ui32 GetJournalConnectionExecutors() const;
+    [[nodiscard]] bool GetFileIOStatsEnabled() const;
 
     void Dump(IOutputStream& out) const;
     void DumpHtml(IOutputStream& out) const;

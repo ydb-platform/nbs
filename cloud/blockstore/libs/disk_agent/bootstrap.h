@@ -68,6 +68,8 @@ private:
     ILoggingServicePtr Logging;
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
     IStatsUpdaterPtr CriticalEventsStatsUpdater;
+    TFileIOStatsRegistryPtr FileIOStatsRegistry;
+    IStatsUpdaterPtr FileIOStatsUpdater;
     IMonitoringServicePtr Monitoring;
     IStartupMonitoringPtr StartupMonitoring;
     TVector<ITraceReaderPtr> TraceReaders;
