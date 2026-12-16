@@ -146,3 +146,31 @@ func (s *S3) ListSnapshotMetadata(
 
 	return ids, nil
 }
+
+// List one page of chunk IDs from the immutable backup inventory.
+func (s *S3) ListChunks(
+	ctx context.Context,
+	token string,
+) ([]string, string, error) {
+
+	prefix := s.Key("chunks/")
+	keys, next, err := s.s3.ListObjectKeys(
+		ctx, s.bucket, prefix, token,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
+	ids := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if !strings.HasPrefix(key, prefix) || len(key) == len(prefix) {
+			return nil, "", errors.NewNonRetriableErrorf(
+				"invalid backup chunk key %q", key,
+			)
+		}
+
+		ids = append(ids, strings.TrimPrefix(key, prefix))
+	}
+
+	return ids, next, nil
+}

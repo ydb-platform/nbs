@@ -3,6 +3,7 @@ PROTO_LIBRARY()
 ONLY_TAGS(GO_PROTO)
 
 SRCS(
+    copy_backup_chunks_to_normal_s3_task.proto
     backup_source_kind.proto
     export_snapshot_task.proto
     backup_chunk_map.proto
@@ -21,6 +22,7 @@ SRCS(
     migrate_snapshot_database_task.proto
     migrate_snapshot_task.proto
     replicate_disk_task.proto
+    restore_backup_chunks_to_normal_s3_task.proto
     restore_snapshot_data_task.proto
     restore_snapshots_dataplane_data_task.proto
     schedule_backup_chunks_tasks.proto
@@ -30,6 +32,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/disk_manager/internal/pkg/dataplane/backup/config
     cloud/disk_manager/api
     cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/protos
     cloud/disk_manager/internal/pkg/types

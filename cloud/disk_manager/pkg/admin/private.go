@@ -1480,6 +1480,7 @@ func newPrivateCmd(
 		newScheduleRestoreSnapshotDataTaskCmd(clientConfig, serverConfig),
 		newScheduleRestoreSnapshotsDataplaneDataCmd(clientConfig, serverConfig),
 		newRestoreDisksCmd(clientConfig, serverConfig),
+		newScheduleRestoreBackupChunksToNormalS3Cmd(clientConfig, serverConfig),
 	)
 
 	return cmd

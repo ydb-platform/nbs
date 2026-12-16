@@ -1,6 +1,8 @@
 GO_LIBRARY()
 
 SRCS(
+    recovery_backup.go
+    restore_backup_chunks_to_normal_s3.go
     restore_disks.go
     restore_image_metadata.go
     restore_snapshot_metadata.go
@@ -25,6 +27,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_backup_chunks_to_normal_s3_test.go
     restore_disks_test.go
     restore_disks_test.go
     restore_image_metadata_test.go

@@ -44,6 +44,8 @@ message S3Config {
     // defaults, 500ms and 300s.
     optional string MinThrottleRetryDelay = 21;
     optional string MaxThrottleRetryDelay = 22;
+    // Maximum number of object keys returned per listing request, from 1 to 1000.
+    optional uint32 ListObjectsMaxKeys = 24 [default = 1000];
 }
 
 message S3ControlPlaneConfig {
