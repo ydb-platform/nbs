@@ -16,6 +16,9 @@ import (
 
 var ErrDiskOperationInProgress = fmt.Errorf("disk operation is in progress")
 
+// ExecuteDataQuery limits query results to 1000 rows by default.
+const getExistingDiskIDsBatchSize = 1000
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type diskStatus uint32
@@ -317,6 +320,54 @@ func (s *storageYDB) getDiskMeta(
 	} else {
 		return nil, nil
 	}
+}
+
+func (s *storageYDB) getExistingDiskIDs(
+	ctx context.Context,
+	session *persistence.Session,
+	ids []string,
+) ([]string, error) {
+
+	values := make([]persistence.Value, 0, len(ids))
+	for _, id := range ids {
+		values = append(values, persistence.UTF8Value(id))
+	}
+
+	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $ids as List<Utf8>;
+		declare $deleted as Int64;
+
+		select id
+		from disks
+		where id in $ids and (status is null or status != $deleted)
+	`, s.disksPath),
+		persistence.ValueParam("$ids", persistence.ListValue(values...)),
+		persistence.ValueParam("$deleted", persistence.Int64Value(int64(diskStatusDeleted))),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	var existingIDs []string
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var id string
+			err = res.ScanNamed(persistence.OptionalWithDefault("id", &id))
+			if err != nil {
+				return nil, err
+			}
+
+			existingIDs = append(existingIDs, id)
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
+	return existingIDs, nil
 }
 
 func (s *storageYDB) createDisk(
@@ -1033,6 +1084,38 @@ func (s *storageYDB) GetDiskMeta(
 		},
 	)
 	return disk, err
+}
+
+func (s *storageYDB) GetExistingDiskIDs(
+	ctx context.Context,
+	ids []string,
+) ([]string, error) {
+
+	var existingIDs []string
+	for start := 0; start < len(ids); start += getExistingDiskIDsBatchSize {
+		end := start + getExistingDiskIDsBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+
+		var existingIDsInBatch []string
+		err := s.db.Execute(ctx, func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			existingIDsInBatch, err = s.getExistingDiskIDs(ctx, session, ids[start:end])
+			if err != nil {
+				return err
+			}
+
+			return ctx.Err()
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		existingIDs = append(existingIDs, existingIDsInBatch...)
+	}
+
+	return existingIDs, nil
 }
 
 func (s *storageYDB) DeleteDisk(

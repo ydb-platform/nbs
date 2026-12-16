@@ -17,6 +17,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
@@ -39,7 +40,7 @@ type diskConsistencyNBSClient interface {
 	DescribeExact(context.Context, string) (nbs.DiskParams, error)
 }
 
-type diskConsistencyBaseDisk struct {
+type diskConsistencyDisk struct {
 	DiskID string `json:"disk_id"`
 }
 
@@ -49,11 +50,12 @@ type diskConsistencyUncheckedDisk struct {
 }
 
 type diskConsistencyCheckResult struct {
-	ZoneID                  string                         `json:"zone_id"`
-	DesynchronizedBaseDisks []diskConsistencyBaseDisk      `json:"desynchronized_base_disks"`
-	UncheckedDisks          []diskConsistencyUncheckedDisk `json:"unchecked_disks"`
-	Warnings                []string                       `json:"warnings"`
-	Interrupted             bool                           `json:"interrupted"`
+	ZoneID                    string                         `json:"zone_id"`
+	DesynchronizedBaseDisks   []diskConsistencyDisk          `json:"desynchronized_base_disks"`
+	DesynchronizedCommonDisks []diskConsistencyDisk          `json:"desynchronized_common_disks"`
+	UncheckedDisks            []diskConsistencyUncheckedDisk `json:"unchecked_disks"`
+	Warnings                  []string                       `json:"warnings"`
+	Interrupted               bool                           `json:"interrupted"`
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -62,6 +64,7 @@ func checkDiskConsistency(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
 	poolStorage pool_storage.Storage,
+	resourceStorage resources.Storage,
 	zoneID string,
 	baseDiskIDPrefix string,
 	describeParallelism int,
@@ -75,29 +78,40 @@ func checkDiskConsistency(
 	}
 
 	result := &diskConsistencyCheckResult{
-		ZoneID:                  zoneID,
-		DesynchronizedBaseDisks: []diskConsistencyBaseDisk{},
-		UncheckedDisks:          []diskConsistencyUncheckedDisk{},
-		Warnings:                []string{},
+		ZoneID:                    zoneID,
+		DesynchronizedBaseDisks:   []diskConsistencyDisk{},
+		DesynchronizedCommonDisks: []diskConsistencyDisk{},
+		UncheckedDisks:            []diskConsistencyUncheckedDisk{},
+		Warnings:                  []string{},
 	}
 
-	ids, err := collectBaseDiskIDs(ctx, nbsClient, baseDiskIDPrefix)
+	idsByType, err := collectDiskIDs(ctx, nbsClient, baseDiskIDPrefix)
 	if err != nil {
 		return nil, err
 	}
 
-	desynchronizationCandidates, err := findBaseDiskDesynchronizationCandidates(ctx, poolStorage, ids)
+	baseCandidates, err := findBaseDiskDesynchronizationCandidates(
+		ctx, poolStorage, idsByType[diskConsistencyDiskTypeBase],
+	)
 	if err != nil {
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
 
-	err = confirmBaseDiskDesynchronization(
-		ctx, nbsClient, describeParallelism, desynchronizationCandidates, result,
+	commonCandidates, err := findDiskDesynchronizationCandidates(
+		ctx, idsByType[diskConsistencyDiskTypeCommon], resourceStorage.GetExistingDiskIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("reading DM common disks: %w", err)
+	}
+
+	desynchronizationCandidates := append(baseCandidates, commonCandidates...)
+	err = confirmDiskDesynchronization(
+		ctx, nbsClient, baseDiskIDPrefix, describeParallelism, desynchronizationCandidates, result,
 	)
 	if err != nil {
 		result.Interrupted = true
 		result.Warnings = append(result.Warnings,
-			"Check interrupted during base disk confirmation; some base disks may not have been checked.",
+			"Check interrupted during disk confirmation; some disks may not have been checked.",
 		)
 		return result, fmt.Errorf("disk consistency check interrupted: %w", err)
 	}
@@ -128,35 +142,60 @@ func classifyDiskForConsistency(diskID, baseDiskIDPrefix string) diskConsistency
 	return diskConsistencyDiskTypeCommon
 }
 
-func collectBaseDiskIDs(
+func collectDiskIDs(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
 	baseDiskIDPrefix string,
-) ([]string, error) {
+) (map[diskConsistencyDiskType][]string, error) {
 
 	ids, err := nbsClient.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing NBS volumes: %w", err)
 	}
 
-	var baseDiskIDs []string
+	idsByType := make(map[diskConsistencyDiskType][]string)
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 
-		if classifyDiskForConsistency(id, baseDiskIDPrefix) == diskConsistencyDiskTypeBase {
-			baseDiskIDs = append(baseDiskIDs, id)
+		diskType := classifyDiskForConsistency(id, baseDiskIDPrefix)
+		if diskType != diskConsistencyDiskTypeProxyOverlay {
+			idsByType[diskType] = append(idsByType[diskType], id)
 		}
 	}
 
-	return baseDiskIDs, ctx.Err()
+	return idsByType, ctx.Err()
 }
 
 func findBaseDiskDesynchronizationCandidates(
 	ctx context.Context,
 	poolStorage pool_storage.Storage,
 	ids []string,
+) ([]string, error) {
+	return findDiskDesynchronizationCandidates(ctx, ids,
+		func(ctx context.Context, ids []string) ([]string, error) {
+			disks, err := poolStorage.GetBaseDiskStates(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+
+			var existingIDs []string
+			for _, disk := range disks {
+				if disk.Status != "deleted" {
+					existingIDs = append(existingIDs, disk.ID)
+				}
+			}
+
+			return existingIDs, nil
+		},
+	)
+}
+
+func findDiskDesynchronizationCandidates(
+	ctx context.Context,
+	ids []string,
+	readExistingIDs func(context.Context, []string) ([]string, error),
 ) ([]string, error) {
 	var desynchronizationCandidates []string
 	for start := 0; start < len(ids); start += diskConsistencyComparisonBatchSize {
@@ -176,7 +215,7 @@ func findBaseDiskDesynchronizationCandidates(
 			}
 		}
 
-		disks, err := poolStorage.GetBaseDiskStates(ctx, dmIDs)
+		existingIDs, err := readExistingIDs(ctx, dmIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -184,10 +223,8 @@ func findBaseDiskDesynchronizationCandidates(
 			return nil, err
 		}
 
-		for _, disk := range disks {
-			if disk.Status != "deleted" {
-				delete(missingDiskIDs, disk.ID)
-			}
+		for _, id := range existingIDs {
+			delete(missingDiskIDs, id)
 		}
 
 		for _, id := range batchIDs {
@@ -200,9 +237,10 @@ func findBaseDiskDesynchronizationCandidates(
 	return desynchronizationCandidates, ctx.Err()
 }
 
-func confirmBaseDiskDesynchronization(
+func confirmDiskDesynchronization(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
+	baseDiskIDPrefix string,
 	parallelism int,
 	desynchronizationCandidates []string,
 	result *diskConsistencyCheckResult,
@@ -220,7 +258,12 @@ func confirmBaseDiskDesynchronization(
 				return
 			}
 
-			result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{DiskID: id})
+			disk := diskConsistencyDisk{DiskID: id}
+			if classifyDiskForConsistency(id, baseDiskIDPrefix) == diskConsistencyDiskTypeBase {
+				result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, disk)
+			} else {
+				result.DesynchronizedCommonDisks = append(result.DesynchronizedCommonDisks, disk)
+			}
 		},
 	)
 }
@@ -327,8 +370,16 @@ func (c *diskConsistencyCheck) run(
 		return nil, err
 	}
 
+	resourceStorage, resourceDB, err := newResourceStorage(ctx, c.serverConfig)
+	if resourceDB != nil {
+		defer resourceDB.Close(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	return checkDiskConsistency(
-		ctx, nbsClient, poolStorage, c.zoneID,
+		ctx, nbsClient, poolStorage, resourceStorage, c.zoneID,
 		c.serverConfig.GetPoolsConfig().GetBaseDiskIdPrefix(), c.describeParallelism,
 	)
 }
@@ -339,7 +390,7 @@ func (c *diskConsistencyCheck) command(
 
 	cmd := &cobra.Command{
 		Use:   "check-consistency",
-		Short: "Finds base disks present in NBS but absent from Disk Manager",
+		Short: "Finds base and ordinary disks present in NBS but absent from Disk Manager",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if c.zoneID == "" {
