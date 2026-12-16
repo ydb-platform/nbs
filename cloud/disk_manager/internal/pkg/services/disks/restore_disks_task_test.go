@@ -16,20 +16,24 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos"
+	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	corelog "github.com/ydb-platform/nbs/library/go/core/log"
 )
 
 type recoveryDescriptionClient struct {
 	nbs.Client
-	ids     []string
-	params  map[string]nbs.DiskParams
-	failure string
-	mu      sync.Mutex
-	calls   map[string]int
-	active  int
-	maximum int
-	barrier chan struct{}
+	ids      []string
+	params   map[string]nbs.DiskParams
+	failure  string
+	failures map[string]bool
+	mu       sync.Mutex
+	calls    map[string]int
+	active   int
+	maximum  int
+	barrier  chan struct{}
 
 	barrierSize int
 	once        sync.Once
@@ -73,7 +77,7 @@ func (c *recoveryDescriptionClient) Describe(
 		}
 	}
 
-	if id == c.failure {
+	if id == c.failure || c.failures[id] {
 		return nbs.DiskParams{}, fmt.Errorf("description failed")
 	}
 
@@ -177,7 +181,8 @@ func TestRecoveryIdentifiesServicesWithoutPrefixes(t *testing.T) {
 		client,
 	)
 	require.NoError(t, err)
-	require.False(t, inventory.systemDiskIDs["legacy-base"])
+	require.True(t, inventory.systemDiskIDs["legacy-base"])
+	require.True(t, inventory.baseDiskIDs["legacy-base"])
 	require.True(t, inventory.systemDiskIDs["legacy-proxy"])
 	require.True(t, inventory.systemDiskIDs["orphan"])
 	require.False(t, inventory.systemDiskIDs["user"])
@@ -263,7 +268,7 @@ func (s *recoveryMetadataStorage) ListDiskIDs(
 	return s.ids, s.err
 }
 
-func TestRecoveryFiltersExistingMetadata(t *testing.T) {
+func TestRecoveryDescribesExistingMetadataForPoolRecovery(t *testing.T) {
 	client := &recoveryDescriptionClient{
 		ids:   []string{"existing", "missing"},
 		calls: make(map[string]int),
@@ -281,14 +286,15 @@ func TestRecoveryFiltersExistingMetadata(t *testing.T) {
 		client,
 	)
 	require.NoError(t, err)
-	require.Equal(t, []string{"missing"}, inventory.diskIDs)
-	require.Equal(t, map[string]int{"missing": 1}, client.calls)
+	require.Equal(t, []string{"existing", "missing"}, inventory.diskIDs)
+	require.True(t, inventory.diskIDsExistingInDatabase["existing"])
+	require.Equal(t, map[string]int{"existing": 1, "missing": 1}, client.calls)
 
 	task.storage = &recoveryMetadataStorage{err: fmt.Errorf("list failed")}
 
 	_, err = task.describeDisks(recoveryUnitContext(), client)
 	require.ErrorContains(t, err, "list failed")
-	require.Equal(t, map[string]int{"missing": 1}, client.calls)
+	require.Equal(t, map[string]int{"existing": 1, "missing": 1}, client.calls)
 }
 
 func TestRecoveryIdentifiesUUIDBaseDisksDespiteDescribeFailure(t *testing.T) {
@@ -415,6 +421,7 @@ func TestRecoverySystemDiskClassification(t *testing.T) {
 			uuid:                 true,
 			"base-" + uuid:       true,
 			"configured-" + uuid: true,
+			"base-not-a-uuid":    true,
 			"proxy-no-flag":      true,
 			"proxy_no_flag":      true,
 			"custom-no-flag":     true,
@@ -431,7 +438,8 @@ func TestRecoverySystemDiskClassification(t *testing.T) {
 	require.NotContains(t, inventory.systemDiskIDs, "custom-no-flag")
 	require.NotContains(t, inventory.systemDiskIDs, "configured-"+uuid)
 	require.NotContains(t, inventory.systemDiskIDs, "ordinary")
-	require.NotContains(t, inventory.systemDiskIDs, "base-not-a-uuid")
+	// The explicit overlay reference identifies this base without a prefix.
+	require.Contains(t, inventory.systemDiskIDs, "base-not-a-uuid")
 	require.True(t, inventory.systemDiskIDs["base-"+uuid])
 	require.True(t, inventory.systemDiskIDs[uuid])
 }
@@ -475,5 +483,327 @@ func TestRecoveryWarnsAboutProxyOverlays(t *testing.T) {
 	} {
 		require.Contains(t, logger.messages[i], id)
 		require.Contains(t, logger.messages[i], "cell=\"cell\"")
+	}
+}
+
+type recoveryPoolBatches struct {
+	pool_storage.Storage
+	sizes   []int
+	batches [][]pool_storage.RestoredBaseDiskSlot
+	errors  []error
+}
+
+func (s *recoveryPoolBatches) RestoreBaseDiskSlots(
+	_ context.Context,
+	slots []pool_storage.RestoredBaseDiskSlot,
+) error {
+
+	s.sizes = append(s.sizes, len(slots))
+	batch := append([]pool_storage.RestoredBaseDiskSlot{}, slots...)
+	s.batches = append(s.batches, batch)
+	if len(s.errors) >= len(s.sizes) {
+		return s.errors[len(s.sizes)-1]
+	}
+
+	return nil
+}
+
+type recoverySaveContext struct{ tasks.ExecutionContext }
+
+func (s *recoverySaveContext) SaveState(context.Context) error {
+	return nil
+}
+
+func TestRecoveryReportsIncompleteInventory(t *testing.T) {
+	client := &recoveryDescriptionClient{
+		ids:     []string{"base", "overlay-a", "overlay-b", "unreadable"},
+		calls:   make(map[string]int),
+		failure: "unreadable",
+		params: map[string]nbs.DiskParams{
+			"base": {
+				IsSystem:    true,
+				BlockSize:   4096,
+				BlocksCount: 1024,
+			},
+			"overlay-a": {
+				BlockSize:            4096,
+				BlocksCount:          1024,
+				BaseDiskID:           "base",
+				BaseDiskCheckpointID: "image",
+				Kind:                 types.DiskKind_DISK_KIND_SSD,
+			},
+			"overlay-b": {
+				BlockSize:            4096,
+				BlocksCount:          1024,
+				BaseDiskID:           "base",
+				BaseDiskCheckpointID: "image",
+				Kind:                 types.DiskKind_DISK_KIND_SSD,
+			},
+		},
+	}
+
+	pools := &recoveryPoolBatches{}
+
+	task := &restoreDisksTask{
+		storage:        &recoveryMetadataStorage{},
+		concurrency:    2,
+		batchSize:      1,
+		requestTimeout: time.Second,
+		poolStorage:    pools,
+		request:        &protos.RestoreDisksRequest{CellId: "cell"},
+		state:          &protos.RestoreDisksTaskState{},
+	}
+
+	logger := &recoveryWarningLogger{
+		Logger: logging.NewStderrLogger(logging.InfoLevel),
+	}
+
+	ctx := logging.SetLogger(context.Background(), logger)
+	inventory, err := task.describeDisks(ctx, client)
+	require.NoError(t, err)
+	require.Equal(t, []string{"unreadable"}, inventory.undescribedDiskIDs)
+	require.Len(t, logger.messages, 1)
+	require.Contains(t, logger.messages[0], "failed to describe disks")
+	require.Contains(t, logger.messages[0], "unreadable")
+	require.Contains(
+		t,
+		logger.messages[0],
+		"base disks might have missing slots",
+	)
+	require.NoError(
+		t,
+		task.restorePools(
+			recoveryUnitContext(),
+			&recoverySaveContext{},
+			client,
+			inventory,
+		),
+	)
+	require.Equal(t, []int{2}, pools.sizes)
+	require.Empty(t, task.state.UnresolvedBaseDiskIds)
+	// Repeated reports use hash sets, including after state is reloaded.
+	request, err := proto.Marshal(task.request)
+	require.NoError(t, err)
+	state, err := task.Save()
+	require.NoError(t, err)
+	require.NoError(t, task.Load(request, state))
+	task.failed(recoveryUnitContext(), "unreadable", fmt.Errorf("again"))
+	require.Equal(t, []string{"unreadable"}, task.state.FailedDiskIds)
+}
+
+func TestRecoveryBatchesWholeBaseDisks(t *testing.T) {
+	for _, batchSize := range []int{1, 2, 3} {
+		t.Run(
+			fmt.Sprint(batchSize),
+			func(t *testing.T) {
+				inventory := &recoveryInventory{
+					descriptions:  make(map[string]nbs.DiskParams),
+					baseDiskIDs:   make(map[string]bool),
+					systemDiskIDs: make(map[string]bool),
+				}
+
+				baseDiskIDs := []string{"base-a", "base-b", "base-c"}
+				for i, baseDiskID := range baseDiskIDs {
+					inventory.baseDiskIDs[baseDiskID] = true
+					inventory.systemDiskIDs[baseDiskID] = true
+					inventory.descriptions[baseDiskID] = nbs.DiskParams{
+						BlockSize: 4096, BlocksCount: 1024,
+					}
+
+					for j := 0; j < 3-i; j++ {
+						diskID := fmt.Sprintf("%s-overlay-%d", baseDiskID, j)
+						inventory.diskIDs = append(inventory.diskIDs, diskID)
+						inventory.descriptions[diskID] = nbs.DiskParams{
+							BlockSize: 4096, BlocksCount: 1024,
+							Kind:                 types.DiskKind_DISK_KIND_SSD,
+							BaseDiskID:           baseDiskID,
+							BaseDiskCheckpointID: "image",
+						}
+					}
+				}
+
+				pools := &recoveryPoolBatches{}
+
+				task := &restoreDisksTask{
+					poolStorage:    pools,
+					batchSize:      batchSize,
+					requestTimeout: time.Second,
+					request:        &protos.RestoreDisksRequest{CellId: "cell"},
+					state:          &protos.RestoreDisksTaskState{},
+				}
+
+				client := &recoveryDescriptionClient{}
+
+				require.NoError(
+					t,
+					task.restorePools(
+						recoveryUnitContext(),
+						&recoverySaveContext{},
+						client,
+						inventory,
+					),
+				)
+				require.Empty(t, task.state.UnresolvedBaseDiskIds)
+				require.Equal(t, "base-c", task.state.LastBaseDiskId)
+				seen := make(map[string]int)
+				for batchIndex, slots := range pools.batches {
+					bases := make(map[string]bool)
+					for _, slot := range slots {
+						baseDiskID := slot.BaseDiskID
+						if previous, ok := seen[baseDiskID]; ok {
+							require.Equal(t, previous, batchIndex)
+						}
+
+						seen[baseDiskID] = batchIndex
+						bases[baseDiskID] = true
+					}
+
+					require.LessOrEqual(t, len(bases), batchSize)
+				}
+
+				require.Len(t, seen, 3)
+				switch batchSize {
+				case 1:
+					require.Equal(t, []int{3, 2, 1}, pools.sizes)
+				case 2:
+					require.Equal(t, []int{5, 1}, pools.sizes)
+				case 3:
+					require.Equal(t, []int{6}, pools.sizes)
+				}
+
+				// A failed batch reports all affected bases and continues.
+				pools = &recoveryPoolBatches{
+					errors: []error{fmt.Errorf("write failed")},
+				}
+
+				task.poolStorage = pools
+				task.state = &protos.RestoreDisksTaskState{}
+
+				require.NoError(
+					t,
+					task.restorePools(
+						recoveryUnitContext(),
+						&recoverySaveContext{},
+						client,
+						inventory,
+					),
+				)
+				require.Len(t, task.state.UnresolvedBaseDiskIds, batchSize)
+				require.Equal(t, "base-c", task.state.LastBaseDiskId)
+			},
+		)
+	}
+}
+
+func TestRecoveryPreservesBasesWithoutSlots(t *testing.T) {
+	for _, hasDependent := range []bool{false, true} {
+		t.Run(
+			fmt.Sprint(hasDependent),
+			func(t *testing.T) {
+
+				logger := &recoveryWarningLogger{
+					Logger: logging.NewStderrLogger(logging.InfoLevel),
+				}
+
+				ctx := logging.SetLogger(context.Background(), logger)
+				inventory := &recoveryInventory{
+					diskIDs:     []string{"base"},
+					baseDiskIDs: map[string]bool{"base": true},
+					descriptions: map[string]nbs.DiskParams{
+						"base": {BlockSize: 4096, BlocksCount: 1024},
+					},
+					systemDiskIDs: map[string]bool{"base": true},
+				}
+
+				if hasDependent {
+					inventory.diskIDs = append(inventory.diskIDs, "proxy")
+					inventory.descriptions["proxy"] = nbs.DiskParams{
+						BaseDiskID: "base",
+					}
+					inventory.systemDiskIDs["proxy"] = true
+				}
+
+				pools := &recoveryPoolBatches{}
+				task := &restoreDisksTask{
+					poolStorage:    pools,
+					batchSize:      1,
+					requestTimeout: time.Second,
+					request:        &protos.RestoreDisksRequest{CellId: "cell"},
+					state:          &protos.RestoreDisksTaskState{},
+				}
+
+				require.NoError(
+					t,
+					task.restorePools(
+						ctx,
+						&recoverySaveContext{},
+						&recoveryDescriptionClient{},
+						inventory,
+					),
+				)
+				require.Empty(t, pools.batches)
+				require.Equal(t, "base", task.state.LastBaseDiskId)
+				require.Len(t, logger.messages, 1)
+				if hasDependent {
+					require.Equal(
+						t,
+						[]string{"base"},
+						task.state.UnresolvedBaseDiskIds,
+					)
+					require.Contains(
+						t,
+						logger.messages[0],
+						"unresolved dependents",
+					)
+				} else {
+					require.Empty(t, task.state.UnresolvedBaseDiskIds)
+					require.Contains(t, logger.messages[0], "no slots")
+				}
+			},
+		)
+	}
+}
+
+func TestRecoveryTruncatesUndescribedDiskWarning(t *testing.T) {
+	for _, limit := range []uint32{0, 2, 3, 4} {
+		t.Run(
+			fmt.Sprint(limit),
+			func(t *testing.T) {
+
+				logger := &recoveryWarningLogger{
+					Logger: logging.NewStderrLogger(logging.InfoLevel),
+				}
+				ctx := logging.SetLogger(context.Background(), logger)
+				client := &recoveryDescriptionClient{
+					ids:      []string{"c", "a", "b"},
+					calls:    make(map[string]int),
+					failures: map[string]bool{"a": true, "b": true, "c": true},
+				}
+				task := &restoreDisksTask{
+					storage: &recoveryMetadataStorage{},
+					restoreConfig: &config.DisksRestoreConfig{
+						MaxReportedIDs: proto.Uint32(limit),
+					},
+					concurrency: 2,
+					request:     &protos.RestoreDisksRequest{CellId: "cell"},
+					state:       &protos.RestoreDisksTaskState{},
+				}
+				inventory, err := task.describeDisks(ctx, client)
+				require.NoError(t, err)
+				ids := []string{"a", "b", "c"}
+				require.Equal(t, ids, inventory.undescribedDiskIDs)
+				require.Len(t, logger.messages, 1)
+				shown := min(int(limit), len(ids))
+				require.Contains(
+					t,
+					logger.messages[0],
+					fmt.Sprintf(
+						"failed to describe disks %q (omitted=%d)",
+						ids[:shown],
+						len(ids)-shown,
+					),
+				)
+			},
+		)
 	}
 }

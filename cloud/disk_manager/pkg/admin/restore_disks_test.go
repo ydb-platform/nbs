@@ -233,6 +233,14 @@ func TestRestoreDisksAdminRetriesOnlyFailedCells(t *testing.T) {
 	)
 
 	require.NoError(t, err)
+	unresolved, err := ptypes.MarshalAny(
+		&protos.RestoreDisksResponse{UnresolvedBaseDiskIds: []string{"base"}},
+	)
+	require.NoError(t, err)
+	unresolvedTruncated, err := ptypes.MarshalAny(
+		&protos.RestoreDisksResponse{UnresolvedBaseDiskIdsTruncated: true},
+	)
+	require.NoError(t, err)
 	scheduler := &retryRestoreScheduler{
 		attempts: make(map[string]int),
 		outcomes: map[string]*disk_manager.Operation{
@@ -248,6 +256,16 @@ func TestRestoreDisksAdminRetriesOnlyFailedCells(t *testing.T) {
 			"a-2": {
 				Done:   true,
 				Result: &disk_manager.Operation_Response{Response: failed},
+			},
+			"a-4": {
+				Done:   true,
+				Result: &disk_manager.Operation_Response{Response: unresolved},
+			},
+			"a-5": {
+				Done: true,
+				Result: &disk_manager.Operation_Response{
+					Response: unresolvedTruncated,
+				},
 			},
 			"a-3": {
 				Done:   true,
@@ -272,15 +290,15 @@ func TestRestoreDisksAdminRetriesOnlyFailedCells(t *testing.T) {
 	require.NoError(t, c.scheduleAndWait([]string{"a", "b", "c"}, &out))
 	require.Equal(
 		t,
-		map[string]int{"a": 4, "b": 1, "c": 2},
+		map[string]int{"a": 6, "b": 1, "c": 2},
 		scheduler.attempts,
 	)
 	require.ElementsMatch(
 		t,
-		[]string{"a-1", "b-1", "a-2", "c-2", "a-3", "a-4"},
+		[]string{"a-1", "b-1", "a-2", "c-2", "a-3", "a-4", "a-5", "a-6"},
 		scheduler.waited,
 	)
-	require.Contains(t, out.String(), "Cell: a Task: a-4")
+	require.Contains(t, out.String(), "Cell: a Task: a-6")
 }
 
 func TestRestoreDisksAdminRetryCancellation(t *testing.T) {
@@ -312,4 +330,48 @@ func TestRestoreDisksAdminRetryCancellation(t *testing.T) {
 		context.Canceled,
 	)
 	require.Equal(t, map[string]int{"a": 1}, scheduler.attempts)
+}
+
+func TestRestoreDisksAdminReportsUnresolvedBases(t *testing.T) {
+	for _, response := range []*protos.RestoreDisksResponse{
+		{UnresolvedBaseDiskIds: []string{"base"}},
+		{UnresolvedBaseDiskIdsTruncated: true},
+	} {
+		data, err := ptypes.MarshalAny(response)
+		require.NoError(t, err)
+		scheduler := &retryRestoreScheduler{
+			attempts: make(map[string]int),
+			outcomes: map[string]*disk_manager.Operation{
+				"a-1": {
+					Done:   true,
+					Result: &disk_manager.Operation_Response{Response: data},
+				},
+			},
+		}
+
+		c := &restoreDisksCmd{
+			commandWithScheduler: commandWithScheduler{
+				ctx: logging.SetLogger(
+					context.Background(),
+					logging.NewStderrLogger(logging.InfoLevel),
+				),
+				scheduler: scheduler,
+			},
+			waitClient: scheduler,
+			sync:       true,
+		}
+
+		var out bytes.Buffer
+		require.ErrorContains(
+			t,
+			c.scheduleAndWait(
+				[]string{
+					"a",
+				},
+				&out,
+			),
+			"unresolved bases",
+		)
+		require.Equal(t, map[string]int{"a": 1}, scheduler.attempts)
+	}
 }

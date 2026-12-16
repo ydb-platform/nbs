@@ -67,9 +67,23 @@ type PoolConsistencyCorrection struct {
 	BaseDisksInflightDiff int64  `json:"base_disks_inflight_diff"`
 }
 
+// RestoredBaseDiskSlot describes an existing NBS relationship,
+// not an allocation.
+type RestoredBaseDiskSlot struct {
+	BaseDiskID   string
+	CheckpointID string
+	BaseDiskSize uint64
+	Slot         Slot
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type Storage interface {
+	RestoreBaseDiskSlots(
+		ctx context.Context,
+		restored []RestoredBaseDiskSlot,
+	) error
+
 	// Acquires slot for given |slot.OverlayDisk|.
 	AcquireBaseDiskSlot(
 		ctx context.Context,

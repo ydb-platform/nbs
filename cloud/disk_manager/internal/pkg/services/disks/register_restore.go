@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/config"
+	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
 
@@ -18,6 +19,7 @@ func RegisterRestoreForExecution(
 	disabled *common.DisabledZones,
 	factory nbs.Factory,
 	resources resources.Storage,
+	pools pool_storage.Storage,
 	basePrefix, proxyPrefix string,
 	requestTimeout string,
 	cellsConfig *cells_config.CellsConfig,
@@ -38,6 +40,7 @@ func RegisterRestoreForExecution(
 		func() tasks.Task {
 			return &restoreDisksTask{
 				storage:        resources,
+				poolStorage:    pools,
 				restoreConfig:  restoreConfig,
 				nbsFactory:     factory,
 				disabledZones:  disabled,
