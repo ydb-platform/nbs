@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    restore_disks.go
     restore_image_metadata.go
     restore_snapshot_metadata.go
     common.go
@@ -24,6 +25,8 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_disks_test.go
+    restore_disks_test.go
     restore_image_metadata_test.go
     restore_snapshot_metadata_test.go
     restore_snapshot_test.go

@@ -113,8 +113,10 @@ func (s *diskState) toDiskMeta() *DiskMeta {
 		ScannedAt:            s.scannedAt,
 		ScanFoundBrokenBlobs: s.scanFoundBrokenBlobs,
 
-		FillGeneration: s.fillGeneration,
-		LockTaskID:     s.lockTaskID,
+		FillGeneration:       s.fillGeneration,
+		BaseDiskID:           s.baseDiskID,
+		BaseDiskCheckpointID: s.baseDiskCheckpointID,
+		LockTaskID:           s.lockTaskID,
 	}
 }
 
