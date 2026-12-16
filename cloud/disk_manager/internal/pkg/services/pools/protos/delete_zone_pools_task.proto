@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package pools;
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+message DeleteZonePoolsRequest {
+    string ZoneId = 1;
+}
+
+message DeleteZonePoolsTaskState {
+    // Images, whose pools are being deleted in the current pass.
+    repeated string ImageIds = 1;
+    // Number of the current pass. Deletion tasks of every pass are new ones:
+    // a pool may be configured again after it has been deleted.
+    uint64 Generation = 2;
+}

@@ -34,6 +34,12 @@ type Service interface {
 		req *protos.DeletePoolRequest,
 	) (string, error)
 
+	// Deletes all pools of a disabled zone.
+	DeleteZonePools(
+		ctx context.Context,
+		req *protos.DeleteZonePoolsRequest,
+	) (string, error)
+
 	ImageDeleting(
 		ctx context.Context,
 		req *protos.ImageDeletingRequest,

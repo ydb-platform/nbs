@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
 
@@ -353,4 +354,65 @@ func TestCollectClusterCapacityOneCellHasAlreadyBeenProcessed(t *testing.T) {
 		nbsFactory,
 		nbsClient,
 	)
+}
+
+// A cell of a zone that is not available is skipped and does not fail the
+// collection for other cells.
+func TestCollectClusterCapacitySkipsDisabledZone(t *testing.T) {
+	ctx := newContext()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	nbsClient := nbs_mocks.NewClientMock()
+	config := &cells_config.CellsConfig{
+		Cells: map[string]*cells_config.ZoneCells{
+			"zone-a": {Cells: []string{"zone-a"}},
+			"zone-b": {Cells: []string{"zone-b"}},
+		},
+	}
+
+	nbsFactory.On("GetClient", mock.Anything, "zone-a").
+		Return(nbsClient, nil).Once()
+	nbsFactory.On("GetClient", mock.Anything, "zone-b").
+		Return(nil, zones.NewZoneError("zone-b", zones.Disabled)).Once()
+	nbsClient.On("GetClusterCapacity", mock.Anything).Return(
+		[]nbs.ClusterCapacityInfo{{
+			DiskKind:   types.DiskKind_DISK_KIND_SSD,
+			FreeBytes:  1024,
+			TotalBytes: 2048,
+		}},
+		nil,
+	).Once()
+	storage.On(
+		"UpdateClusterCapacities",
+		mock.Anything, // ctx.
+		[]cells_storage.ClusterCapacity{
+			{
+				ZoneID:     "zone-a",
+				CellID:     "zone-a",
+				Kind:       types.DiskKind_DISK_KIND_SSD,
+				FreeBytes:  1024,
+				TotalBytes: 2048,
+			},
+		},
+		mock.Anything, // deleteOlderThan.
+	).Return(nil).Once()
+	execCtx.On("SaveState", mock.Anything).Return(nil).Times(2)
+
+	task := collectClusterCapacityTask{
+		config:            config,
+		storage:           storage,
+		nbsFactory:        nbsFactory,
+		state:             &protos.CollectClusterCapacityTaskState{},
+		expirationTimeout: time.Hour,
+	}
+
+	err := task.Run(ctx, execCtx)
+	require.NoError(t, err)
+	require.ElementsMatch(
+		t,
+		[]string{"zone-a", "zone-b"},
+		task.state.ProcessedCells,
+	)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsClient)
 }
