@@ -137,7 +137,8 @@ func (c *multiZoneClient) deleteOutdatedDstDisk(
 			)
 		}
 
-		return c.dstZoneClient.DeleteWithFillGeneration(
+		deleter := &zoneDeleter{client: c.dstZoneClient}
+		return deleter.DeleteWithFillGeneration(
 			ctx,
 			diskID,
 			fillGeneration-1,

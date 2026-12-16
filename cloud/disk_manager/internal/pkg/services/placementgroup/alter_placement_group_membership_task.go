@@ -42,10 +42,9 @@ func (t *alterPlacementGroupMembershipTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := selectClientByGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		t.storage,
-		t.nbsFactory,
 		t.cellSelector,
 		t.request.GroupId,
 		t.request.ZoneId,
@@ -54,12 +53,35 @@ func (t *alterPlacementGroupMembershipTask) Run(
 		return err
 	}
 
+	saveState := func() error {
+		// Confirm that current generation is not obsolete.
+		return execCtx.SaveState(ctx)
+	}
+
+	if len(t.request.DisksToAdd) == 0 {
+		// Removal of disks is a deletion.
+		deleter, err := t.nbsFactory.GetDeleter(ctx, zoneID)
+		if err != nil {
+			return err
+		}
+
+		return deleter.RemoveDisksFromPlacementGroup(
+			ctx,
+			saveState,
+			t.request.GroupId,
+			t.request.PlacementPartitionIndex,
+			t.request.DisksToRemove,
+		)
+	}
+
+	client, err := t.nbsFactory.GetClient(ctx, zoneID)
+	if err != nil {
+		return err
+	}
+
 	return client.AlterPlacementGroupMembership(
 		ctx,
-		func() error {
-			// Confirm that current generation is not obsolete.
-			return execCtx.SaveState(ctx)
-		},
+		saveState,
 		t.request.GroupId,
 		t.request.PlacementPartitionIndex,
 		t.request.DisksToAdd,

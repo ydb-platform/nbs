@@ -132,8 +132,9 @@ func TestCreateUsesControlRequestTimeout(t *testing.T) {
 
 func TestDeleteUsesControlRequestTimeout(t *testing.T) {
 	c, recording := newControlTimeoutTestClient()
+	deleter := &zoneDeleter{client: c}
 	started := time.Now()
-	err := c.Delete(context.Background(), "fs-1", false)
+	err := deleter.Delete(context.Background(), "fs-1", false)
 	finished := time.Now()
 	require.NoError(t, err)
 	requireRequestDeadline(

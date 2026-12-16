@@ -28,6 +28,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -144,6 +145,7 @@ func newGrpcServer(
 func registerControlplaneTasks(
 	ctx context.Context,
 	config *server_config.ServerConfig,
+	zonePolicy *zones.Policy,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	db *persistence.YDBClient,
@@ -251,6 +253,7 @@ func registerControlplaneTasks(
 		err = filesystem.RegisterForExecution(
 			ctx,
 			config.GetFilesystemConfig(),
+			zonePolicy,
 			taskScheduler,
 			taskRegistry,
 			resourceStorage,
@@ -318,6 +321,7 @@ func registerControlplaneTasks(
 func initControlplane(
 	ctx context.Context,
 	config *server_config.ServerConfig,
+	zonePolicy *zones.Policy,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	newAuthorizer auth.NewAuthorizer,
@@ -348,6 +352,7 @@ func initControlplane(
 	nfsFactory := nfs.NewFactoryWithCreds(
 		ctx,
 		config.GetNfsConfig(),
+		zonePolicy,
 		creds,
 		nfsClientMetricsRegistry,
 		nfsSessionMetricsRegistry,
@@ -401,6 +406,7 @@ func initControlplane(
 
 	cellSelector := cells.NewCellSelector(
 		config.GetCellsConfig(),
+		zonePolicy,
 		cellStorage,
 		nbsFactory,
 		nfsFactory,
@@ -408,6 +414,7 @@ func initControlplane(
 
 	filestoreCellsSelector := cells.NewCellSelector(
 		config.GetFilestoreCellsConfig(),
+		zonePolicy,
 		cellStorage,
 		nbsFactory,
 		nfsFactory,
@@ -426,6 +433,7 @@ func initControlplane(
 	err = registerControlplaneTasks(
 		ctx,
 		config,
+		zonePolicy,
 		mon,
 		creds,
 		db,

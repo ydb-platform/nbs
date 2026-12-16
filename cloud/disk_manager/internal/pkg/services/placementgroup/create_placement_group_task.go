@@ -109,10 +109,9 @@ func (t *createPlacementGroupTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := selectClientByGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		t.storage,
-		t.nbsFactory,
 		t.cellSelector,
 		t.request.GroupId,
 		t.request.ZoneId,
@@ -140,7 +139,12 @@ func (t *createPlacementGroupTask) Cancel(
 		)
 	}
 
-	err = client.DeletePlacementGroup(ctx, t.request.GroupId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, zoneID)
+	if err != nil {
+		return err
+	}
+
+	err = deleter.DeletePlacementGroup(ctx, t.request.GroupId)
 	if err != nil {
 		return err
 	}

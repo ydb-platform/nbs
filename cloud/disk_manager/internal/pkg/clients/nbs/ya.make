@@ -7,6 +7,7 @@ SET(
 
 SRCS(
     client.go
+    deleter.go
     factory.go
     interface.go
     multi_zone_client.go

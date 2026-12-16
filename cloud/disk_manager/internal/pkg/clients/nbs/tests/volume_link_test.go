@@ -56,6 +56,8 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 	)
 	sourceClient, err := factory.GetClient(ctx, zoneID)
 	require.NoError(t, err)
+	sourceDeleter, err := factory.GetDeleter(ctx, zoneID)
+	require.NoError(t, err)
 	sourceSDK := newVolumeLinkSDKClient(t, ctx, getEndpoint())
 	diskID := t.Name()
 
@@ -86,7 +88,7 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 				baseDiskID := sourceDiskID + "-base"
 				createStandardSSDDisk(t, ctx, sourceClient, baseDiskID)
 				t.Cleanup(func() {
-					require.NoError(t, sourceClient.DeleteSync(ctx, baseDiskID))
+					require.NoError(t, sourceDeleter.DeleteSync(ctx, baseDiskID))
 				})
 
 				err := sourceClient.CreateCheckpoint(ctx, nbs.CheckpointParams{
@@ -98,7 +100,7 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 				t.Cleanup(func() {
 					require.NoError(
 						t,
-						sourceClient.DeleteCheckpoint(ctx, baseDiskID, "checkpoint"),
+						sourceDeleter.DeleteCheckpoint(ctx, baseDiskID, "checkpoint"),
 					)
 				})
 
@@ -112,10 +114,10 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 			err := sourceSDK.CreateVolume(ctx, sourceDiskID, 10, opts)
 			require.NoError(t, err)
 			t.Cleanup(func() {
-				require.NoError(t, sourceClient.DeleteSync(ctx, sourceDiskID))
+				require.NoError(t, sourceDeleter.DeleteSync(ctx, sourceDiskID))
 			})
 
-			targetClient, err := factory.GetClient(ctx, test.targetCellID)
+			targetDeleter, err := factory.GetDeleter(ctx, test.targetCellID)
 			require.NoError(t, err)
 			targetSDK := sourceSDK
 			targetDiskID := sourceDiskID + "-copy"
@@ -143,7 +145,7 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 
 			// Clean up even if creation succeeds but its reply is lost.
 			t.Cleanup(func() {
-				err := targetClient.DeleteSync(ctx, targetDiskID)
+				err := targetDeleter.DeleteSync(ctx, targetDiskID)
 				if !nbs.IsNotFoundError(err) {
 					require.NoError(t, err)
 				}
@@ -253,6 +255,8 @@ func TestDescribeReturnsPhysicalDiskID(t *testing.T) {
 	factory := newFactory(t, ctx, nil, "10s", "20s")
 	client, err := factory.GetClient(ctx, zoneID)
 	require.NoError(t, err)
+	deleter, err := factory.GetDeleter(ctx, zoneID)
+	require.NoError(t, err)
 	multiZoneClient, err := factory.GetMultiZoneClient(zoneID, zoneID)
 	require.NoError(t, err)
 	diskID := t.Name()
@@ -277,7 +281,7 @@ func TestDescribeReturnsPhysicalDiskID(t *testing.T) {
 			physicalID := name + test.physicalSuffix
 			createStandardSSDDisk(t, ctx, client, physicalID)
 			t.Cleanup(func() {
-				require.NoError(t, client.DeleteSync(ctx, physicalID))
+				require.NoError(t, deleter.DeleteSync(ctx, physicalID))
 			})
 
 			// Describe returns the ID resolved by the real NBS server.

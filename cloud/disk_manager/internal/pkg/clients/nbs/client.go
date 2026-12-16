@@ -997,71 +997,6 @@ func (c *client) CreateProxyOverlayDisk(
 	return true, nil
 }
 
-func (c *client) Delete(
-	ctx context.Context,
-	diskID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("Delete")(&err)
-
-	return c.destroyVolume(
-		ctx,
-		diskID,
-		false, // sync
-		0,     // fillGeneration
-		false, // exactDiskIDMatch
-	)
-}
-
-func (c *client) DeleteSync(
-	ctx context.Context,
-	diskID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("DeleteSync")(&err)
-
-	return c.destroyVolume(
-		ctx,
-		diskID,
-		true,  // sync
-		0,     // fillGeneration
-		false, // exactDiskIDMatch
-	)
-}
-
-func (c *client) DeleteWithFillGeneration(
-	ctx context.Context,
-	diskID string,
-	fillGeneration uint64,
-) (err error) {
-
-	defer c.metrics.StatRequest("DeleteWithFillGeneration")(&err)
-
-	return c.destroyVolume(
-		ctx,
-		diskID,
-		false, // sync
-		fillGeneration,
-		false, // exactDiskIDMatch
-	)
-}
-
-func (c *client) DeleteWithoutCopyFallback(
-	ctx context.Context,
-	diskID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("DeleteWithoutCopyFallback")(&err)
-
-	return c.destroyVolume(
-		ctx,
-		diskID,
-		false, // sync
-		0,     // fillGeneration
-		true,  // exactDiskIDMatch
-	)
-}
-
 func (c *client) CreateCheckpoint(
 	ctx context.Context,
 	params CheckpointParams,
@@ -1085,21 +1020,6 @@ func (c *client) GetCheckpointStatus(
 
 	status, err := c.getCheckpointStatus(ctx, diskID, checkpointID)
 	return parseCheckpointStatus(status), err
-}
-
-func (c *client) DeleteCheckpoint(
-	ctx context.Context,
-	diskID string,
-	checkpointID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("DeleteCheckpoint")(&err)
-
-	err = c.deleteCheckpoint(ctx, diskID, checkpointID)
-	if IsNotFoundError(err) {
-		return nil
-	}
-	return err
 }
 
 func (c *client) DeleteCheckpointData(
@@ -1451,15 +1371,6 @@ func (c *client) CreatePlacementGroup(
 	}
 
 	return c.createPlacementGroup(ctx, groupID, strategy, placementPartitionCount)
-}
-
-func (c *client) DeletePlacementGroup(
-	ctx context.Context,
-	groupID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("DeletePlacementGroup")(&err)
-	return c.destroyPlacementGroup(ctx, groupID)
 }
 
 func (c *client) AlterPlacementGroupMembership(
@@ -1967,31 +1878,6 @@ func (c *client) Freeze(
 				DiskId:        diskID,
 				TagsToAdd:     []string{"read-only"},
 				TagsToRemove:  []string{},
-				ConfigVersion: volume.ConfigVersion,
-			},
-			response,
-			false, // exactDiskIDMatch
-		)
-	})
-}
-
-func (c *client) Unfreeze(
-	ctx context.Context,
-	saveState func() error,
-	diskID string,
-) (err error) {
-
-	defer c.metrics.StatRequest("Unfreeze")(&err)
-
-	return c.updateVolume(ctx, saveState, diskID, func(volume *protos.TVolume) error {
-		response := &private_protos.TModifyTagsResponse{}
-		return c.executeAction(
-			ctx,
-			"ModifyTags",
-			&private_protos.TModifyTagsRequest{
-				DiskId:        diskID,
-				TagsToAdd:     []string{},
-				TagsToRemove:  []string{"read-only"},
 				ConfigVersion: volume.ConfigVersion,
 			},
 			response,

@@ -148,19 +148,6 @@ func (t *createFilesystemTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := SelectCellForFilesystem(
-		ctx,
-		execCtx,
-		t.state,
-		t.request,
-		t.cellSelector,
-		t.factory,
-	)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-
 	selfTaskID := execCtx.GetTaskID()
 
 	fs, err := t.storage.DeleteFilesystem(
@@ -195,8 +182,16 @@ func (t *createFilesystemTask) Cancel(
 		if err != nil {
 			return err
 		}
-	} else {
-		err = client.Delete(ctx, t.request.Filesystem.FilesystemId, false)
+	} else if len(fs.ZoneID) > 0 {
+		// The filesystem is created in the cell that is saved in its
+		// metadata. Without the cell nothing is created yet.
+		deleter, err := t.factory.NewDeleter(ctx, fs.ZoneID)
+		if err != nil {
+			return err
+		}
+		defer deleter.Close()
+
+		err = deleter.Delete(ctx, t.request.Filesystem.FilesystemId, false)
 		if err != nil {
 			return err
 		}

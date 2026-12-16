@@ -15,6 +15,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -55,17 +56,15 @@ func NewFactory(ctx context.Context) nfs.Factory {
 			RootCertsFile:        &rootCertsFile,
 			DurableClientTimeout: &clientTimeout,
 		},
+		zones.NewPolicy(nil),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
 	)
 }
 
-func NewClient(t *testing.T, ctx context.Context) nfs.Client {
-	factory := NewFactory(ctx)
-	client, err := factory.NewClient(ctx, "zone")
-	require.NoError(t, err)
-	return client
+func NewClient(t *testing.T, ctx context.Context) TestingClient {
+	return NewTestingClient(t, ctx, NewFactory(ctx), "zone")
 }
 
 ////////////////////////////////////////////////////////////////////////////////

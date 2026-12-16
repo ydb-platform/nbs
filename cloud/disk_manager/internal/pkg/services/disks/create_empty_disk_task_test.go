@@ -149,7 +149,7 @@ func TestCancelCreateEmptyDiskTask(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	params := &protos.CreateDiskParams{
@@ -183,11 +183,11 @@ func TestCancelCreateEmptyDiskTask(t *testing.T) {
 	}, nil)
 	storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 
 	err := task.Cancel(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 
@@ -195,7 +195,7 @@ func TestCancelCreateEmptyDiskTaskFailure(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	params := &protos.CreateDiskParams{
@@ -228,11 +228,11 @@ func TestCancelCreateEmptyDiskTaskFailure(t *testing.T) {
 		DeleteTaskID: "toplevel_task_id",
 	}, nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(assert.AnError)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(assert.AnError)
 
 	err := task.Cancel(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsDeleter, execCtx)
 	require.Equal(t, err, assert.AnError)
 }
 

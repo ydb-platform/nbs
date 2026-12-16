@@ -63,7 +63,8 @@ func (t *createFilesystemSnapshotTask) getSourceFilesystem(
 
 	if filesystemMeta.ZoneID != filesystem.ZoneId &&
 		(t.cellSelector == nil ||
-			!t.cellSelector.ZoneContainsCell(filesystem.ZoneId, filesystemMeta.ZoneID)) {
+			!t.cellSelector.ZoneContainsCell(filesystem.ZoneId, filesystemMeta.ZoneID) &&
+				!t.cellSelector.IsCellDisabled(filesystemMeta.ZoneID)) {
 
 		return nil, errors.NewNonCancellableErrorf(
 			"filesystem %s is not in zone %s",

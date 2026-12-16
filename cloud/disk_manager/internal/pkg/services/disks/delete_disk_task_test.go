@@ -2,6 +2,7 @@ package disks
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	pools_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/mocks"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
@@ -29,6 +31,7 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
 	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	disk := &types.Disk{DiskId: "disk"}
@@ -64,12 +67,13 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 	).Return(diskMeta, nil).Once()
 	storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
 	if sync {
+		nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
 		nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{}, nil)
-		nbsClient.On("DeleteSync", ctx, "disk").Return(nil)
+		nbsDeleter.On("DeleteSync", ctx, "disk").Return(nil)
 	} else {
-		nbsClient.On("Delete", ctx, "disk").Return(nil)
+		nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 	}
 
 	scheduler.On(
@@ -83,7 +87,7 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 	scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
 
 	err := task.Run(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, nbsClient, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 
@@ -101,7 +105,7 @@ func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
 	scheduler := tasks_mocks.NewSchedulerMock()
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	disk := &types.Disk{ZoneId: "zone", DiskId: "disk"}
@@ -140,8 +144,8 @@ func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
 
 	scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 
 	poolService.On(
 		"ReleaseBaseDisk",
@@ -152,7 +156,7 @@ func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
 	scheduler.On("WaitTask", ctx, execCtx, "release").Return(nil, nil)
 
 	err := task.Run(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 
@@ -162,7 +166,7 @@ func TestDeleteDiskTaskCancel(t *testing.T) {
 	scheduler := tasks_mocks.NewSchedulerMock()
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	disk := &types.Disk{ZoneId: "zone", DiskId: "disk"}
@@ -191,8 +195,8 @@ func TestDeleteDiskTaskCancel(t *testing.T) {
 	}, nil)
 	storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 
 	scheduler.On(
 		"ScheduleTask",
@@ -213,7 +217,7 @@ func TestDeleteDiskTaskCancel(t *testing.T) {
 	scheduler.On("WaitTask", ctx, execCtx, "release").Return(nil, nil)
 
 	err := task.Cancel(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 
@@ -255,6 +259,7 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
 	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	disk := &types.Disk{DiskId: "disk"}
@@ -301,11 +306,12 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 		execCtx.On("SetEstimatedInflightDuration", expectedEstimatedInflightDuration)
 	}
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
 	if sync {
-		nbsClient.On("DeleteSync", ctx, "disk").Return(nil)
+		nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
+		nbsDeleter.On("DeleteSync", ctx, "disk").Return(nil)
 	} else {
-		nbsClient.On("Delete", ctx, "disk").Return(nil)
+		nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 	}
 
 	scheduler.On(
@@ -319,7 +325,7 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 	scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
 
 	err := task.Run(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, nbsClient, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 
@@ -375,6 +381,80 @@ func TestDeleteDiskTaskEstimatedInflightDurationForLocalDisks(t *testing.T) {
 				testCase.sync,
 				testCase.diskKind,
 				testCase.expectedEstimatedInflightDuration,
+			)
+		})
+	}
+}
+
+// In a disabled zone the client is not given, so a synchronous deletion goes
+// on without an estimate. The disk is deleted with the deleter of the zone.
+func TestDeleteDiskTaskInDisabledZone(t *testing.T) {
+	for _, sync := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sync=%v", sync), func(t *testing.T) {
+			ctx := newContext()
+			storage := storage_mocks.NewStorageMock()
+			scheduler := tasks_mocks.NewSchedulerMock()
+			poolService := pools_mocks.NewServiceMock()
+			nbsFactory := nbs_mocks.NewFactoryMock()
+			execCtx := newExecutionContextMock()
+
+			deleter := nbs_mocks.NewDeleterMock()
+			nbsFactory.On("GetDeleter", ctx, "zone").Return(deleter, nil)
+			if sync {
+				nbsFactory.On("GetClient", ctx, "zone").
+					Return(nil, zones.NewZoneError("zone", zones.Disabled))
+				deleter.On("DeleteSync", ctx, "disk").Return(nil)
+			} else {
+				deleter.On("Delete", ctx, "disk").Return(nil)
+			}
+
+			task := &deleteDiskTask{
+				storage:     storage,
+				scheduler:   scheduler,
+				poolService: poolService,
+				nbsFactory:  nbsFactory,
+				request: &protos.DeleteDiskRequest{
+					Disk: &types.Disk{DiskId: "disk"},
+					Sync: sync,
+				},
+				state: &protos.DeleteDiskTaskState{},
+			}
+
+			diskMeta := &resources.DiskMeta{
+				ZoneID:       "zone",
+				Kind:         "ssd",
+				DeleteTaskID: "toplevel_task_id",
+			}
+			if sync {
+				storage.On("GetDiskMeta", ctx, "disk").Return(diskMeta, nil).Once()
+			}
+			storage.On(
+				"DeleteDisk",
+				ctx,
+				"disk",
+				"toplevel_task_id",
+				mock.Anything,
+			).Return(diskMeta, nil).Once()
+			scheduler.On(
+				"ScheduleTask",
+				headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
+				"dataplane.DeleteDiskFromIncremental",
+				"",
+				mock.Anything,
+			).Return("deleteTask", nil)
+			scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
+			storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil).Once()
+
+			err := task.Run(ctx, execCtx)
+			require.NoError(t, err)
+			mock.AssertExpectationsForObjects(
+				t,
+				storage,
+				scheduler,
+				poolService,
+				nbsFactory,
+				deleter,
+				execCtx,
 			)
 		})
 	}

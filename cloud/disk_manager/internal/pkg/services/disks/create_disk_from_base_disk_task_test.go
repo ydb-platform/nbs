@@ -53,6 +53,7 @@ func TestCreateDiskFromBaseDiskTask(t *testing.T) {
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
 	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 	cellSelector := cells_mocks.NewCellSelectorMock()
 
@@ -166,8 +167,8 @@ func TestCreateDiskFromBaseDiskTask(t *testing.T) {
 
 	// Proxy overlay disk is deleted and the slot is released after the
 	// transfer.
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, proxyOverlayDisk.DiskId).Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, proxyOverlayDisk.DiskId).Return(nil)
 	poolService.On(
 		"ReleaseBaseDisk",
 		headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_release"),
@@ -189,6 +190,7 @@ func TestCreateDiskFromBaseDiskTask(t *testing.T) {
 		poolService,
 		nbsFactory,
 		nbsClient,
+		nbsDeleter,
 		execCtx,
 		cellSelector,
 	)
@@ -213,6 +215,7 @@ func TestCreateDiskFromBaseDiskTaskFallbackToSnapshotStorage(t *testing.T) {
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
 	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 	cellSelector := cells_mocks.NewCellSelectorMock()
 
@@ -299,6 +302,7 @@ func TestCreateDiskFromBaseDiskTaskFallbackToSnapshotStorage(t *testing.T) {
 		poolService,
 		nbsFactory,
 		nbsClient,
+		nbsDeleter,
 		execCtx,
 		cellSelector,
 	)
@@ -319,8 +323,8 @@ func TestCreateDiskFromBaseDiskTaskFallbackToSnapshotStorage(t *testing.T) {
 		"toplevel_task_id",
 		mock.Anything,
 	).Return(&resources.DiskMeta{ID: "disk", ZoneID: "zone"}, nil)
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 	storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil)
 
 	err = task.Cancel(ctx, execCtx)
@@ -331,6 +335,7 @@ func TestCreateDiskFromBaseDiskTaskFallbackToSnapshotStorage(t *testing.T) {
 		poolService,
 		nbsFactory,
 		nbsClient,
+		nbsDeleter,
 		execCtx,
 		cellSelector,
 	)
@@ -469,7 +474,7 @@ func TestCreateDiskFromBaseDiskTaskCancelAfterDiskIsDeletedConcurrently(
 	scheduler := tasks_mocks.NewSchedulerMock()
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 	cellSelector := cells_mocks.NewCellSelectorMock()
 
@@ -511,8 +516,8 @@ func TestCreateDiskFromBaseDiskTaskCancelAfterDiskIsDeletedConcurrently(
 		DiskId: "proxy-disk_toplevel_task_id",
 	}
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, proxyOverlayDisk.DiskId).Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, proxyOverlayDisk.DiskId).Return(nil)
 	poolService.On(
 		"ReleaseBaseDisk",
 		headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_release"),
@@ -539,7 +544,7 @@ func TestCreateDiskFromBaseDiskTaskCancelAfterDiskIsDeletedConcurrently(
 		scheduler,
 		poolService,
 		nbsFactory,
-		nbsClient,
+		nbsDeleter,
 		execCtx,
 		cellSelector,
 	)

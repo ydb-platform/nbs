@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
 
@@ -16,6 +17,7 @@ import (
 func RegisterForExecution(
 	ctx context.Context,
 	config *config.FilesystemConfig,
+	zonePolicy *zones.Policy,
 	taskScheduler tasks.Scheduler,
 	registry *tasks.Registry,
 	storage resources.Storage,
@@ -82,8 +84,9 @@ func RegisterForExecution(
 
 	err = registry.RegisterForExecution("filesystem.DeleteExternalFilesystem", func() tasks.Task {
 		return &deleteExternalFilesystemTask{
-			storage: storage,
-			factory: factory,
+			storage:    storage,
+			factory:    factory,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {

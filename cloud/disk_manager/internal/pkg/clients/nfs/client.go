@@ -153,6 +153,23 @@ func NewClient(
 	}
 }
 
+func NewDeleter(
+	nfs nfs_client.ClientInterface,
+	metrics client_metrics.Metrics,
+	sessionMetricsRegistry metrics.Registry,
+	zoneID string,
+) Deleter {
+
+	return &zoneDeleter{
+		client: &client{
+			nfs:                    nfs,
+			metrics:                metrics,
+			sessionMetricsRegistry: sessionMetricsRegistry,
+			zoneID:                 zoneID,
+		},
+	}
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func (c *client) updateFilestore(
@@ -237,22 +254,6 @@ func (c *client) Create(
 		},
 	)
 
-	return wrapError(err)
-}
-
-func (c *client) Delete(
-	ctx context.Context,
-	filesystemID string,
-	force bool,
-) (err error) {
-
-	defer c.metrics.StatRequest("DestroyFileStore")(&err)
-
-	err = c.nfs.DestroyFileStore(
-		c.withFilestoreControlRequestsTimeout(ctx),
-		filesystemID,
-		force,
-	)
 	return wrapError(err)
 }
 

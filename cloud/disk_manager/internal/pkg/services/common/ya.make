@@ -6,6 +6,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    checkpoints_for_images_and_snapshots_test.go
     export_request_test.go
 )
 

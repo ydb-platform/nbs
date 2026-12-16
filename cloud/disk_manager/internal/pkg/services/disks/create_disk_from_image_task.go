@@ -213,12 +213,12 @@ func (t *createDiskFromImageTask) Cancel(
 		return nil
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, diskMeta.ZoneID)
 	if err != nil {
 		return err
 	}
 
-	err = client.Delete(ctx, diskMeta.ID)
+	err = deleter.Delete(ctx, diskMeta.ID)
 	if err != nil {
 		return err
 	}

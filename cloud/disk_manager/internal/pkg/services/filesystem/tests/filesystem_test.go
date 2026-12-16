@@ -16,6 +16,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem"
 	filesystem_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -217,6 +218,7 @@ func createServices(
 			},
 			Insecure: &insecure,
 		},
+		zones.NewPolicy(nil),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -234,6 +236,7 @@ func createServices(
 	err = filesystem.RegisterForExecution(
 		ctx,
 		filesystemConfig,
+		zones.NewPolicy(nil),
 		taskScheduler,
 		taskRegistry,
 		resourceStorage,

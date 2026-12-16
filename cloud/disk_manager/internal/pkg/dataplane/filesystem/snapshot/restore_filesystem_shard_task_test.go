@@ -114,7 +114,7 @@ func (f *fixture) deleteShards(
 		)
 		require.NoError(t, err)
 
-		err = f.client.Delete(f.ctx, shardID, true /* force */)
+		err = f.deleter.Delete(f.ctx, shardID, true /* force */)
 		require.NoError(t, err)
 
 		err = f.client.Create(f.ctx, shardID, nfs.CreateFilesystemParams{

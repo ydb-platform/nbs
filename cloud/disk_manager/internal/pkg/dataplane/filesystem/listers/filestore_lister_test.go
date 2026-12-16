@@ -16,7 +16,7 @@ import (
 
 type fixture struct {
 	ctx    context.Context
-	client nfs.Client
+	client nfs_testing.ClientWithDeleter
 }
 
 func newFixture(t *testing.T) *fixture {

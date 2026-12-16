@@ -48,12 +48,12 @@ func (t *deleteSnapshotTask) deletingSnapshot(
 	}
 
 	if len(snapshotMeta.CheckpointID) != 0 {
-		nbsClient, err := t.nbsFactory.GetClient(ctx, snapshotMeta.Disk.ZoneId)
+		deleter, err := t.nbsFactory.GetDeleter(ctx, snapshotMeta.Disk.ZoneId)
 		if err != nil {
 			return err
 		}
 
-		err = nbsClient.DeleteCheckpoint(
+		err = deleter.DeleteCheckpoint(
 			ctx,
 			snapshotMeta.Disk.DiskId,
 			snapshotMeta.CheckpointID,
