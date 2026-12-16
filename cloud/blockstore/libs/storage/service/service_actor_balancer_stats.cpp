@@ -79,25 +79,32 @@ void TServiceActor::HandleGetVolumeStats(
     const TActorContext& ctx)
 {
     TVector<NProto::TVolumeBalancerDiskStats> volumes;
+    volumes.reserve(State.GetVolumes().size());
 
-    for (const auto& v: State.GetVolumes()) {
-        if (v.second->IsLocallyMounted()) {
-            NProto::TVolumeBalancerDiskStats stats;
-            stats.SetDiskId(v.first);
-            if (v.second->VolumeInfo) {
-                stats.SetCloudId(v.second->VolumeInfo->GetCloudId());
-                stats.SetFolderId(v.second->VolumeInfo->GetFolderId());
-                stats.SetStorageMediaKind(
-                    v.second->VolumeInfo->GetStorageMediaKind());
-            }
+    for (const auto& [diskId, info]: State.GetVolumes()) {
+        auto& stats = volumes.emplace_back();
+        stats.SetDiskId(diskId);
 
-            if (v.second->BindingType != NProto::BINDING_REMOTE) {
-                stats.SetHost(FQDNHostName());
-                stats.SetIsLocal(true);
-            }
-            stats.SetPreemptionSource(v.second->PreemptionSource);
-            volumes.push_back(std::move(stats));
+        if (info->VolumeInfo) {
+            stats.SetCloudId(info->VolumeInfo->GetCloudId());
+            stats.SetFolderId(info->VolumeInfo->GetFolderId());
+            stats.SetStorageMediaKind(info->VolumeInfo->GetStorageMediaKind());
         }
+
+        if (!info->IsLocallyMounted()) {
+            // Hive places the tablet, so the volume is neither bound to this
+            // node nor preempted from it. SOURCE_BALANCER is the proto default.
+            stats.SetPreemptionSource(NProto::SOURCE_NONE);
+            continue;
+        }
+
+        stats.SetPreemptionSource(info->PreemptionSource);
+        if (info->BindingType != NProto::BINDING_REMOTE) {
+            stats.SetHost(FQDNHostName());
+        }
+        stats.SetIsLocal(
+            info->BindingType == NProto::BINDING_LOCAL &&
+            RegisteredVolumeActors.contains(diskId));
     }
 
     NCloud::Register<TVolumeStatActor>(

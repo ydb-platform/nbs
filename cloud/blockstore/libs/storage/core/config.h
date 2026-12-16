@@ -1068,6 +1068,8 @@ public:
     [[nodiscard]] bool GetVolumeBalancerAutoWarningEnabled() const;
     [[nodiscard]] ui32 GetVolumeBalancerSufferCountThreshold() const;
     [[nodiscard]] ui32 GetVolumeBalancerWarningSampleCount() const;
+    [[nodiscard]] bool GetVolumeBalancerSkipPushBasedOnLoad() const;
+    [[nodiscard]] ui32 GetVolumeBalancerMinLoadPercentage() const;
 
     [[nodiscard]] bool GetMergedBlobsCompressionEnabled() const;
     [[nodiscard]] ui64 GetMergedBlobsCompressionChunkSize() const;

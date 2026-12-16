@@ -48,6 +48,7 @@ private:
         TString CloudId;
         TString FolderId;
 
+        // Volumes managed by balancer on this node
         bool IsLocal = true;
         NProto::EPreemptionSource PreemptionSource = NProto::SOURCE_BALANCER;
         NProto::EStorageMediaKind MediaKind = NProto::STORAGE_MEDIA_DEFAULT;
@@ -71,6 +72,9 @@ private:
             TInstant now,
             ui32 sufferStatsNumSamples);
 
+        // Mounted here, but its tablet is kept off this node by preemption
+        // (by the balancer, manually or at the initial mount).
+        bool IsPreempted() const;
         bool IsPreemptedByBalancer() const;
     };
 
@@ -97,6 +101,7 @@ private:
     TDuration PullDelayResetTimespan;
 
     IVolumeBalancerSwitchPtr VolumeBalancerSwitch;
+    bool PushSuppressedByLoad = false;
 
 public:
     TVolumeBalancerState(
@@ -106,6 +111,8 @@ public:
 
     TString GetVolumeToPush() const;
     TString GetVolumeToPull() const;
+
+    bool IsPushSuppressed() const;
 
     void UpdateVolumeStats(
         TVector<NProto::TVolumeBalancerDiskStats> stats,
@@ -155,6 +162,8 @@ private:
 
     std::optional<TDuration> CalculateCostPerIO(
         const NProto::TVolumeBalancerDiskStats& stats) const;
+
+    bool SuppressPushByLoad() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage
