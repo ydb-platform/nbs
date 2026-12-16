@@ -25,10 +25,6 @@ private:
 
     TDirectoryHandleModuleStatsPtr Stats;
 
-private:
-    void IncreaseStats(const TDirectoryHandleStats& stats, size_t openHandles);
-    void DecreaseStats(const TDirectoryHandleStats& stats, size_t openHandles);
-
 public:
     TDirectoryHandleCache(
         TLog log,
@@ -50,7 +46,6 @@ public:
         ui64 handleId,
         const std::shared_ptr<TDirectoryHandle>& handle,
         const TDirectoryHandleChunk& handleChunk);
-    void RecordRead(const TReadContentResult& result);
 
     void Clear();
     void Reset();
