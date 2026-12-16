@@ -1,9 +1,6 @@
 #include "logging.h"
 
-#include "critical_events.h"
-
 #include <library/cpp/logger/null.h>
-#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/logger/stream.h>
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -79,12 +76,8 @@ Y_UNIT_TEST_SUITE(TAsyncLoggerTest)
         auto backend = std::make_shared<TStreamLogBackend>(&so);
         auto failing = std::make_shared<TFailingBackend>();
 
-        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(counters);
-        auto errors =
-            counters->GetCounter(GetCriticalEventForLogWriteError(), true);
-
-        auto logger = CreateAsyncLogger();
+        std::atomic<ui32> errors = 0;
+        auto logger = CreateAsyncLogger([&] { ++errors; });
         logger->Start();
 
         // Records after the failed one must not be lost
@@ -97,7 +90,7 @@ Y_UNIT_TEST_SUITE(TAsyncLoggerTest)
         sync->Event.Wait();
         UNIT_ASSERT_STRINGS_EQUAL(result, "Line 1\nLine 2\n");
         UNIT_ASSERT_VALUES_EQUAL(2, failing->Calls.load());
-        UNIT_ASSERT_VALUES_EQUAL(2, errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, errors.load());
 
         // The logger thread is still alive and the backend recovers
         failing->Fail = false;
@@ -108,7 +101,7 @@ Y_UNIT_TEST_SUITE(TAsyncLoggerTest)
         sync->Event.Wait();
         UNIT_ASSERT_STRINGS_EQUAL(result, "Line 1\nLine 2\nLine 4\n");
         UNIT_ASSERT_VALUES_EQUAL(3, failing->Calls.load());
-        UNIT_ASSERT_VALUES_EQUAL(2, errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, errors.load());
 
         logger->Stop();
     }

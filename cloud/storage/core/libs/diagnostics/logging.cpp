@@ -1,7 +1,5 @@
 #include "logging.h"
 
-#include "critical_events.h"
-
 #include <cloud/storage/core/libs/common/thread.h>
 
 #include <logbroker/unified_agent/client/cpp/client.h>
@@ -234,8 +232,13 @@ private:
     TAutoEvent ThreadPark;
     TAtomic ShouldStop = 0;
     TDeque<TItem> Items;
+    const TLogWriteErrorHandler OnWriteError;
 
 public:
+    explicit TAsyncLogger(TLogWriteErrorHandler onWriteError)
+        : OnWriteError(std::move(onWriteError))
+    {}
+
     ~TAsyncLogger()
     {
         Stop();
@@ -300,12 +303,11 @@ private:
                     it->LogRecord.data(),
                     it->LogRecord.size()});
             } catch (...) {
-                // e.g. ENOSPC: drop the record instead of crashing the process.
-                // Don't use ReportLogWriteError: it writes to the log and the
-                // record would get back here, looping while the disk is full
+                // e.g. ENOSPC: drop the record instead of crashing the process
                 try {
-                    ReportCriticalEventWithoutLogging(
-                        GetCriticalEventForLogWriteError());
+                    if (OnWriteError) {
+                        OnWriteError();
+                    }
                     Cerr << "AsyncLogger: failed to write log record: "
                          << CurrentExceptionMessage() << Endl;
                 } catch (...) {
@@ -421,9 +423,9 @@ std::shared_ptr<TLogBackend> CreateMultiLogBackend(
     return std::make_shared<TMultiLogBackend>(std::move(backends));
 }
 
-IAsyncLoggerPtr CreateAsyncLogger()
+IAsyncLoggerPtr CreateAsyncLogger(TLogWriteErrorHandler onWriteError)
 {
-    return std::make_shared<TAsyncLogger>();
+    return std::make_shared<TAsyncLogger>(std::move(onWriteError));
 }
 
 ILoggingServicePtr CreateUnifiedAgentLoggingService(

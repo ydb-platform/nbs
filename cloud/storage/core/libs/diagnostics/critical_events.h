@@ -98,6 +98,12 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message);
     STORAGE_IMPOSSIBLE_EVENTS(STORAGE_DECLARE_IMPOSSIBLE_EVENT_ROUTINE)
 #undef STORAGE_DECLARE_IMPOSSIBLE_EVENT_ROUTINE
 
+////////////////////////////////////////////////////////////////////////////////
+
+// Handler for log write errors (see CreateAsyncLogger). Only bumps the counter:
+// logging the event would send it back to the failing logger.
+void ReportLogWriteErrorWithoutLogging();
+
 void ReportPreconditionFailed(
     TStringBuf file,
     int line,

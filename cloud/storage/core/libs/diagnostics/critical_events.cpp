@@ -161,6 +161,13 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void ReportLogWriteErrorWithoutLogging()
+{
+    ReportCriticalEventWithoutLogging(GetCriticalEventForLogWriteError());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void ReportPreconditionFailed(
     TStringBuf file,
     int line,
