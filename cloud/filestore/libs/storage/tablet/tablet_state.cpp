@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/storage/core/model.h>
 #include <cloud/filestore/libs/storage/tablet/model/block.h>
 
+#include <contrib/ydb/library/actors/core/actor.h>
+#include <contrib/ydb/library/actors/core/log.h>
 #include <library/cpp/protobuf/json/proto2json.h>
 
 #include <util/string/builder.h>
@@ -143,23 +145,30 @@ void TIndexTabletState::InitShardBalancer(const TStorageConfig& config)
             ? config.GetShardsPerDirectoryCount()
             : 0;
 
-    if (config.GetShardBalancerPolicy() == NProto::SBP_WEIGHTED_DETERMINISTIC &&
-        !config.GetStrictFileSystemSizeEnforcementEnabled())
-    {
-        ReportIncompatibleFeatures(
-            TStringBuilder()
-            << "Weighted deterministic balancer is incompatible with a "
-               "filesystem without strict file system size enforcement.");
-    }
-
     // TODO(#8034): switch to shard topology
     const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
     TVector<TString> balancerShardIds;
 
+    // TODO(#4485): Remove this fallback once all file systems have strict size
+    // enforcement enabled.
+    auto shardBalancerPolicy = config.GetShardBalancerPolicy();
+    if (shardBalancerPolicy == NProto::SBP_WEIGHTED_DETERMINISTIC &&
+        !GetFileSystem().GetStrictFileSystemSizeEnforcementEnabled() &&
+        shardIds.size())
+    {
+        shardBalancerPolicy = NProto::SBP_RANDOM;
+        LOG_INFO(
+            *NActors::TlsActivationContext,
+            TFileStoreComponents::TABLET,
+            "%s Falling back to SBP_RANDOM because the weighted deterministic "
+            "balancer requires strict file system size enforcement.",
+            LogTag.c_str());
+    }
+
     const auto fileShardIds = GetFileShardIds(GetFileSystem());
     if (fileShardIds.size()) {
         Impl->FileShardBalancer = CreateShardBalancer(
-            config.GetShardBalancerPolicy(),
+            shardBalancerPolicy,
             blockSize,
             config.GetShardBalancerPrecisionBytes(),
             config.GetMaxFileBlocks(),
@@ -181,7 +190,7 @@ void TIndexTabletState::InitShardBalancer(const TStorageConfig& config)
     }
 
     Impl->ShardBalancer = CreateShardBalancer(
-        config.GetShardBalancerPolicy(),
+        shardBalancerPolicy,
         blockSize,
         config.GetShardBalancerPrecisionBytes(),
         config.GetMaxFileBlocks(),
