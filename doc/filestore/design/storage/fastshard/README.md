@@ -121,8 +121,8 @@ potentially improving read/write latency.
 
 ## What fastshard implements
 
-1. Filesystem data structures: inode table, handle table, name table, page
-   index, page allocator.
+1. Filesystem data structures: superblock, inode table, name table, handle
+   table, lock table, session table, page index, page allocator.
 2. Storage groups: quorum on top of multiple devices, crash recovery,
    replication.
 

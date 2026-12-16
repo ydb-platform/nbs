@@ -66,9 +66,7 @@ TString TLoggingContext::Describe() const
 
 ui64 CalcPageClusterCount(ui64 expectedGroupCapacity, ui64 pageSize)
 {
-    const ui64 dataPageCount =
-        Min(expectedGroupCapacity / pageSize,
-            MaxSpacePerStorageGroup / pageSize);
+    const ui64 dataPageCount = expectedGroupCapacity / pageSize;
     return RoundUp(dataPageCount, PageClusterPageCount) / PageClusterPageCount;
 }
 

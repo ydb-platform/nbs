@@ -45,6 +45,16 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/* static */ ui64 TNodeTable::CalcSlotCount(
+    ui64 nodesPerGroup,
+    ui32 pageSize)
+{
+    const ui64 slotsPerPage = pageSize / NodeSlotSize;
+    return Min(
+        RoundUp(nodesPerGroup, slotsPerPage),
+        (NodeTableSize / pageSize) * slotsPerPage);
+}
+
 /* static */ ui64 TNodeTable::CalcRequiredPageCount(
     ui64 nodesPerGroup,
     ui32 pageSize)
@@ -63,11 +73,8 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
 
     {
         const ui64 slotsPerPage = pageSize / NodeSlotSize;
-        const ui64 pageCount =
-            Min(RoundUp(nodesPerGroup, slotsPerPage),
-                (NodeTableSize / pageSize) * slotsPerPage) /
-            slotsPerPage;
-        totalPageCount += pageCount;
+        totalPageCount +=
+            CalcSlotCount(nodesPerGroup, pageSize) / slotsPerPage;
     }
 
     return totalPageCount;
@@ -93,9 +100,7 @@ ui64 TNodeTable::Init(
 
         const ui64 slotsPerPage = PageSize / NodeSlotSize;
         const ui64 pageCount =
-            Min(RoundUp(nodesPerGroup, slotsPerPage),
-                (NodeTableSize / PageSize) * slotsPerPage) /
-            slotsPerPage;
+            CalcSlotCount(nodesPerGroup, PageSize) / slotsPerPage;
         const TNodeTableSlot tombstone{.Id = Max<ui64>()};
         Slots = std::make_unique<THt>(
             firstPageNo,

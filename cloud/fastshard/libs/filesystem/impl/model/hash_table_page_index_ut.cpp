@@ -274,3 +274,22 @@ TEST(PageAllocatorTest, DoesNotReuseClustersOfUncommittedDeallocation)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(TVector<ui64>{ids[0]}, newIds);
 }
+
+TEST(PageAllocatorTest, SizesDataAreaByCapacity)
+{
+    TFixture fx;
+    const ui64 capacity = 1_TB;
+    const ui64 pageClusterCount =
+        capacity / (PageClusterPageCount * PageSize);
+
+    TPageAllocator allocator;
+    allocator.Init(capacity, 0 /* firstPageNo */, fx.PageStore);
+    ASSERT_EQ(pageClusterCount, allocator.GetBitCount());
+    ASSERT_EQ(capacity, allocator.GetDataSize());
+
+    THashTablePageIndex pageIndex;
+    pageIndex.Init(capacity, 0 /* firstPageNo */, fx.PageStore);
+    ASSERT_LE(
+        pageClusterCount + pageClusterCount / PageIndexSpareSlotShare,
+        pageIndex.GetSlotCount());
+}

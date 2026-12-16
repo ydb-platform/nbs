@@ -28,14 +28,7 @@ constexpr ui64 NodePageClusterSlotSize = 24;
 
 // Spare slots so the index is not full when the data area is.
 constexpr ui64 PageIndexSpareSlotShare = 16;
-constexpr ui64 MaxSpacePerStorageGroup = 100_GB;
-constexpr ui64 MaxNodePageClusterTableSlotCount =
-    MaxSpacePerStorageGroup / (PageClusterPageCount * DefaultBlockSize);
-constexpr ui64 MaxNodePageClusterTableSize =
-    MaxNodePageClusterTableSlotCount * NodePageClusterSlotSize;
 constexpr ui64 InvalidStoragePageClusterId = Max<ui64>();
-
-static_assert(MaxNodePageClusterTableSize == 75_MB);
 
 struct TNodePageClusterKey
 {
