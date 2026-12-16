@@ -11,6 +11,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -44,9 +45,20 @@ func (t *createSnapshotFromSnapshotTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	srcMeta, err := t.storage.CheckSnapshotReady(ctx, t.request.SrcSnapshotId)
+	srcMeta, err := t.storage.CheckSnapshotReadyOrBackedUp(
+		ctx,
+		t.request.SrcSnapshotId,
+	)
 	if err != nil {
 		return err
+	}
+
+	if srcMeta == nil {
+		return errors.NewSilentNonRetriableErrorf(
+			"snapshot with id %v is only available in backup S3 "+
+				"and cannot be shallow copied",
+			t.request.SrcSnapshotId,
+		)
 	}
 
 	t.state.ChunkCount = srcMeta.ChunkCount
