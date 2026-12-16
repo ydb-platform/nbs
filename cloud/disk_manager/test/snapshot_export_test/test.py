@@ -1394,3 +1394,90 @@ def test_restore_snapshots_dataplane_data():
                 source_flag, snapshot_id,
             )
             assert setup.checksum_disk(restored_disk) == checksum
+
+
+@pytest.mark.parametrize("with_writable_backup", [False, True])
+def test_transfer_from_multiple_backup_s3s(with_writable_backup):
+    with _SnapshotExportTestSetup(use_s3=True, enable_backup=True) as setup:
+        size = 12 * 1024 * 1024
+        source = "multi-backup-source"
+        snapshot = "multi-backup-snapshot"
+        destination = "multi-backup-destination"
+        disk = setup.create_new_disk(source, size)
+        setup.write_random_blocks(source, 0, 1024 * 1024 // disk.block_size)
+        setup.write_random_blocks(source, 4 * 1024 * 1024 // disk.block_size, 1)
+        expected = setup.checksum_disk(source)
+        setup.create_snapshot(source, snapshot)
+        setup.backup_snapshot(snapshot)
+        setup.create_new_disk(destination, size)
+
+        # Split objects between backup buckets so neither alone suffices.
+        objects = setup.backup_fingerprint()
+        buckets = ["restore-backup-first", "restore-backup-second"]
+        for bucket in buckets:
+            setup.backup_client.create_bucket(
+                Bucket=bucket,
+                CreateBucketConfiguration={
+                    "LocationConstraint": "ru-central1",
+                },
+            )
+
+        assert len(objects) >= 4, objects
+        for index, key in enumerate(sorted(objects)):
+            setup.backup_client.copy_object(
+                Bucket=buckets[index % 2],
+                Key=key.replace("source/", "restore/", 1),
+                CopySource={"Bucket": setup.backup_bucket, "Key": key},
+            )
+
+        setup.dataplane_disk_manager.stop_daemon()
+        config = Path(setup.dataplane_disk_manager.config_file)
+        original = config.read_text()
+        if not with_writable_backup:
+            # Exercise registration without a writable backup configuration.
+            start = original.index("SnapshotStorageBackupConfig {")
+            original = original[:start]
+
+        # Poison the writable source: selecting it would make the task fail.
+        setup.backup_client.put_object(
+            Bucket=setup.backup_bucket,
+            Key=f"source/snapshots/{source}/{snapshot}/meta.json",
+            Body=b"invalid metadata",
+        )
+        for bucket in buckets:
+            original += f"""
+ReadOnlySnapshotStorageBackupConfigs {{
+    S3Config {{
+        Endpoint: "http://localhost:{setup.backup_s3.port}"
+        CredentialsFilePath: {json.dumps(str(setup.backup_credentials))}
+        Region: "ru-central1"
+    }}
+    S3Bucket: "{bucket}"
+    S3KeyPrefix: "restore"
+}}
+"""
+        config.write_text(original)
+        setup.dataplane_disk_manager.start()
+        command = setup._admin_command(
+            str(config),
+            "private",
+            "schedule-transfer-from-backup-to-disk-task",
+            "--zone-id", "zone-a", "--id", destination,
+            "--src-snapshot-id", snapshot,
+        )
+        output = subprocess.check_output(command, timeout=30).decode()
+        assert output.startswith("Task: "), output
+        task_id = output.strip().removeprefix("Task: ")
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            task = json.loads(setup.admin("tasks", "get", "--id", task_id))
+            if task["status"] in ("finished", "cancelled"):
+                assert task["status"] == "finished", task
+                assert not task["error_message"], task
+                break
+
+            time.sleep(1)
+        else:
+            raise AssertionError(f"Restore task did not finish: {task}")
+
+        assert setup.checksum_disk(destination) == expected

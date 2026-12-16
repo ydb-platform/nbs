@@ -44,6 +44,7 @@ func initDataplane(
 	migrationDstDB *persistence.YDBClient,
 	migrationDstS3 *persistence.S3Client,
 	backupS3 *backup.S3,
+	backupReader backup.ObjectReader,
 ) error {
 
 	dataplaneConfig := config.GetDataplaneConfig()
@@ -122,6 +123,7 @@ func initDataplane(
 		migrationDstStorage,
 		useS3InSnapshotMigration,
 		backupS3,
+		backupReader,
 	)
 }
 

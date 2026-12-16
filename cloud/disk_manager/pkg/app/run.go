@@ -327,6 +327,20 @@ func run(
 		restorationBackpuS3s = append(restorationBackpuS3s, reader)
 	}
 
+	var backupReader backup.ObjectReader
+	if len(restorationBackpuS3s) != 0 {
+		readers := make([]backup.ObjectReader, 0, len(restorationBackpuS3s))
+		for _, reader := range restorationBackpuS3s {
+			readers = append(readers, reader)
+		}
+		backupReader, err = backup.NewMultiS3ObjectReader(readers)
+		if err != nil {
+			return err
+		}
+	} else if backupS3 != nil {
+		backupReader = backupS3
+	}
+
 	dataplaneConfig := config.GetDataplaneConfig()
 	if dataplaneConfig == nil {
 		logging.Info(ctx, "Registering dataplane tasks")
@@ -447,6 +461,7 @@ func run(
 			migrationDstDB,
 			migrationDstS3,
 			backupS3,
+			backupReader,
 		)
 		if err != nil {
 			logging.Error(ctx, "Failed to initialize dataplane: %v", err)
