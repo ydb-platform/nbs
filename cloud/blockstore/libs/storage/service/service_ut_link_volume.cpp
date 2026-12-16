@@ -1,5 +1,6 @@
 #include "service_ut.h"
 
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
@@ -12,7 +13,10 @@
 
 #include <contrib/ydb/core/testlib/tablet_helpers.h>
 
+#include <library/cpp/json/json_writer.h>
+
 #include <util/generic/algorithm.h>
+#include <util/generic/scope.h>
 #include <util/string/join.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -25,6 +29,35 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+auto ExecuteStatusAction(
+    TServiceClient& service,
+    const NProto::TGetLinkStatusRequest& request)
+{
+    TString input;
+    UNIT_ASSERT(
+        google::protobuf::util::MessageToJsonString(request, &input).ok());
+    service.SendExecuteActionRequest("getlinkstatus", input);
+    return service.RecvExecuteActionResponse();
+}
+
+NProto::TGetLinkStatusResponse GetLinkStatus(
+    TServiceClient& service,
+    const NProto::TGetLinkStatusRequest& request)
+{
+    auto response = ExecuteStatusAction(service, request);
+    UNIT_ASSERT_C(
+        !HasError(response->GetError()),
+        FormatError(response->GetError()));
+    NProto::TGetLinkStatusResponse proto;
+    UNIT_ASSERT_C(
+        google::protobuf::util::JsonStringToMessage(
+            response->Record.GetOutput(),
+            &proto)
+            .ok(),
+        response->Record.GetOutput());
+    return proto;
+}
+
 NProto::TGetLinkStatusResponse GetLinkStatus(
     TServiceClient& service,
     const TString& leaderDiskId,
@@ -35,18 +68,119 @@ NProto::TGetLinkStatusResponse GetLinkStatus(
     request.SetLeaderDiskId(leaderDiskId);
     request.SetFollowerDiskId(followerDiskId);
     request.SetFollowerCellId(followerCellId);
-    TString buf;
-    google::protobuf::util::MessageToJsonString(request, &buf);
-    auto response = service.ExecuteAction("GetLinkStatus", buf);
-    NProto::TGetLinkStatusResponse proto;
-    UNIT_ASSERT_C(
-        google::protobuf::util::JsonStringToMessage(
-            response->Record.GetOutput(),
-            &proto)
-            .ok(),
-        response->Record.GetOutput());
-    return proto;
+    return GetLinkStatus(service, request);
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TLinkStatusFixture
+{
+    TTestEnv Env{1, 3, 4};
+    TTestActorRuntime& Runtime = Env.GetRuntime();
+    const ui32 NodeA = CreateCellNode(Env, "cell-a");
+    const ui32 NodeB = CreateCellNode(Env, "cell-b");
+    TServiceClient A{Runtime, NodeA};
+    TServiceClient B{Runtime, NodeB};
+
+    TLinkStatusFixture()
+    {
+        InitializeCellProxy(A, Runtime, {{"cell-b", NodeB}});
+        InitializeCellProxy(B, Runtime, {{"cell-a", NodeA}});
+    }
+};
+
+NProto::TGetLinkStatusRequest MakeCrossCellStatusRequest(
+    const TString& source,
+    const TString& follower)
+{
+    NProto::TGetLinkStatusRequest request;
+    request.SetLeaderDiskId(source);
+    request.SetLeaderCellId("cell-a");
+    request.SetFollowerDiskId(follower);
+    request.SetFollowerCellId("cell-b");
+    return request;
+}
+
+void UpdateFollower(
+    TServiceClient& service,
+    const NProto::TGetLinkStatusRequest& link,
+    NProto::ELinkAction action)
+{
+    // Seed the actual follower state without running the copy engine.
+    auto request =
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
+    auto& record = request->Record;
+    record.SetDiskId(link.GetFollowerDiskId());
+    record.SetLeaderDiskId(link.GetLeaderDiskId());
+    record.SetLeaderCellId(link.GetLeaderCellId());
+    record.SetFollowerCellId(link.GetFollowerCellId());
+    record.SetLinkUUID("link-uuid");
+    record.SetAction(action);
+    service.SendRequest(MakeVolumeProxyServiceId(), std::move(request));
+    const auto response = service.RecvUpdateLinkOnFollowerResponse();
+    UNIT_ASSERT_VALUES_EQUAL_C(
+        S_OK,
+        response->GetStatus(),
+        response->GetErrorReason());
+}
+
+void CompleteHandover(
+    TLinkStatusFixture& f,
+    const NProto::TGetLinkStatusRequest& link)
+{
+    // The follower still schedules deletion in its own cell. Intercept it so
+    // we can delete the source in A and let B persist the real completion.
+    TActorId follower;
+    ui64 cookie = 0;
+    {
+        TTestActorRuntimeBase::TScheduledEventFilter previous;
+        previous = f.Runtime.SetScheduledEventFilter(
+            [&](auto& runtime, auto& event, TDuration delay, TInstant& deadline)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvService::EvDestroyVolumeRequest) {
+                    follower = event->Sender;
+                    cookie = event->Cookie;
+                    return true;
+                }
+                return previous(runtime, event, delay, deadline);
+            });
+        Y_DEFER
+        {
+            f.Runtime.SetScheduledEventFilter(previous);
+        };
+
+        UpdateFollower(f.B, link, NProto::LINK_ACTION_COMPLETED);
+    }
+    UNIT_ASSERT(follower);
+    f.A.DestroyVolume(link.GetLeaderDiskId());
+
+    // An open pipe can still reach the source tablet after DestroyVolume.
+    bool removed = false;
+    for (ui32 i = 0; i != 10; ++i) {
+        auto stat = f.A.CreateStatVolumeRequest(link.GetLeaderDiskId());
+        stat->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+        f.A.SendRequest(MakeVolumeProxyServiceId(), std::move(stat));
+        const auto response = f.A.RecvStatVolumeResponse();
+        if (IsNotFoundSchemeShardError(response->GetError())) {
+            removed = true;
+            break;
+        }
+        f.Runtime.DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+    }
+    UNIT_ASSERT_C(removed, "VolumeProxy still resolves the deleted source");
+
+    f.Runtime.Send(
+        new IEventHandle(
+            follower,
+            MakeStorageServiceId(),
+            new TEvService::TEvDestroyVolumeResponse(MakeError(S_OK)),
+            0,
+            cookie),
+        f.NodeB);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 enum class ETagRemovalRecovery
 {
@@ -1716,6 +1850,27 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
 
         newService.DestroyVolumeLink("vol-1", "vol-2");
 
+        // DM supplies both cell IDs even on a node with no configured cell.
+        auto request = MakeCrossCellStatusRequest("vol-1", "vol-2");
+        request.SetFollowerCellId("cell-a");
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_NOT_FOUND,
+            GetLinkStatus(oldService, request).GetStatus());
+
+        // With only the follower cell specified, both reads stay local.
+        request.ClearLeaderCellId();
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_NOT_FOUND,
+            GetLinkStatus(oldService, request).GetStatus());
+
+        // The missing source forces a lookup of the follower via its alias.
+        oldService.CreateVolume("target-copy");
+        request.SetLeaderDiskId("missing");
+        request.SetFollowerDiskId("target");
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_NOT_FOUND,
+            GetLinkStatus(oldService, request).GetStatus());
+
         linkStatus = GetLinkStatus(oldService, "vol-1", "vol-2", {});
         UNIT_ASSERT_EQUAL_C(
             NProto::ELinkStatus::LINK_STATUS_NOT_FOUND,
@@ -1738,6 +1893,176 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
         CheckOverlayCopy(NProto::STORAGE_MEDIA_SSD, false);
     }
 
+    ////////////////////////////////////////////////////////////////////////////
+    // Cross-cell status routing.
+
+    Y_UNIT_TEST(ShouldGetCompletedCrossCellLinkStatusAfterSourceRemoval)
+    {
+        TLinkStatusFixture f;
+        TServiceClient frontend(f.Runtime, CreateCellNode(f.Env, "cell-c"));
+        InitializeCellProxy(
+            frontend,
+            f.Runtime,
+            {{"cell-a", f.NodeA}, {"cell-b", f.NodeB}});
+        const auto link = MakeCrossCellStatusRequest("disk", "disk");
+        f.A.CreateVolume("disk");
+
+        // The source exists but has no link yet. The follower is absent.
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_NOT_FOUND,
+            GetLinkStatus(f.B, link).GetStatus());
+
+        f.B.CreateVolume("disk");
+        UpdateFollower(f.B, link, NProto::LINK_ACTION_CREATE);
+
+        // Without RequestedEndpoint, B still asks A even if the client
+        // supplies a DiskId and B already has a PREPARING link.
+        auto clientRequest = link;
+        clientRequest.SetDiskId("disk");
+        clientRequest.MutableHeaders()->SetCellId("cell-b");
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_NOT_FOUND,
+            GetLinkStatus(f.B, clientRequest).GetStatus());
+
+        CompleteHandover(f, link);
+
+        // Wait for B to commit the cleanup result.
+        auto status = GetLinkStatus(f.A, link);
+        for (ui32 i = 0;
+             i < 10 &&
+             status.GetStatus() == NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED;
+             ++i)
+        {
+            f.Runtime.DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+            status = GetLinkStatus(f.A, link);
+        }
+        UNIT_ASSERT_EQUAL_C(
+            NProto::LINK_STATUS_COMPLETED,
+            status.GetStatus(),
+            status.ShortDebugString());
+        UNIT_ASSERT_VALUES_EQUAL("link-uuid", status.GetLinkUUID());
+        UNIT_ASSERT_VALUES_EQUAL("cell-a", status.GetLeaderCellId());
+        UNIT_ASSERT_VALUES_EQUAL("cell-b", status.GetFollowerCellId());
+
+        // From B only the leader lookup is remote. From C both reads are.
+        for (auto* entry: {&f.B, &frontend}) {
+            const auto result = GetLinkStatus(*entry, link);
+            UNIT_ASSERT_EQUAL(
+                NProto::LINK_STATUS_COMPLETED,
+                result.GetStatus());
+            UNIT_ASSERT_VALUES_EQUAL("link-uuid", result.GetLinkUUID());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldValidateRequestedEndpoint)
+    {
+        TLinkStatusFixture f;
+        f.B.CreateVolume("disk");
+
+        // Both cells use the same disk ID. Only the role selects the cell.
+        NJson::TJsonValue input;
+        input["LeaderDiskId"] = "disk";
+        input["LeaderCellId"] = "cell-a";
+        input["FollowerDiskId"] = "disk";
+        input["FollowerCellId"] = "cell-b";
+
+        auto readEndpoint = [&](TServiceClient& service,
+                                const TString& endpoint)
+        {
+            input["RequestedEndpoint"] = endpoint;
+            service.SendExecuteActionRequest(
+                "getlinkstatus",
+                NJson::WriteJson(input, false));
+            return service.RecvExecuteActionResponse();
+        };
+
+        // B can answer, but an explicit read of the missing leader in A
+        // must return the lookup error instead of querying B.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            readEndpoint(f.B, "Follower")->GetStatus());
+        const auto missingLeader = readEndpoint(f.A, "Leader");
+        UNIT_ASSERT_C(
+            IsNotFoundSchemeShardError(missingLeader->GetError()),
+            FormatError(missingLeader->GetError()));
+
+        const auto misrouted = readEndpoint(f.B, "Leader");
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, misrouted->GetStatus());
+        UNIT_ASSERT_STRING_CONTAINS(
+            misrouted->GetErrorReason(),
+            "reached cell");
+
+        // A malformed forwarded request must never start a fresh lookup.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            readEndpoint(f.B, "")->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            readEndpoint(f.B, "Other")->GetStatus());
+        input.EraseValue("LeaderCellId");
+        const auto incomplete = readEndpoint(f.B, "Follower");
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, incomplete->GetStatus());
+        UNIT_ASSERT_STRING_CONTAINS(
+            incomplete->GetErrorReason(),
+            "LeaderCellId");
+    }
+
+    Y_UNIT_TEST(ShouldForwardRemoteSourceStatusAndErrors)
+    {
+        TLinkStatusFixture f;
+        const auto link = MakeCrossCellStatusRequest("source", "target");
+        f.A.CreateVolume("source");
+
+        // Preserve the peer's full reply, including fields unknown here.
+        TString output =
+            R"({"Status":"LINK_STATUS_ERROR","ErrorMessage":"copy failed",)"
+            R"("MigratedBytes":"4096","FutureField":42})";
+        auto observer =
+            f.Runtime.AddObserver<TEvCellProxy::TEvExecuteActionResponse>(
+                [&](auto& ev) { ev->Get()->Output = output; });
+        const auto result = ExecuteStatusAction(f.B, link);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, result->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(output, result->Record.GetOutput());
+
+        // Neither error allows a fallback to the follower.
+        output = "{}";
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FAIL,
+            ExecuteStatusAction(f.B, link)->GetStatus());
+        output.clear();
+        NProto::TGetLinkStatusResponse failure;
+        *failure.MutableError() = MakeError(E_REJECTED, "source unavailable");
+        UNIT_ASSERT(
+            google::protobuf::util::MessageToJsonString(failure, &output).ok());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            ExecuteStatusAction(f.B, link)->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldResolveCopyAliasOnlyForSameCellLinks)
+    {
+        TLinkStatusFixture f;
+        f.A.CreateVolume("source-copy");
+        f.B.CreateVolume("target-copy");
+
+        // Neither alias belongs to the cross-cell link.
+        auto link = MakeCrossCellStatusRequest("source", "target");
+        const auto response = ExecuteStatusAction(f.A, link);
+        UNIT_ASSERT_C(
+            IsNotFoundSchemeShardError(response->GetError()),
+            FormatError(response->GetError()));
+
+        // A same-cell lookup resolves source-copy and returns NOT_FOUND.
+        // Skipping the alias would instead read PREPARING from target.
+        link.SetFollowerCellId("cell-a");
+        f.A.CreateVolume("target");
+        UpdateFollower(f.A, link, NProto::LINK_ACTION_CREATE);
+        for (auto* entry: {&f.A, &f.B}) {
+            UNIT_ASSERT_EQUAL(
+                NProto::LINK_STATUS_NOT_FOUND,
+                GetLinkStatus(*entry, link).GetStatus());
+        }
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
