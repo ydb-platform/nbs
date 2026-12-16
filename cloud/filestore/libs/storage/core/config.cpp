@@ -367,7 +367,7 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(FakeDescribeDataEnabled,           bool,      false                   )\
     xxx(FakeDescribeDataLatencyUs,         ui32,      0                       )\
                                                                                \
-    xxx(GidPropagationEnabled,             bool,      false                   )\
+    xxx(GidPropagationEnabled,             bool,      true                    )\
                                                                                \
     xxx(NodeRefsNoAutoPrecharge,           bool,      false                   )\
     xxx(ListNodesSizeMode,                                                     \
