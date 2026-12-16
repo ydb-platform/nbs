@@ -100,6 +100,7 @@ func (c *restoreDisksCmd) run() error {
 	if err = c.initWithRegistry(registry); err != nil {
 		return err
 	}
+
 	defer c.close()
 	ctx, stop := signal.NotifyContext(c.ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -109,6 +110,7 @@ func (c *restoreDisksCmd) run() error {
 		if err != nil {
 			return err
 		}
+
 		defer client.Close()
 
 		c.waitClient = client
@@ -205,11 +207,14 @@ func (c *restoreDisksCmd) scheduleAndWait(
 				}
 
 				if len(response.FailedDiskIds) != 0 ||
-					response.FailedDiskIdsTruncated {
+					response.FailedDiskIdsTruncated ||
+					len(response.UnresolvedBaseDiskIds) != 0 ||
+					response.UnresolvedBaseDiskIdsTruncated {
 					failures = append(
 						failures,
 						fmt.Errorf(
-							"cell %s completed with failed disks; see result",
+							"cell %s completed with failed disks or "+
+								"unresolved bases; see result",
 							cell,
 						),
 					)
@@ -223,7 +228,7 @@ func (c *restoreDisksCmd) scheduleAndWait(
 		}
 
 		for _, err := range failures {
-			logging.Warn(c.ctx, "Retrying disk metadata restoration: %v", err)
+			logging.Warn(c.ctx, "Retrying disk restoration: %v", err)
 		}
 
 		timer := time.NewTimer(time.Second)
@@ -305,10 +310,13 @@ func (d *restoreDisksDescriptor) Load(request, state []byte) error {
 }
 
 func (d *restoreDisksDescriptor) GetResponse() proto.Message {
+	unresolvedTruncated := d.state.GetUnresolvedBaseDiskIdsTruncated()
 	return &protos.RestoreDisksResponse{
-		Restored:               d.state.GetRestored(),
-		FailedDiskIds:          d.state.GetFailedDiskIds(),
-		FailedDiskIdsTruncated: d.state.GetFailedDiskIdsTruncated(),
+		Restored:                       d.state.GetRestored(),
+		FailedDiskIds:                  d.state.GetFailedDiskIds(),
+		FailedDiskIdsTruncated:         d.state.GetFailedDiskIdsTruncated(),
+		UnresolvedBaseDiskIds:          d.state.GetUnresolvedBaseDiskIds(),
+		UnresolvedBaseDiskIdsTruncated: unresolvedTruncated,
 	}
 }
 

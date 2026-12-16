@@ -48,6 +48,6 @@ RECURSE(
 
 RECURSE_FOR_TESTS(
     mocks
-    tests
     recovery_tests
+    tests
 )

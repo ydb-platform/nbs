@@ -205,7 +205,7 @@ func registerControlplaneTasks(
 		return err
 	}
 
-	err = disks.RegisterRestoreForExecution(taskRegistry, config.GetDisksConfig(), disabledZones, nbsFactory, resourceStorage, config.GetPoolsConfig().GetBaseDiskIdPrefix(), config.GetProxyOverlayDiskIdPrefix(), config.GetPersistenceConfig().GetCallTimeout(), config.GetCellsConfig())
+	err = disks.RegisterRestoreForExecution(taskRegistry, config.GetDisksConfig(), disabledZones, nbsFactory, resourceStorage, poolStorage, config.GetPoolsConfig().GetBaseDiskIdPrefix(), config.GetProxyOverlayDiskIdPrefix(), config.GetPersistenceConfig().GetCallTimeout(), config.GetCellsConfig())
 	if err != nil {
 		return err
 	}
