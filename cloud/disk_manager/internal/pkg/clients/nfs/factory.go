@@ -46,19 +46,21 @@ func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {
 }
 
 func ValidateClientTimeouts(config *nfs_config.ClientConfig) error {
-	if _, err := parseNonNegativeTimeout(
+	_, err := parseNonNegativeTimeout(
 		"DurableClientTimeout",
 		config.GetDurableClientTimeout(),
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
-	if _, err := parseNonNegativeTimeout(
+	_, err = parseNonNegativeTimeout(
 		"GrpcClientTimeout",
 		config.GetGrpcClientTimeout(),
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
-	_, err := parseNonNegativeTimeout(
+	_, err = parseNonNegativeTimeout(
 		"FilestoreControlRequestsTimeout",
 		config.GetFilestoreControlRequestsTimeout(),
 	)

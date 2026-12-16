@@ -51,9 +51,10 @@ func getRequestTimeout(
 	defaultTimeout time.Duration,
 ) time.Duration {
 
-	if timeout, ok := ctx.Value(requestTimeoutKey{}).(time.Duration); ok &&
-		timeout > 0 {
-
+	// A missing key makes the two-result type assertion return ok=false without
+	// panicking; TestRequestTimeoutOverrideMissingKeyUsesDefault covers this.
+	timeout, ok := ctx.Value(requestTimeoutKey{}).(time.Duration)
+	if ok && timeout > 0 {
 		return timeout
 	}
 
