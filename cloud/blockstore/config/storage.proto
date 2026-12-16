@@ -1886,4 +1886,11 @@ message TStorageServiceConfig
 
     // Publish device state counters per physical device and per agent.
     optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Allows partitions to enter tidy-up mode.
+    optional bool AllowTidyUpPartitionMode = 579 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Blob count compaction thresholds per allocation unit during tidy-up.
+    optional uint32 SSDMaxBlobsPerUnitInTidyUpMode = 580 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 HDDMaxBlobsPerUnitInTidyUpMode = 581 [(NMarkers.AllowRuntimeUpdate) = true];
 }

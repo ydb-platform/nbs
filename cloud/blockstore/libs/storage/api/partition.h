@@ -140,7 +140,16 @@ struct TEvPartition
     struct TGarbageCollectorCompleted
     {
         const ui64 TabletId;
-        TGarbageCollectorCompleted(ui64 tabletId)
+        explicit TGarbageCollectorCompleted(ui64 tabletId)
+            : TabletId(tabletId)
+        {}
+    };
+
+    struct TTidyUpCompleted
+    {
+        const ui64 TabletId;
+
+        explicit TTidyUpCompleted(ui64 tabletId)
             : TabletId(tabletId)
         {}
     };
@@ -177,6 +186,9 @@ struct TEvPartition
 
         EvReleaseRange = EvBegin + 15,
 
+        EvSetTidyUpPartitionMode = EvBegin + 16,
+        EvTidyUpCompleted = EvBegin + 17,
+
         EvEnd
     };
 
@@ -185,12 +197,27 @@ struct TEvPartition
 
     BLOCKSTORE_PARTITION_REQUESTS(BLOCKSTORE_DECLARE_EVENTS)
 
+    struct TSetTidyUpPartitionMode
+    {
+        const bool Enabled;
+
+        explicit TSetTidyUpPartitionMode(bool enabled)
+            : Enabled(enabled)
+        {}
+    };
+
+    using TEvSetTidyUpPartitionMode =
+        TRequestEvent<TSetTidyUpPartitionMode, EvSetTidyUpPartitionMode>;
+
     using TEvReleaseRange = TRequestEvent<TReleaseRange, EvReleaseRange>;
 
     using TEvBackpressureReport = TRequestEvent<
         TBackpressureReport,
         EvBackpressureReport
     >;
+
+    using TEvTidyUpCompleted =
+        TRequestEvent<TTidyUpCompleted, EvTidyUpCompleted>;
 
     using TEvGarbageCollectorCompleted = TRequestEvent<
         TGarbageCollectorCompleted,

@@ -44,6 +44,8 @@ double BPFeature(const TBackpressureFeatureConfig& c, double x)
     return (1 - nx) + nx * c.MaxValue;
 }
 
+}   // namespace
+
 // Scales a threshold defined per allocation unit to the whole disk.
 ui64 CalculatePerDiskThreshold(
     ui64 blocksCount,
@@ -58,8 +60,6 @@ ui64 CalculatePerDiskThreshold(
     return whole * perUnitThreshold +
            CeilDiv(remainder * perUnitThreshold, allocationUnitBlocks);
 }
-
-}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -288,6 +288,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(HDDCompactionType,                                                     \
             NProto::ECompactionType,                                           \
             NProto::CT_DEFAULT                                                )\
+    xxx(AllowTidyUpPartitionMode,           bool,      false                  )\
     xxx(CompactionGarbageThreshold,         ui32,      20                     )\
     xxx(CompactionGarbageBlobLimit,         ui32,      100                    )\
     xxx(CompactionGarbageBlockLimit,        ui32,      10240                  )\
@@ -409,7 +410,9 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(HDDV2MaxBlobsPerRange,              ui32,      20                     )\
                                                                                \
     xxx(SSDMaxBlobsPerUnit,                 ui32,      0                      )\
+    xxx(SSDMaxBlobsPerUnitInTidyUpMode,     ui32,      0                      )\
     xxx(HDDMaxBlobsPerUnit,                 ui32,      0                      )\
+    xxx(HDDMaxBlobsPerUnitInTidyUpMode,     ui32,      0                      )\
                                                                                \
     xxx(AllocationUnitNonReplicatedSSD,     ui32,      93                     )\
     xxx(NonReplicatedSSDUnitReadBandwidth,  ui32,      110                    )\

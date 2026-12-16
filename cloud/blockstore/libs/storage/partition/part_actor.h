@@ -119,6 +119,26 @@ class TPartitionActor final
     friend TIOCompanionClient;
 
 private:
+    bool TidyUpPartitionMode = false;
+    bool TidyUpCompleted = false;
+
+    struct TTidyUpReadiness
+    {
+        bool Flush = false;
+        bool TrimFreshLog = false;
+        bool Compaction = false;
+        bool Cleanup = false;
+        bool CollectGarbage = false;
+
+        bool AllReady() const
+        {
+            return Flush && TrimFreshLog && Compaction && Cleanup &&
+                CollectGarbage;
+        }
+    };
+
+    TTidyUpReadiness TidyUpReadiness;
+
     const ui64 StartTime = GetCycleCount();
     const TStorageConfigPtr Config;
     const NProto::TPartitionConfig PartitionConfig;
@@ -249,6 +269,21 @@ private:
     [[nodiscard]] static TFlushThresholds BuildFlushThresholds(
         const TStorageConfig& config,
         const NProto::TPartitionConfig& partitionConfig);
+
+    [[nodiscard]] ui32 GetCleanupThreshold() const;
+    [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
+    [[nodiscard]] bool ShouldUseTidyUpThresholds() const;
+
+    void ProcessTidyUp(const NActors::TActorContext& ctx);
+    void ReportNothingToFlush();
+    void ReportNothingToTrimFreshLog();
+    void ReportNothingToCompact();
+    void ReportNothingToCleanup();
+    void ReportNoGarbageToCollect();
+    void HandleSetTidyUpPartitionMode(
+        const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     bool ShouldFlush(const NActors::TActorContext& ctx);
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
     void StartFlush(const NActors::TActorContext& ctx);
@@ -442,7 +477,8 @@ private:
 
     void SendBackpressureReport(const NActors::TActorContext& ctx) const;
 
-    void SendGarbageCollectorCompleted(const NActors::TActorContext& ctx) const;
+    void SendGarbageCollectorCompleted(
+        const NActors::TActorContext& ctx) const;
 
     void RebootPartitionOnCommitIdOverflow(
         const NActors::TActorContext& ctx,

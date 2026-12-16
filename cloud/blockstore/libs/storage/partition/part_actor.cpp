@@ -198,6 +198,7 @@ void TPartitionActor::Activate(const TActorContext& ctx)
     EnqueueAddConfirmedBlobsIfNeeded(ctx);
 
     State->FinishLoadState();
+    ProcessTidyUp(ctx);
 
     ctx.Schedule(
         Config->GetResourceMetricsUpdateInterval(),
@@ -719,6 +720,86 @@ void TPartitionActor::SendBackpressureReport(const TActorContext& ctx) const
         ));
 }
 
+void TPartitionActor::HandleSetTidyUpPartitionMode(
+    const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const bool enabled = ev->Get()->Enabled &&
+        Config->GetAllowTidyUpPartitionMode();
+    if (TidyUpPartitionMode == enabled) {
+        return;
+    }
+
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Tidy-up partition mode %s",
+        LogTitle.GetWithTime().c_str(), enabled ? "enabled" : "disabled");
+    TidyUpPartitionMode = enabled;
+    TidyUpCompleted = false;
+    ProcessTidyUp(ctx);
+}
+
+bool TPartitionActor::ShouldUseTidyUpThresholds() const
+{
+    return TidyUpPartitionMode && Config->GetAllowTidyUpPartitionMode();
+}
+
+void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
+{
+    if (!TidyUpPartitionMode || TidyUpCompleted || CurrentState != STATE_WORK) {
+        return;
+    }
+
+    // Refresh all reports so an earlier operation cannot leave stale readiness
+    // for a later operation. No new writes arrive in tidy-up mode.
+    TidyUpReadiness = {};
+    EnqueueFlushIfNeeded(ctx);
+    EnqueueTrimFreshLogIfNeeded(ctx);
+    EnqueueCompactionIfNeeded(ctx);
+    EnqueueCleanupIfNeeded(ctx);
+    EnqueueCollectGarbageIfNeeded(ctx);
+
+    if (!TidyUpReadiness.AllReady()) {
+        return;
+    }
+
+    TidyUpCompleted = true;
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Send tidy-up completed", LogTitle.GetWithTime().c_str());
+    NCloud::Send(
+        ctx,
+        LauncherID(),
+        std::make_unique<TEvPartition::TEvTidyUpCompleted>(TabletID()));
+}
+
+void TPartitionActor::ReportNothingToFlush()
+{
+    TidyUpReadiness.Flush = true;
+}
+
+void TPartitionActor::ReportNothingToTrimFreshLog()
+{
+    TidyUpReadiness.TrimFreshLog = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCompact()
+{
+    TidyUpReadiness.Compaction = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCleanup()
+{
+    TidyUpReadiness.Cleanup = TidyUpReadiness.Compaction;
+}
+
+void TPartitionActor::ReportNoGarbageToCollect()
+{
+    TidyUpReadiness.CollectGarbage = TidyUpReadiness.Cleanup;
+}
+
 void TPartitionActor::SendGarbageCollectorCompleted(
     const TActorContext& ctx) const
 {
@@ -730,7 +811,8 @@ void TPartitionActor::SendGarbageCollectorCompleted(
     NCloud::Send(
         ctx,
         LauncherID(),
-        std::make_unique<TEvPartition::TEvGarbageCollectorCompleted>(TabletID()));
+        std::make_unique<TEvPartition::TEvGarbageCollectorCompleted>(
+            TabletID()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -765,6 +847,7 @@ void TPartitionActor::HandleUpdateCounters(
 
     UpdateCounters(ctx);
     ScheduleCountersUpdate(ctx);
+    ProcessTidyUp(ctx);
 
     if (CurrentState == STATE_WORK && GetFreshBlobAgeFlushThreshold()) {
         EnqueueFlushIfNeeded(ctx);
@@ -1209,6 +1292,7 @@ STFUNC(TPartitionActor::StateBoot)
 
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
+        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
         IgnoreFunc(TEvTabletPipe::TEvServerDisconnected);
@@ -1239,6 +1323,7 @@ STFUNC(TPartitionActor::StateInit)
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
+        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
         IgnoreFunc(TEvTabletPipe::TEvServerDisconnected);
@@ -1287,6 +1372,7 @@ STFUNC(TPartitionActor::StateWork)
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
+        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         HFunc(TEvTablet::TEvCheckBlobstorageStatusResult, HandleCheckBlobstorageStatusResult);
 
@@ -1387,6 +1473,8 @@ STFUNC(TPartitionActor::StateZombie)
 {
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvPartition::TEvSetTidyUpPartitionMode);
+
         HFunc(TEvTablet::TEvTabletDead, HandleTabletDead);
         IgnoreFunc(TEvTablet::TEvTabletStop);
 

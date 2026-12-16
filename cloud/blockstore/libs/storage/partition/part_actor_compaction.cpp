@@ -1330,6 +1330,7 @@ class TCompactionTriggerer
 private:
     const TStorageConfigPtr Config;
     TPartitionState& State;
+    const bool UseTidyUpThresholds;
 
     TRangeStat TopRangeStat;
     TRangeStat TopByBlobCount;
@@ -1386,9 +1387,11 @@ public:
     TCompactionTriggerer(
         const TStorageConfigPtr config,
         TPartitionState& state,
-        TInstant now)
+        TInstant now,
+        bool useTidyUpThresholds)
         : Config(config)
         , State(state)
+        , UseTidyUpThresholds(useTidyUpThresholds)
     {
         const auto& cm = State.GetCompactionMap();
         TopRangeStat = cm.GetTop().Stat;
@@ -1439,6 +1442,28 @@ public:
     }
 
 private:
+    [[nodiscard]] ui32 GetMaxBlobsPerDisk() const
+    {
+        if (!UseTidyUpThresholds) {
+            return State.GetMaxBlobsPerDisk();
+        }
+
+        const auto& partitionConfig = State.GetConfig();
+        const auto mediaKind = partitionConfig.GetStorageMediaKind();
+        const ui32 maxBlobsPerUnit =
+            mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD
+                ? Config->GetSSDMaxBlobsPerUnitInTidyUpMode()
+                : Config->GetHDDMaxBlobsPerUnitInTidyUpMode();
+
+        return Min<ui64>(
+            CalculatePerDiskThreshold(
+                partitionConfig.GetBlocksCount(),
+                partitionConfig.GetBlockSize(),
+                GetAllocationUnit(*Config, mediaKind),
+                Max(1u, maxBlobsPerUnit)),
+            Max<ui32>());
+    }
+
     [[nodiscard]] ui64 GetBlockCount() const
     {
         return GetDiskBlockCount(State);
@@ -1494,11 +1519,14 @@ private:
     [[nodiscard]] std::optional<TTriggerInfo>
     TriggerBlobCountCompactionIfNeeded() const
     {
+        if (TopByBlobCount.BlobCount < 2) {
+            return std::nullopt;
+        }
+
         const ui64 blobCount = State.GetTotalBlobsCount();
-        if (!State.GetMaxBlobsPerDisk() ||
-            blobCount <= State.GetMaxBlobsPerDisk() +
-                             State.GetCleanupQueue().GetCount() ||
-            TopByBlobCount.BlobCount < 2)
+        const ui32 maxBlobsPerDisk = GetMaxBlobsPerDisk();
+        if (!maxBlobsPerDisk ||
+            blobCount <= maxBlobsPerDisk + State.GetCleanupQueue().GetCount())
         {
             return std::nullopt;
         }
@@ -1514,7 +1542,7 @@ private:
             TopByBlobCount.BlobCount,
             State.GetMaxBlobsPerRange(),
             blobCount,
-            State.GetMaxBlobsPerDisk(),
+            maxBlobsPerDisk,
             TEvPartitionPrivate::BlobCountCompaction,
             ECompactionTriggerKind::ByBlobCountPerDisk,
             throttlingAllowed,
@@ -1919,11 +1947,13 @@ void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
     }
 
     auto now = ctx.Now();
-    TCompactionTriggerer triggerer(Config, *State, now);
+    TCompactionTriggerer triggerer(
+        Config, *State, now, ShouldUseTidyUpThresholds());
 
     auto info = triggerer.TriggerCompactionIfNeeded();
     if (!info) {
         // No need to compact.
+        ReportNothingToCompact();
         return;
     }
 
@@ -2319,6 +2349,7 @@ void TPartitionActor::HandleCompactionCompleted(
 
     EnqueueCompactionIfNeeded(ctx);
     EnqueueCleanupIfNeeded(ctx);
+    ProcessTidyUp(ctx);
     ProcessCommitQueue(ctx);
 }
 
