@@ -13,8 +13,8 @@ namespace NCloud::NBlockStore::NIcV2 {
 // Forwards incoming read/write/zero requests to the supplied IBlockStore.
 // Reads larger than MaxSubRequestSize are rejected with E_REJECTED.
 // Route channel request callbacks to HandleRequest before activating channels.
-// Keep the service and executor running until Stop returns; the target does
-// not start or stop them. Stop waits for accepted work.
+// Keep the service and executor running until Stop returns.
+// Stop waits for accepted work, including deferred replies.
 // Queued requests fail if the target is gone when execution starts.
 // Started storage operations keep their resources alive and finish normally.
 struct IDataTarget: public NCloud::NIcV2::IRequestChannelHandler
@@ -32,7 +32,8 @@ struct IDataTarget: public NCloud::NIcV2::IRequestChannelHandler
 
 using IDataTargetPtr = std::shared_ptr<IDataTarget>;
 
-// The executor must enqueue tasks asynchronously.
+// The executor must always enqueue asynchronously. Outstanding scatter-gather
+// guards can delay replies in either mode.
 TResultOrError<IDataTargetPtr> CreateDataTarget(
     IBlockStorePtr service,
     ITaskQueuePtr executor,

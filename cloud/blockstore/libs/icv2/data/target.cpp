@@ -162,6 +162,7 @@ class TDataTarget final
 {
     const IBlockStorePtr Service;
     const ITaskQueuePtr Executor;
+    const bool SyncExecute;
     const std::shared_ptr<TRequestTracker> Tracker;
 
 public:
@@ -171,6 +172,7 @@ public:
         TDataConfig config)
         : Service(std::move(service))
         , Executor(std::move(executor))
+        , SyncExecute(config.SyncExecute)
         , Tracker(std::make_shared<TRequestTracker>(config))
     {}
 
@@ -219,40 +221,44 @@ private:
             ReplyError<typename TEventMethod::TResponse>(*request, error);
             return;
         }
-        Executor->ExecuteSimple(
-            [weak = weak_from_this(),
-             reservation = std::move(reservation),
-             request = std::move(request)]() mutable
-            {
-                auto self = weak.lock();
-                if (!self) {
+        auto execute = [weak = weak_from_this(),
+                        reservation = std::move(reservation),
+                        request = std::move(request)]() mutable
+        {
+            auto self = weak.lock();
+            if (!self) {
+                ReplyError<typename TEventMethod::TResponse>(
+                    *request,
+                    MakeError(E_REJECTED, "IC V2 data target is gone"));
+                return;
+            }
+            NProto::TError error;
+            try {
+                error = self->Tracker->CheckRunning();
+                if (!HasError(error)) {
+                    error = self->ExecuteRequest<TEventMethod, TMethod>(
+                        request,
+                        reservation);
+                }
+            } catch (...) {
+                if (request) {
                     ReplyError<typename TEventMethod::TResponse>(
                         *request,
-                        MakeError(E_REJECTED, "IC V2 data target is gone"));
-                    return;
+                        MakeError(E_FAIL, CurrentExceptionMessage()));
                 }
-                NProto::TError error;
-                try {
-                    error = self->Tracker->CheckRunning();
-                    if (!HasError(error)) {
-                        error = self->ExecuteRequest<TEventMethod, TMethod>(
-                            request,
-                            reservation);
-                    }
-                } catch (...) {
-                    if (request) {
-                        ReplyError<typename TEventMethod::TResponse>(
-                            *request,
-                            MakeError(E_FAIL, CurrentExceptionMessage()));
-                    }
-                    return;
-                }
-                if (HasError(error)) {
-                    ReplyError<typename TEventMethod::TResponse>(
-                        *request,
-                        error);
-                }
-            });
+                return;
+            }
+            if (HasError(error)) {
+                ReplyError<typename TEventMethod::TResponse>(
+                    *request,
+                    error);
+            }
+        };
+        if (SyncExecute) {
+            execute();
+            return;
+        }
+        Executor->ExecuteSimple(std::move(execute));
     }
 
     template <typename TEventMethod, typename TMethod>
@@ -286,32 +292,19 @@ private:
             auto future =
                 TMethod::Execute(op->Service.get(), op->Context, op->Request);
             future.Subscribe(
-                [executor = Executor, op]   //
-                (const auto& future) mutable
+                [op, executor = Executor](const auto& future)
                 {
+                    if (op->Sglist.Empty() || op->Sglist.TryClose()) {
+                        SendReply(*op, ExtractResponse(future));
+                        return;
+                    }
+
+                    // The thread completing the future may still hold a guard.
                     executor->ExecuteSimple(
-                        [op = std::move(op), future]() mutable
+                        [op, future]
                         {
-                            auto response = ExtractResponse(future);
-                            if (!op->Sglist.Empty()) {
-                                op->Sglist.Close();
-                            }
-                            auto& info =
-                                *response.MutableHeaders()->MutableThrottler();
-                            info.SetDelay(
-                                op->Context->Time(EProcessingStage::Postponed)
-                                    .MicroSeconds());
-                            info.SetShapingDelay(
-                                op->Context->Time(EProcessingStage::Shaping)
-                                    .MicroSeconds());
-                            auto event = std::make_unique<
-                                typename TOperation::TResponseEvent>();
-                            PrepareStorageResponse(
-                                *event,
-                                response,
-                                op->Payload);
-                            op->Incoming->Reply(std::move(event));
-                            op.reset();
+                            op->Sglist.Close();
+                            SendReply(*op, ExtractResponse(future));
                         });
                 });
         } catch (...) {
@@ -319,6 +312,19 @@ private:
                 *op->Incoming,
                 MakeError(E_FAIL, CurrentExceptionMessage()));
         }
+    }
+
+    template <typename TOperation, typename TResponse>
+    static void SendReply(TOperation& op, TResponse response)
+    {
+        auto& info = *response.MutableHeaders()->MutableThrottler();
+        info.SetDelay(
+            op.Context->Time(EProcessingStage::Postponed).MicroSeconds());
+        info.SetShapingDelay(
+            op.Context->Time(EProcessingStage::Shaping).MicroSeconds());
+        auto event = std::make_unique<typename TOperation::TResponseEvent>();
+        PrepareStorageResponse(*event, response, op.Payload);
+        op.Incoming->Reply(std::move(event));
     }
 };
 

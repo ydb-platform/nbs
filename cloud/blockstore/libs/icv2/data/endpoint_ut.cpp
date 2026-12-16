@@ -642,6 +642,53 @@ struct TNetworkFixture
 
 Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
 {
+    Y_UNIT_TEST(RepliesInlineWithAndWithoutRequestQueue)
+    {
+        for (bool inlineRequest: {false, true}) {
+            TFixture f({}, {.SyncExecute = inlineRequest});
+            f.DelayWrite();
+            TString data(2 * BlockSize, 'w');
+            auto write = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(data));
+            f.Target->HandleRequest(std::make_unique<TTestIncomingRequest>(
+                f.Channel,
+                f.Channel->Take(0)));
+            UNIT_ASSERT_VALUES_EQUAL(inlineRequest ? 1u : 0u, f.Writes);
+            f.Executor->Run();
+            UNIT_ASSERT_VALUES_EQUAL(1u, f.Writes);
+            UNIT_ASSERT(!write.HasValue());
+
+            f.WriteCompletion.SetValue(NProto::TWriteBlocksLocalResponse{});
+            UNIT_ASSERT(write.HasValue());
+            UNIT_ASSERT(!HasError(Wait(write)));
+        }
+    }
+
+    Y_UNIT_TEST(DefersStorageErrorUntilWriteGuardIsReleased)
+    {
+        for (bool inlineRequest: {false, true}) {
+            TFixture f({}, {.SyncExecute = inlineRequest});
+            f.DelayWrite();
+            TString data(2 * BlockSize, 'w');
+            auto write = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(data));
+            f.Run(0);
+            {
+                auto guard = f.DelayedWrite->Sglist.Acquire();
+                UNIT_ASSERT(guard);
+                f.WriteCompletion.SetValue(TErrorResponse(E_IO, "write failed"));
+                UNIT_ASSERT(!write.HasValue());
+                UNIT_ASSERT_VALUES_EQUAL('w', guard.Get().front().Data()[0]);
+            }
+
+            f.Executor->Run();
+            UNIT_ASSERT_VALUES_EQUAL(E_IO, Wait(write).GetError().GetCode());
+            UNIT_ASSERT(!f.DelayedWrite->Sglist.Acquire());
+        }
+    }
+
     Y_UNIT_TEST(WriteReadAndZeroPreserveDataAndRequestMetadata)
     {
         TFixture f;
