@@ -29,6 +29,7 @@ SRCS(
     schedule_backup_chunks_tasks.go
     transfer_from_backup_to_disk_task.go
     restore_snapshot_data_task.go
+    restore_snapshots_dataplane_data_task.go
     transfer_from_disk_to_disk_task.go
     transfer_from_snapshot_to_disk_task.go
 )
@@ -48,6 +49,7 @@ GO_TEST_SRCS(
     schedule_backup_chunks_tasks_test.go
     transfer_from_backup_to_disk_task_test.go
     restore_snapshot_task_test.go
+    restore_snapshots_dataplane_data_task_test.go
 )
 
 END()

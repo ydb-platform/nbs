@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -575,4 +577,125 @@ func checkRestoreState(state snapshotState, owner string) (bool, error) {
 		state.status,
 		state.createTaskID,
 	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (s *storageYDB) finalizeRestoreChunkBlobs(
+	ctx context.Context,
+	session *persistence.Session,
+	batchSize int,
+	readMetadata func(context.Context, string) (chunks.ChunkBlob, error),
+) error {
+
+	// Reference rows have a unique (shard_id, chunk_id, referer) key.
+	// Count existing snapshots too, including those skipped by the master.
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
+        --!syntax_v1
+        pragma TablePathPrefix = "%s";
+
+        select shard_id, chunk_id, count(*) as refcnt from %s
+        where referer != "" and chunk_id != ""
+        group by shard_id, chunk_id;
+    `, s.tablesPath, s.chunkBlobsTableName))
+	if err != nil {
+		return err
+	}
+
+	defer res.Close()
+
+	var rows []persistence.Value
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var shardID, count uint64
+			var chunkID string
+			err = res.ScanNamed(
+				persistence.OptionalWithDefault("shard_id", &shardID),
+				persistence.OptionalWithDefault("chunk_id", &chunkID),
+				persistence.OptionalWithDefault("refcnt", &count),
+			)
+			if err != nil {
+				return err
+			}
+
+			if count > math.MaxUint32 {
+				return errors.NewNonRetriableErrorf(
+					"reference count overflow for chunk %q", chunkID,
+				)
+			}
+
+			metadata, err := readMetadata(ctx, chunkID)
+			if err != nil {
+				return err
+			}
+
+			rows = append(rows, persistence.StructValue(
+				persistence.StructFieldValue(
+					"shard_id", persistence.Uint64Value(shardID),
+				),
+				persistence.StructFieldValue(
+					"chunk_id", persistence.UTF8Value(chunkID),
+				),
+				persistence.StructFieldValue(
+					"referer", persistence.UTF8Value(""),
+				),
+				persistence.StructFieldValue(
+					"refcnt", persistence.Uint32Value(uint32(count)),
+				),
+				persistence.StructFieldValue(
+					"checksum", persistence.Uint32Value(metadata.Checksum),
+				),
+				persistence.StructFieldValue(
+					"compression", persistence.UTF8Value(metadata.Compression),
+				),
+			))
+			if len(rows) == batchSize {
+				err = s.writeRestoreChunkCounts(ctx, rows)
+				if err != nil {
+					return err
+				}
+
+				rows = nil
+			}
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return errors.NewRetriableError(err)
+	}
+
+	return s.writeRestoreChunkCounts(ctx, rows)
+}
+
+func (s *storageYDB) writeRestoreChunkCounts(
+	ctx context.Context,
+	rows []persistence.Value,
+) error {
+
+	if len(rows) == 0 {
+		return nil
+	}
+
+	// Absolute counts make replay safe. Preserve existing chunk payload fields.
+	res, err := s.db.ExecuteRW(ctx, fmt.Sprintf(`
+        --!syntax_v1
+        pragma TablePathPrefix = "%s";
+        declare $rows as List<Struct<
+            shard_id: Uint64,
+            chunk_id: Utf8,
+            referer: Utf8,
+            refcnt: Uint32,
+            checksum: Uint32,
+            compression: Utf8
+        >>;
+
+        upsert into %s select * from AS_TABLE($rows);
+    `, s.tablesPath, s.chunkBlobsTableName),
+		persistence.ValueParam("$rows", persistence.ListValue(rows...)),
+	)
+	if err != nil {
+		return err
+	}
+
+	return res.Close()
 }

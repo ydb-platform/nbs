@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"time"
+
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -37,5 +39,17 @@ type RestoreStorage interface {
 		snapshotID string,
 		taskID string,
 		batchSize int,
+	) error
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The caller stops snapshot writers, deletion and GC until finalization ends.
+type SnapshotsRestoreStorage interface {
+	ListSnapshots(context.Context) (SnapshotIDs, error)
+	FinalizeRestoreChunkBlobs(
+		context.Context,
+		int,
+		func(context.Context, string) (chunks.ChunkBlob, error),
 	) error
 }
