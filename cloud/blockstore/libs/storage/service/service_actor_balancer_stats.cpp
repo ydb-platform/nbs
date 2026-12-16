@@ -82,7 +82,7 @@ void TServiceActor::HandleGetVolumeStats(
     volumes.reserve(State.GetVolumes().size());
 
     for (const auto& [diskId, info]: State.GetVolumes()) {
-        NProto::TVolumeBalancerDiskStats stats;
+        auto& stats = volumes.emplace_back();
         stats.SetDiskId(diskId);
 
         if (info->VolumeInfo) {
@@ -91,21 +91,20 @@ void TServiceActor::HandleGetVolumeStats(
             stats.SetStorageMediaKind(info->VolumeInfo->GetStorageMediaKind());
         }
 
-        const bool localMount = info->IsLocallyMounted();
-        if (localMount) {
-            stats.SetPreemptionSource(info->PreemptionSource);
-
-            if (info->BindingType != NProto::BINDING_REMOTE) {
-                stats.SetHost(FQDNHostName());
-            }
-        } else {
+        if (!info->IsLocallyMounted()) {
+            // Hive places the tablet, so the volume is neither bound to this
+            // node nor preempted from it. SOURCE_BALANCER is the proto default.
             stats.SetPreemptionSource(NProto::SOURCE_NONE);
+            continue;
+        }
+
+        stats.SetPreemptionSource(info->PreemptionSource);
+        if (info->BindingType != NProto::BINDING_REMOTE) {
+            stats.SetHost(FQDNHostName());
         }
         stats.SetIsLocal(
-            localMount && info->BindingType == NProto::BINDING_LOCAL &&
+            info->BindingType == NProto::BINDING_LOCAL &&
             RegisteredVolumeActors.contains(diskId));
-
-        volumes.push_back(std::move(stats));
     }
 
     NCloud::Register<TVolumeStatActor>(

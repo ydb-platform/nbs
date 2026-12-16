@@ -86,7 +86,7 @@ Y_UNIT_TEST_SUITE(TServiceStatsTest)
 
         runtime.Send(
             MakeStorageServiceId(),
-            actors.at("local"),
+            actors["local"],
             new TEvService::TEvUnregisterVolume("local"),
             nodeIdx);
 

@@ -8,6 +8,8 @@
 
 namespace NCloud::NBlockStore::NStorage {
 
+////////////////////////////////////////////////////////////////////////////////
+
 template <typename TClient>
 void ReportBlobLoad(
     TClient& client,
@@ -18,6 +20,7 @@ void ReportBlobLoad(
     auto counters = CreatePartitionDiskCounters(
         EPublishingPolicy::Repl,
         TDiagnosticsConfig{});
+
     auto& requests = counters->RequestCounters;
     requests.ReadBlob.Count = load.ReadBlob.Count;
     requests.ReadBlob.RequestBytes = load.ReadBlob.Bytes;
@@ -25,14 +28,15 @@ void ReportBlobLoad(
     requests.WriteBlob.RequestBytes = load.WriteBlob.Bytes;
     requests.PatchBlob.Count = patches.Count;
     requests.PatchBlob.RequestBytes = patches.Bytes;
+
     client.SendRequest(
         MakeStorageStatsServiceId(),
         std::make_unique<TEvStatsService::TEvVolumePartCounters>(
             diskId,
             std::move(counters),
-            0,
-            0,
-            false,
+            /*VolumeSystemCpu*/ 0,
+            /*VolumeUserCpu*/ 0,
+            /*HasCheckpoint*/ false,
             NBlobMetrics::TBlobLoadMetrics{},
             NKikimrTabletBase::TMetrics{}));
 }

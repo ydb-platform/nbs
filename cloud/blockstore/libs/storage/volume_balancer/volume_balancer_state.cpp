@@ -59,6 +59,11 @@ TVolumeBalancerState::TVolumeInfo::TVolumeInfo(
     , SufferStatistics(sufferStatsNumSamples)
 {}
 
+bool TVolumeBalancerState::TVolumeInfo::IsPreempted() const
+{
+    return !IsLocal && PreemptionSource != NProto::SOURCE_NONE;
+}
+
 bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
 {
     return !IsLocal &&
@@ -104,7 +109,7 @@ void TVolumeBalancerState::UpdateVolumeStats(
         Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
         cpuLack >= StorageConfig->GetCpuLackThreshold();
 
-    PushSuppressedByLoad = false;
+    PushSuppressedByLoad = pushVolume && SuppressPushByLoad();
 
     if (pushVolume) {
         VolumeToPull = {};
@@ -193,9 +198,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
         if (info.LastSuccessfulPull + PullDelayResetTimespan <= now) {
             info.BackoffDelayProvider.Reset();
         }
-    } else if (!info.NextPullAttempt &&
-               info.PreemptionSource != NProto::SOURCE_NONE)
-    {
+    } else if (info.IsPreempted() && !info.NextPullAttempt) {
         info.NextPullAttempt =
             now + info.BackoffDelayProvider.GetDelayAndIncrease();
     }
@@ -283,9 +286,7 @@ void TVolumeBalancerState::RenderPreemptedVolumes(
                 }
             }
             for (const auto& [diskId, info]: Volumes) {
-                if (!info.IsLocal && info.PreemptionSource !=
-                                         NProto::EPreemptionSource::SOURCE_NONE)
-                {
+                if (info.IsPreempted()) {
                     auto cls = (info.NextPullAttempt <= now)
                         ? "success"
                         : "danger";
@@ -405,12 +406,7 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
     VolumeToPush = {};
-    PushSuppressedByLoad = SuppressPushByLoad();
-
-    const bool pushEnabled =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        !PushSuppressedByLoad;
-    if (!pushEnabled) {
+    if (PushSuppressedByLoad) {
         return;
     }
 
@@ -537,22 +533,19 @@ bool TVolumeBalancerState::SuppressPushByLoad() const
         return false;
     }
 
-    ui64 locallyBoundLoad = 0;
-    ui64 hiveManagedLoad = 0;
+    ui64 localLoad = 0;
+    ui64 totalLoad = 0;
 
     for (const auto& [_, info]: Volumes) {
-        if (!info.Cost) {
-            continue;
-        }
+        const ui64 cost = info.Cost ? info.Cost->GetValue() : 0;
+        totalLoad += cost;
         if (info.IsLocal) {
-            locallyBoundLoad += info.Cost->GetValue();
-        } else {
-            hiveManagedLoad += info.Cost->GetValue();
+            localLoad += cost;
         }
     }
-    const ui64 total = locallyBoundLoad + hiveManagedLoad;
-    return total != 0 &&
-           locallyBoundLoad * PercentsMultiplier <
-               StorageConfig->GetVolumeBalancerMinLoadPercentage() * total;
+    return totalLoad != 0 &&
+           localLoad * PercentsMultiplier <
+               StorageConfig->GetVolumeBalancerMinLoadPercentage() * totalLoad;
 }
+
 }   // namespace NCloud::NBlockStore::NStorage

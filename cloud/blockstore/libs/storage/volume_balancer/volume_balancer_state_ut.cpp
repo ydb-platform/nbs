@@ -891,35 +891,35 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
 
     Y_UNIT_TEST(ShouldSkipPushBasedOnLocallyBoundVolumeLoad)
     {
-        const auto local = [](ui64 readIops, const TString& diskId = "local")
+        const auto readLoad = [](ui64 iops)
+        {
+            return TVolumeLoadProfile{
+                .ReadBlobIops = iops,
+                .ReadBlobBW = iops * 4_KB};
+        };
+        const auto local = [&](ui64 readIops, const TString& diskId = "local")
         {
             return TVolumeStatsRecipe{
                 .DiskId = diskId,
                 .Source = NProto::SOURCE_NONE,
-                .LoadProfile =
-                    {.ReadBlobIops = readIops, .ReadBlobBW = readIops * 4_KB},
+                .LoadProfile = readLoad(readIops),
                 .SufferCount = 1};
         };
-        const auto hive = [](ui64 readIops)
+        const auto hive = [&](ui64 readIops)
         {
             return TVolumeStatsRecipe{
                 .DiskId = "hive",
                 .IsLocal = false,
                 .Source = NProto::SOURCE_NONE,
-                .LoadProfile = {
-                    .ReadBlobIops = readIops,
-                    .ReadBlobBW = readIops * 4_KB}};
+                .LoadProfile = readLoad(readIops)};
         };
-
-        const auto preempted = [](ui64 readIops = 0)
+        const auto preempted = [&](ui64 readIops = 0)
         {
             return TVolumeStatsRecipe{
                 .DiskId = "preempted",
                 .IsLocal = false,
                 .Source = NProto::SOURCE_BALANCER,
-                .LoadProfile = {
-                    .ReadBlobIops = readIops,
-                    .ReadBlobBW = readIops * 4_KB}};
+                .LoadProfile = readLoad(readIops)};
         };
 
         struct TCase
@@ -953,8 +953,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             {.Name = "suppression disabled",
              .Volumes = {local(39), hive(61)},
              .ExpectedPush = "local",
-
              .SkipPushBasedOnLoad = false},
+
             {.Name = "no blob I/O",
              .Volumes = {local(0), hive(0)},
              .ExpectedPush = "local"},
@@ -988,7 +988,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .ExpectedPull = "preempted",
              .CpuLack = CpuUnderload},
 
-            {.Name = "suppressed push with a volume due for pull",
+            {.Name = "preempted tablet placed back here counts as Hive load",
              .Volumes = {local(39), preempted(61)},
              .ExpectedPushSuppressed = true},
 
@@ -1029,8 +1029,6 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 test.ExpectedPushSuppressed,
                 testEnv.IsPushSuppressed(),
                 test.Name);
-
-            testEnv.Simulate(UpdateCountersInterval, CpuUnderload);
         }
     }
 }

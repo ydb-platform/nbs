@@ -72,6 +72,9 @@ private:
             TInstant now,
             ui32 sufferStatsNumSamples);
 
+        // Mounted here, but its tablet is kept off this node by preemption
+        // (by the balancer, manually or at the initial mount).
+        bool IsPreempted() const;
         bool IsPreemptedByBalancer() const;
     };
 

@@ -2359,10 +2359,10 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             for (const auto& diskId: diskIds) {
                 auto& volume = stats.emplace_back();
                 volume.SetDiskId(diskId);
+                // Load must be reported whether or not the host is set.
                 if (diskId == DefaultDiskId) {
                     volume.SetHost("localhost");
                 }
-                volume.SetIsLocal(true);
             }
             return client.GetVolumeStats(std::move(stats));
         };
