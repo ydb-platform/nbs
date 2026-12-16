@@ -138,6 +138,17 @@ public:
     {
         Y_UNUSED(updateIntervalFinished);
 
+        for (auto& service: Services) {
+            service.Update();
+        }
+
+        // after the updates, so the first MaxRequestBytes spans an interval
+        AddNewServices();
+    }
+
+private:
+    void AddNewServices()
+    {
         for (auto& entry: Registry->GetEntries(RegisteredCount)) {
             ++RegisteredCount;
 
@@ -145,10 +156,6 @@ public:
                              ->GetSubgroup("io_service", entry.ServiceId);
 
             Services.emplace_back(Timer, *group, std::move(entry.Stats));
-        }
-
-        for (auto& service: Services) {
-            service.Update();
         }
     }
 };

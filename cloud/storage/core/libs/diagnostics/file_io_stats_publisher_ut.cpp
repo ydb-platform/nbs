@@ -66,6 +66,21 @@ struct TFixture: public NUnitTest::TBaseFixture
         Timer->AdvanceTime(delay);
         Publisher->UpdateStats(false);
     }
+
+    // The first creates the counters, the second one publishes values
+    void PublishNewServices()
+    {
+        Tick();
+        Tick();
+    }
+
+    // Idle updates until the peaks (MaxTime, MaxRequestBytes) age out
+    void AgeOutPeaks()
+    {
+        for (size_t i = 0; i != DEFAULT_BUCKET_COUNT; ++i) {
+            Tick();
+        }
+    }
 };
 
 void Complete(
@@ -103,6 +118,10 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
         TFileIOCompletion inFlight;
         stats->RequestStarted(EFileIORequest::Write, inFlight);
 
+        // the first update only creates the counters of a new service
+        Tick();
+        UNIT_ASSERT_VALUES_EQUAL(0, Get("ReadBlocks", "Count"));
+
         // repeated publication should not double-count cumulative values
         for (int i = 0; i != 3; ++i) {
             Tick();
@@ -128,7 +147,13 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
         // rate
         Complete(*stats, EFileIORequest::Write, 1_MB);
         Tick();
-        UNIT_ASSERT_VALUES_EQUAL(1_MB, Get("WriteBlocks", "RequestBytes"));
+        // traffic is averaged over the whole update interval
+        Complete(*stats, EFileIORequest::Write, 1_MB);
+        Tick();
+        UNIT_ASSERT_VALUES_EQUAL(2_MB, Get("WriteBlocks", "RequestBytes"));
+        UNIT_ASSERT_VALUES_EQUAL(1_MB, Get("WriteBlocks", "MaxRequestBytes"));
+
+        AgeOutPeaks();
         UNIT_ASSERT_VALUES_EQUAL(0, Get("WriteBlocks", "MaxRequestBytes"));
 
         Complete(*stats, EFileIORequest::Write, 1000);
@@ -140,10 +165,7 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
         Tick();
         UNIT_ASSERT_VALUES_EQUAL(1000, Get("WriteBlocks", "MaxRequestBytes"));
 
-        // the peak ages out during idle periods
-        for (size_t i = 0; i != DEFAULT_BUCKET_COUNT; ++i) {
-            Tick();
-        }
+        AgeOutPeaks();
         UNIT_ASSERT_VALUES_EQUAL(0, Get("WriteBlocks", "MaxRequestBytes"));
     }
 
@@ -153,7 +175,7 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
 
         const auto time = TDuration::Seconds(10);
         Complete(*stats, EFileIORequest::Read, 4096, false, time);
-        Tick();
+        PublishNewServices();
 
         const i64 maxTime = Get("ReadBlocks", "MaxTime");
         UNIT_ASSERT_LE(10'000'000, maxTime);
@@ -161,9 +183,7 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
         UNIT_ASSERT_VALUES_EQUAL(0, Get("WriteBlocks", "MaxTime"));
 
         // the peak ages out during idle periods
-        for (size_t i = 0; i != DEFAULT_BUCKET_COUNT; ++i) {
-            Tick();
-        }
+        AgeOutPeaks();
         UNIT_ASSERT_VALUES_EQUAL(0, Get("ReadBlocks", "MaxTime"));
     }
 
@@ -181,7 +201,7 @@ Y_UNIT_TEST_SUITE(TFileIOStatsPublisherTest)
 
         Complete(*aio1, EFileIORequest::Read, 100);
         Complete(*uring0, EFileIORequest::Write, 200);
-        Tick();
+        PublishNewServices();
 
         // services are told apart by backend and id
         UNIT_ASSERT_VALUES_EQUAL(0, Get("ReadBlocks", "Count"));
