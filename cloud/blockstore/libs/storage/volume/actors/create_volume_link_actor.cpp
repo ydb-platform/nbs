@@ -5,6 +5,8 @@
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 #include <cloud/blockstore/libs/storage/volume/actors/propagate_to_follower.h>
 
+#include <cloud/storage/core/libs/common/format.h>
+
 #include <utility>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -14,6 +16,11 @@ using namespace NActors;
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Keep retries bounded because unlink does not notify this actor.
+// Recovery allows several host health checks even for immediate rejections.
+constexpr ui32 MaxInitialDescribeAttempts = 3;
+constexpr ui32 MaxRecoveryDescribeAttempts = 6;
 
 enum EDescribeKind : ui64
 {
@@ -36,32 +43,54 @@ bool IsYdbOverlay(const NProto::TVolume& volume)
 TCreateVolumeLinkActor::TCreateVolumeLinkActor(
         TString logPrefix,
         NActors::TActorId volumeActorId,
-        TLeaderFollowerLink link)
+        TLeaderFollowerLink link,
+        TFollowerDiskInfo::EState initialState)
     : LogPrefix(std::move(logPrefix))
     , VolumeActorId(volumeActorId)
     , Follower{
           .Link = std::move(link),
           .CreatedAt = TInstant::Now(),
-          .State = TFollowerDiskInfo::EState::None}
+          .State = initialState}
 {}
 
 void TCreateVolumeLinkActor::Bootstrap(const TActorContext& ctx)
 {
     Become(&TThis::StateWork);
 
+    auto describeLocal = [&](const TString& diskId, EDescribeKind kind)
+    {
+        NCloud::Send(
+            ctx,
+            MakeSSProxyServiceId(),
+            std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
+                diskId,
+                true),
+            kind);
+    };
+
+    const auto& link = Follower.Link;
+    describeLocal(link.LeaderDiskId, DESCRIBE_KIND_LEADER);
+    if (!link.IsCrossCell()) {
+        describeLocal(link.FollowerDiskId, DESCRIBE_KIND_FOLLOWER);
+        return;
+    }
+
+    DescribeRemoteFollower(ctx);
+}
+
+void TCreateVolumeLinkActor::DescribeRemoteFollower(const TActorContext& ctx)
+{
+    ++RemoteDescribeAttempts;
+    const auto& link = Follower.Link;
+
+    // Disk IDs may coincide. Resolve the physical follower in its own cell.
     NCloud::Send(
         ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.LeaderDiskId,
-            true),
-        DESCRIBE_KIND_LEADER);
-    NCloud::Send(
-        ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.FollowerDiskId,
-            true),
+        MakeCellProxyServiceId(),
+        std::make_unique<TEvCellProxy::TEvDescribeVolumeRequest>(
+            link.FollowerCellId,
+            link.FollowerDiskId,
+            TEvCellProxy::DefaultRequestTimeout),
         DESCRIBE_KIND_FOLLOWER);
 }
 
@@ -90,11 +119,13 @@ void TCreateVolumeLinkActor::LinkVolumes(const TActorContext& ctx)
             LogPrefix.c_str(),
             errorMessage.c_str());
 
-        ReplyAndDie(ctx, MakeError(E_ARGUMENT, errorMessage));
+        FailLink(ctx, MakeError(E_ARGUMENT, errorMessage));
         return;
     }
 
     // Copy only owned blocks between overlays with matching geometry.
+    // The caller must ensure both base checkpoints have identical contents,
+    // including when the volumes are in different cells.
     const bool copyOverlay =
         IsYdbOverlay(LeaderVolume) && IsYdbOverlay(FollowerVolume) &&
         LeaderVolume.GetBlockSize() == FollowerVolume.GetBlockSize() &&
@@ -156,7 +187,7 @@ void TCreateVolumeLinkActor::HandleDescribeVolumeResponse(
             Follower.Link.Describe().c_str(),
             diskId.Quote().c_str(),
             FormatError(error).c_str());
-        ReplyAndDie(ctx, error);
+        FailLink(ctx, error);
         return;
     }
 
@@ -168,6 +199,64 @@ void TCreateVolumeLinkActor::HandleDescribeVolumeResponse(
     VolumeConfigToVolume(volumeConfig, "", volume);
     volume.SetTokenVersion(volumeDescription.GetTokenVersion());
 
+    LinkVolumes(ctx);
+}
+
+void TCreateVolumeLinkActor::HandleRemoteDescribeVolumeResponse(
+    const TEvCellProxy::TEvDescribeVolumeResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    const auto& error = msg->GetError();
+    if (GetErrorKind(error) == EErrorKind::ErrorRetriable) {
+        const bool recovering =
+            Follower.State == TFollowerDiskInfo::EState::Created;
+        const auto maxAttempts = recovering ? MaxRecoveryDescribeAttempts
+                                            : MaxInitialDescribeAttempts;
+        if (RemoteDescribeAttempts < maxAttempts) {
+            const auto delay = RemoteDescribeRetryDelay.GetDelayAndIncrease();
+            LOG_WARN(
+                ctx,
+                TBlockStoreComponents::VOLUME,
+                "%s Describe follower %s failed (attempt %u/%u): %s, "
+                "retrying in %s",
+                LogPrefix.c_str(),
+                Follower.Link.FollowerDiskIdForPrint().Quote().c_str(),
+                RemoteDescribeAttempts,
+                maxAttempts,
+                FormatError(error).c_str(),
+                FormatDuration(delay).c_str());
+
+            ctx.Schedule(delay, new TEvents::TEvWakeup());
+            return;
+        }
+
+        if (!recovering) {
+            // Neither volume has persisted the link. Let the caller retry
+            // CreateVolumeLink without finding a terminal Error record.
+            ReplyAndDie(ctx, error);
+            return;
+        }
+    }
+
+    if (HasError(error)) {
+        FailLink(ctx, error);
+        return;
+    }
+
+    if (msg->Volume.GetDiskId() != Follower.Link.FollowerDiskId) {
+        FailLink(
+            ctx,
+            MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Describe of "
+                    << Follower.Link.FollowerDiskIdForPrint().Quote()
+                    << " returned disk " << msg->Volume.GetDiskId().Quote()));
+        return;
+    }
+
+    FollowerVolume = msg->Volume;
     LinkVolumes(ctx);
 }
 
@@ -189,7 +278,7 @@ void TCreateVolumeLinkActor::HandlePersistedOnLeader(
                 Follower.Link,
                 TPropagateLinkToFollowerActor::EReason::Destruction);
         }
-        ReplyAndDie(ctx, error);
+        FailLink(ctx, error);
         return;
     }
 
@@ -197,7 +286,7 @@ void TCreateVolumeLinkActor::HandlePersistedOnLeader(
         case TFollowerDiskInfo::EState::DataReady:
         case TFollowerDiskInfo::EState::LeadershipTransferred:
         case TFollowerDiskInfo::EState::Error: {
-            ReplyAndDie(
+            FailLink(
                 ctx,
                 MakeError(
                     E_INVALID_STATE,
@@ -236,20 +325,20 @@ void TCreateVolumeLinkActor::HandlePersistedOnFollower(
     PersistOnLeader(ctx);
 }
 
+void TCreateVolumeLinkActor::FailLink(
+    const TActorContext& ctx,
+    const NProto::TError& error)
+{
+    Follower.State = TFollowerDiskInfo::EState::Error;
+    Follower.ErrorMessage = FormatError(error);
+    PersistOnLeader(ctx);
+    ReplyAndDie(ctx, error);
+}
+
 void TCreateVolumeLinkActor::ReplyAndDie(
     const TActorContext& ctx,
     const NProto::TError& error)
 {
-    if (HasError(error)) {
-        Follower.State = TFollowerDiskInfo::EState::Error;
-        Follower.ErrorMessage = FormatError(error);
-
-        auto request =
-            std::make_unique<TEvVolumePrivate::TEvUpdateFollowerStateRequest>(
-                Follower);
-        NCloud::Send(ctx, VolumeActorId, std::move(request));
-    }
-
     auto response = std::make_unique<TEvVolumePrivate::TEvCreateLinkFinished>(
         error,
         Follower.Link);
@@ -266,6 +355,12 @@ STFUNC(TCreateVolumeLinkActor::StateWork)
         HFunc(
             TEvSSProxy::TEvDescribeVolumeResponse,
             HandleDescribeVolumeResponse);
+
+        HFunc(
+            TEvCellProxy::TEvDescribeVolumeResponse,
+            HandleRemoteDescribeVolumeResponse);
+
+        CFunc(TEvents::TEvWakeup::EventType, DescribeRemoteFollower);
 
         HFunc(
             TEvVolumePrivate::TEvUpdateFollowerStateResponse,

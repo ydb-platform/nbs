@@ -424,7 +424,8 @@ TActorsStack TVolumeActor::WrapWithFollowerActorIfNeeded(
                     ctx,
                     LogTitle.GetBrief(),
                     SelfId(),
-                    follower.Link);
+                    follower.Link,
+                    follower.State);
                 auto& createFollowerRequest =
                     State->AccessCreateFollowerRequestInfo(follower.Link);
                 createFollowerRequest.CreateVolumeLinkActor = actor;
@@ -433,7 +434,20 @@ TActorsStack TVolumeActor::WrapWithFollowerActorIfNeeded(
             case TFollowerDiskInfo::EState::Preparing:
             case TFollowerDiskInfo::EState::DataReady:
             case TFollowerDiskInfo::EState::LeadershipTransferred: {
-                // Creating an actor wrapper.
+                // Until remote writes are supported the copier resolves the
+                // follower locally and could write to an unrelated volume.
+                if (follower.State == TFollowerDiskInfo::EState::Preparing &&
+                    follower.Link.IsCrossCell())
+                {
+                    LOG_INFO(
+                        ctx,
+                        TBlockStoreComponents::VOLUME,
+                        "%s Skipping local copier for cross-cell link %s",
+                        LogTitle.GetWithTime().c_str(),
+                        follower.Link.Describe().c_str());
+                    break;
+                }
+
                 auto actorId = NCloud::Register<TFollowerDiskActor>(
                     ctx,
                     LogTitle,

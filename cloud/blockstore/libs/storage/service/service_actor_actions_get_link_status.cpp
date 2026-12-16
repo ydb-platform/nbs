@@ -41,8 +41,6 @@ enum EEndpoint : ui64
     FollowerEndpoint = 2,
 };
 
-constexpr auto CellProxyRequestTimeout = TDuration::Seconds(30);
-
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError ValidatePeerStatus(const TString& output)
@@ -279,7 +277,7 @@ void TGetLinkStatusActionActor::SendRequest(
             RequestInfo->CallContext,
             requestedCellId,
             std::move(action),
-            CellProxyRequestTimeout),
+            TEvCellProxy::DefaultRequestTimeout),
         endpoint);
 }
 

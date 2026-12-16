@@ -14,6 +14,16 @@ namespace NCloud::NBlockStore::NStorage {
 
 ///////////////////////////////////////////////////////////////////////////////
 
+// Send one update. The caller owns the retry policy and handles the response
+// from VolumeProxy (local) or CellProxy (remote).
+void SendUpdateLinkOnFollower(
+    const NActors::TActorContext& ctx,
+    const TCallContextPtr& callContext,
+    const TLeaderFollowerLink& link,
+    NProto::ELinkAction action);
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TPropagateLinkToFollowerActor final
     : public NActors::TActorBootstrapped<TPropagateLinkToFollowerActor>
 {
@@ -47,9 +57,12 @@ public:
 
 private:
     void PersistOnFollower(const NActors::TActorContext& ctx);
+    void ScheduleRetry(const NActors::TActorContext& ctx);
 
+    // Both transports report the original follower error.
+    template <typename TEventPtr>
     void HandlePersistedOnFollower(
-        const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+        const TEventPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleWakeup(
