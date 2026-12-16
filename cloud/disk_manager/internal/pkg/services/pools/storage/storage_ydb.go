@@ -434,31 +434,6 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
-func (s *storageYDB) ListAllBaseDiskStatesInZone(
-	ctx context.Context,
-	zoneID string,
-) ([]BaseDiskState, error) {
-
-	var baseDisks []BaseDiskState
-	err := s.db.Execute(
-		ctx,
-		func(ctx context.Context, session *persistence.Session) error {
-			var err error
-			baseDisks, err = s.listAllBaseDiskStatesInZone(ctx, session, zoneID)
-			if err != nil {
-				return err
-			}
-
-			return ctx.Err()
-		},
-	)
-
-	if err != nil {
-		return nil, err
-	}
-	return baseDisks, nil
-}
-
 func (s *storageYDB) GetBaseDiskStates(
 	ctx context.Context,
 	ids []string,
