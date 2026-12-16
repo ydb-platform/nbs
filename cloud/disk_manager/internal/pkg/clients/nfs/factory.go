@@ -2,6 +2,7 @@ package nfs
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
@@ -32,6 +33,43 @@ func (f *factory) HasZone(zoneID string) bool {
 	return ok
 }
 
+func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {
+	timeout, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", name, value, err)
+	}
+
+	if timeout < 0 {
+		return 0, fmt.Errorf("%s %q must be non-negative", name, value)
+	}
+
+	return timeout, nil
+}
+
+func ValidateClientTimeouts(config *nfs_config.ClientConfig) error {
+	_, err := parseNonNegativeTimeout(
+		"DurableClientTimeout",
+		config.GetDurableClientTimeout(),
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = parseNonNegativeTimeout(
+		"GrpcClientTimeout",
+		config.GetGrpcClientTimeout(),
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = parseNonNegativeTimeout(
+		"FilestoreControlRequestsTimeout",
+		config.GetFilestoreControlRequestsTimeout(),
+	)
+	return err
+}
+
 func (f *factory) NewClient(
 	ctx context.Context,
 	zoneID string,
@@ -53,14 +91,25 @@ func (f *factory) NewClient(
 		)
 	}
 
-	durableClientTimeout, err := time.ParseDuration(
+	durableClientTimeout, err := parseNonNegativeTimeout(
+		"DurableClientTimeout",
 		f.config.GetDurableClientTimeout(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	grpcClientTimeout, err := time.ParseDuration(
+
+	grpcClientTimeout, err := parseNonNegativeTimeout(
+		"GrpcClientTimeout",
 		f.config.GetGrpcClientTimeout(),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	filestoreControlRequestsTimeout, err := parseNonNegativeTimeout(
+		"FilestoreControlRequestsTimeout",
+		f.config.GetFilestoreControlRequestsTimeout(),
 	)
 	if err != nil {
 		return nil, err
@@ -90,10 +139,11 @@ func (f *factory) NewClient(
 	}
 
 	return &client{
-		nfs:                    nfs,
-		metrics:                f.metrics,
-		sessionMetricsRegistry: f.sessionMetricsRegistry,
-		zoneID:                 zoneID,
+		nfs:                             nfs,
+		filestoreControlRequestsTimeout: filestoreControlRequestsTimeout,
+		metrics:                         f.metrics,
+		sessionMetricsRegistry:          f.sessionMetricsRegistry,
+		zoneID:                          zoneID,
 	}, nil
 }
 

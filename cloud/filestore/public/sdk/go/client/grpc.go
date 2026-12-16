@@ -25,6 +25,44 @@ const (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type requestTimeoutKey struct{}
+
+// WithRequestTimeout overrides the client-side deadlines for requests made
+// with the returned context: both the per-attempt gRPC timeout and the total
+// retry timeout of the durable client. It does not change the request timeout
+// header; use RequestTimeoutHeaderKey for that. Non-positive values are
+// ignored.
+func WithRequestTimeout(
+	ctx context.Context,
+	timeout time.Duration,
+) context.Context {
+
+	// A non-positive value leaves the context unchanged: an existing override
+	// is preserved; otherwise the client uses its configured default.
+	if timeout <= 0 {
+		return ctx
+	}
+
+	return context.WithValue(ctx, requestTimeoutKey{}, timeout)
+}
+
+func getRequestTimeout(
+	ctx context.Context,
+	defaultTimeout time.Duration,
+) time.Duration {
+
+	// A missing key makes the two-result type assertion return ok=false without
+	// panicking; TestRequestTimeoutOverrideMissingKeyUsesDefault covers this.
+	timeout, ok := ctx.Value(requestTimeoutKey{}).(time.Duration)
+	if ok && timeout > 0 {
+		return timeout
+	}
+
+	return defaultTimeout
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type grpcClient struct {
 	logger   Logger
 	impl     api.TFileStoreServiceClient
@@ -90,7 +128,10 @@ func (client *grpcClient) executeRequest(
 	client.setupHeaders(ctx, req)
 
 	client.logger.Debugf("%s #%d sending request", requestName(req), requestID)
-	ctx, cancel := context.WithTimeout(ctx, client.timeout)
+	ctx, cancel := context.WithTimeout(
+		ctx,
+		getRequestTimeout(ctx, client.timeout),
+	)
 	defer cancel()
 
 	started := time.Now()
@@ -618,7 +659,10 @@ func (client *grpcEndpointClient) executeRequest(
 		requestID,
 	)
 
-	ctx, cancel := context.WithTimeout(ctx, client.timeout)
+	ctx, cancel := context.WithTimeout(
+		ctx,
+		getRequestTimeout(ctx, client.timeout),
+	)
 	defer cancel()
 
 	started := time.Now()
