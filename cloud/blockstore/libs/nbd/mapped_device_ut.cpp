@@ -56,7 +56,7 @@ struct TTestDevice final
 struct TTestFactory final
     : IDeviceFactory
 {
-    const std::shared_ptr<TTestDevice> Device;
+    std::shared_ptr<TTestDevice> Device;
     TString RequestedPath;
     bool Free = false;
 
@@ -407,6 +407,134 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         f.Mapper->ResizeResult = MakeFuture(NProto::TError());
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Resize(8192)));
         f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+    }
+
+    Y_UNIT_TEST(ShouldSerializeMappingDuringReconnect)
+    {
+        TFixture f;
+        auto factory = f.Factory(true);
+        auto device = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Start()));
+        f.Events.clear();
+
+        auto resized = NewPromise<NProto::TError>();
+        f.Mapper->ResizeResult = resized.GetFuture();
+        auto resize = device->Resize(8192);
+        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+
+        auto queuedResize = device->Resize(16384);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
+        auto replacement = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        auto started = replacement->Start();
+        f.CheckEvents(
+            {"nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192",
+             "nbd-resize:16384",
+             "nbd-stop",
+             "nbd-start"});
+        UNIT_ASSERT(!queuedResize.IsReady());
+        UNIT_ASSERT(!started.IsReady());
+
+        // A failed mapper operation must also release the queue.
+        resized.SetValue(MakeError(E_FAIL));
+        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(resize));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(queuedResize));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(started));
+        f.CheckEvents(
+            {"nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192",
+             "nbd-resize:16384",
+             "nbd-stop",
+             "nbd-start",
+             "dm-create:/dev/nbd7"});
+    }
+
+    Y_UNIT_TEST(ShouldRejectBackingResizeAfterReconnect)
+    {
+        TFixture f;
+        auto factory = f.Factory(true);
+        auto device = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Start()));
+        f.Events.clear();
+
+        auto resized = NewPromise<NProto::TError>();
+        f.Nbd->ResizeResult = resized.GetFuture();
+        auto resize = device->Resize(8192);
+        f.CheckEvents({"nbd-resize:8192"});
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
+
+        auto replacement = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(replacement->Start()));
+        resized.SetValue({});
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(resize));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(device->Resize(16384)));
+        f.CheckEvents(
+            {"nbd-resize:8192",
+             "nbd-stop",
+             "nbd-start",
+             "dm-create:/dev/nbd7"});
+    }
+
+    Y_UNIT_TEST(ShouldSerializeRemovalWithoutBlockingOtherMappings)
+    {
+        TFixture f;
+        auto factory = f.Factory(true);
+        auto device = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Start()));
+        f.Events.clear();
+
+        auto resized = NewPromise<NProto::TError>();
+        f.Mapper->ResizeResult = resized.GetFuture();
+        auto resize = device->Resize(8192);
+        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+        auto stopped = device->Stop(true);
+
+        auto nbd = std::make_shared<TTestDevice>(f.Events);
+        nbd->Path = "/dev/nbd8";
+        f.NbdFactory->Device = nbd;
+        auto other = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd8",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(other->Start()));
+        UNIT_ASSERT(!stopped.IsReady());
+        f.CheckEvents(
+            {"nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192",
+             "nbd-start",
+             "dm-create:/dev/nbd8"});
+
+        resized.SetValue({});
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(resize));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(stopped));
+        f.CheckEvents(
+            {"nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192",
+             "nbd-start",
+             "dm-create:/dev/nbd8",
+             "dm-remove:/dev/dm-nbd7",
+             "nbd-delete"});
     }
 }
 

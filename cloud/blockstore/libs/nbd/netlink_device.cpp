@@ -112,8 +112,7 @@ private:
     std::optional<ui32> DeviceIndex;
 
     TFuture<NProto::TError> StartResult;
-    TFuture<NProto::TError> StopResult;
-    bool Disconnected = false;
+    TFuture<NProto::TError> DisconnectResult;
 
 public:
     TNetlinkDevice(
@@ -138,6 +137,7 @@ private:
     TFuture<NProto::TError> Reconfigure();
     template <typename... TPrefix>
     TFuture<NProto::TError> Connect(TPrefix... prefix);
+    bool ShouldDisconnect() const;
     TFuture<NProto::TError> Disconnect();
 
     TString GetDevice() const;
@@ -213,18 +213,16 @@ TFuture<NProto::TError> TNetlinkDevice::Start()
 
 TFuture<NProto::TError> TNetlinkDevice::Stop(bool deleteDevice)
 {
-    if (!StopResult.Initialized()) {
+    if (static_cast<SOCKET>(Socket) != INVALID_SOCKET) {
         DisconnectSocket();
-        StopResult = MakeFuture(MakeError(S_OK));
     }
-
-    if (deleteDevice && DeviceIndex && !Disconnected) {
-        auto disconnect = Disconnect();
-        Disconnected = true;
-        StopResult = std::move(disconnect);
+    if (deleteDevice && ShouldDisconnect()) {
+        DisconnectResult = Disconnect();
     }
-
-    return StopResult;
+    if (DisconnectResult.Initialized()) {
+        return DisconnectResult;
+    }
+    return MakeFuture(MakeError(S_OK));
 }
 
 // query device status and connect or reconfigure it
@@ -295,6 +293,17 @@ TFuture<NProto::TError> TNetlinkDevice::Connect(TPrefix... prefix)
             self->DeviceIndex = result.GetValue().Msg.Index;
             return MakeError(S_OK);
         });
+}
+
+bool TNetlinkDevice::ShouldDisconnect() const
+{
+    if (!DeviceIndex) {
+        return false;
+    }
+    if (!DisconnectResult.Initialized() || DisconnectResult.HasException()) {
+        return true;
+    }
+    return DisconnectResult.HasValue() && HasError(DisconnectResult.GetValue());
 }
 
 TFuture<NProto::TError> TNetlinkDevice::Disconnect()

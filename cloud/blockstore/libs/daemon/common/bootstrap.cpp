@@ -241,6 +241,11 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
         config.DiscoveryConfig,
         "Bootstrap configuration is incomplete");
 
+    Y_ENSURE(
+        !config.ServerConfig->GetNbdDeviceMapper() ||
+            config.ServerConfig->GetAutomaticNbdDeviceManagement(),
+        "NbdDeviceMapper requires AutomaticNbdDeviceManagement");
+
     // Retain the selected wrappers and values for the bootstrap lifetime.
     BootstrapConfig =
         std::make_unique<const TBootstrapConfig>(std::move(config));
