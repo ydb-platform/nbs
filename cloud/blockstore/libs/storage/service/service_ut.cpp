@@ -59,10 +59,12 @@ ui32 SetupTestEnvWithCellId(TTestEnv& env, TString cellId)
         std::move(cellId));
 }
 
-ui32 CreateCellNode(TTestEnv& env, const TString& cellId)
+ui32 CreateCellNode(
+    TTestEnv& env,
+    const TString& cellId,
+    NProto::TStorageServiceConfig config)
 {
     env.CreateSubDomain(cellId);
-    NProto::TStorageServiceConfig config;
     config.SetSchemeShardDir("/local/" + cellId);
     return env.CreateBlockStoreNode(
         cellId,

@@ -579,6 +579,9 @@ ModifyScheme {
         if self.__grpc_trace:
             command += ["--grpc-trace"]
 
+        if self.cells_config is not None and self.cells_config.CellsEnabled:
+            append_conf_file_arg(command, self.config_path(), "--cells-file", "cells.txt")
+
         if not self.__load_configs_from_cms:
             config_files = {
                 "--diag-file": "diag.txt",

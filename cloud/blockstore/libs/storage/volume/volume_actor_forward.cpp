@@ -31,6 +31,73 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The request may cross a tablet pipe or wait in a queue. Only the target
+// volume knows whether the addressed link still accepts writes.
+template <typename TMethod>
+TResultOrError<TBlockRange64> BuildCellCopyRange(
+    const typename TMethod::TRequest& msg,
+    const TVolumeState& state)
+{
+    const auto& record = msg.Record;
+    const auto& headers = record.GetHeaders();
+    if (record.GetDiskId() != state.GetDiskId() ||
+        !state.IsFollowingRemoteLink(
+            headers.GetCopyLinkUUID(),
+            headers.GetCellId()))
+    {
+        return MakeError(
+            E_PRECONDITION_FAILED,
+            TStringBuilder() << TMethod::Name << " to " << headers.GetCellId()
+                             << "/" << state.GetDiskId()
+                             << " does not match an active follower link");
+    }
+
+    const ui32 blockSize = state.GetBlockSize();
+    if (!blockSize || !state.GetBlocksCount()) {
+        return MakeError(E_REJECTED, "Cell copy target geometry is not ready");
+    }
+
+    ui64 count = 0;
+    if constexpr (std::is_same_v<TMethod, TEvService::TWriteBlocksMethod>) {
+        if (record.GetBlockSize() && record.GetBlockSize() != blockSize) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "Copy block size " << record.GetBlockSize()
+                    << " differs from target block size " << blockSize
+                    << " for " << state.GetDiskId().Quote());
+        }
+
+        // Copy writes are serialized with one target block per buffer.
+        // Downstream range helpers accumulate the byte count in ui32.
+        const auto& blocks = record.GetBlocks();
+        count = blocks.BuffersSize();
+        if (count * blockSize > Max<ui32>()) {
+            return MakeError(E_ARGUMENT, "Cell copy write is too large");
+        }
+        for (const auto& buffer: blocks.GetBuffers()) {
+            if (buffer.size() != blockSize) {
+                return MakeError(
+                    E_ARGUMENT,
+                    TStringBuilder()
+                        << "Expected " << blockSize
+                        << " bytes per copy buffer, got " << buffer.size());
+            }
+        }
+    } else if constexpr (IsZeroMethod<TMethod>) {
+        count = record.GetBlocksCount();
+    } else {
+        return MakeError(
+            E_ARGUMENT,
+            "Expected a serialized copy write or zero");
+    }
+
+    if (!count) {
+        return MakeError(E_ARGUMENT, "Cell copy requires at least one block");
+    }
+    return TBlockRange64::WithLength(record.GetStartIndex(), count);
+}
+
 template <typename TMethod>
 void StoreThrottlerDelay(
     typename TMethod::TResponse& response,
@@ -626,12 +693,31 @@ void TVolumeActor::ForwardRequest(
     auto* msg = ev->Get();
     ui64 now = GetCycleCount();
 
+    auto replyError = [&](NProto::TError error)
+    {
+        auto response = std::make_unique<typename TMethod::TResponse>(
+            std::move(error));
+
+        FillResponse<TMethod>(*response, *msg->CallContext, now);
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+    };
+
     // Fill block range.
     TBlockRange64 blockRange;
     if constexpr (
         IsReadOrWriteMethod<TMethod> || IsDescribeBlocksMethod<TMethod>)
     {
-        blockRange = BuildRequestBlockRange(*msg, State->GetBlockSize());
+        if (msg->Record.GetHeaders().GetCopyLinkUUID()) {
+            auto [range, error] = BuildCellCopyRange<TMethod>(*msg, *State);
+            if (HasError(error)) {
+                replyError(std::move(error));
+                return;
+            }
+            blockRange = range;
+        } else {
+            blockRange = BuildRequestBlockRange(*msg, State->GetBlockSize());
+        }
     }
 
     LOG_DEBUG(
@@ -664,16 +750,6 @@ void TVolumeActor::ForwardRequest(
         msg->CallContext->RequestId);
 
     UpdateIngestTimeStats<TMethod>(ev, ctx.Now());
-
-    auto replyError = [&] (NProto::TError error)
-    {
-        auto response = std::make_unique<typename TMethod::TResponse>(
-            std::move(error));
-
-        FillResponse<TMethod>(*response, *msg->CallContext, now);
-
-        NCloud::Reply(ctx, *ev, std::move(response));
-    };
 
     if (!VolumeRequestIdGenerator->CanAdvance()) {
         replyError(MakeError(

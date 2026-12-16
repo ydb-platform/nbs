@@ -19,6 +19,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
 
@@ -990,6 +991,114 @@ func (s *service) MigrateDisk(
 			DstPlacementPartitionIndex: req.DstPlacementPartitionIndex,
 			IsMigrationBetweenCells:    req.IsMigrationBetweenCells,
 		},
+	)
+}
+
+func (s *service) scheduleVolumeTransfer(
+	ctx context.Context,
+	req *disk_manager.TransferVolumeViaLinkRequest,
+) (string, error) {
+
+	// Workers always lock for an admitted transfer, even after a config change.
+	if !s.config.GetPreventConcurrentDiskModifications() {
+		return "", common.NewInvalidArgumentError(
+			"volume-link transfers are disabled: " +
+				"PreventConcurrentDiskModifications must be enabled",
+		)
+	}
+
+	diskID := req.GetSrcDiskId()
+	meta, err := s.resourceStorage.GetDiskMeta(ctx, diskID)
+	if err != nil {
+		return "", err
+	}
+
+	if meta == nil || meta.DeleteTaskID != "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk %q does not exist or is being deleted",
+			diskID,
+		)
+	}
+
+	if meta.CreateTaskID == "" || meta.ZoneID == "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk %q has incomplete metadata: CreateTaskID=%q, CellID=%q",
+			diskID,
+			meta.CreateTaskID,
+			meta.ZoneID,
+		)
+	}
+
+	// Pin the source before queuing. The worker rechecks it under the lock.
+	return s.taskScheduler.ScheduleNonCancellableTask(
+		ctx,
+		TransferVolumeViaLinkTaskType,
+		"",
+		"",
+		&protos.TransferVolumeViaLinkRequest{
+			LogicalDiskId:              diskID,
+			DstCellId:                  req.GetDstCellId(),
+			ZoneId:                     req.GetZoneId(),
+			ExpectedSourceCreateTaskId: meta.CreateTaskID,
+			ExpectedSourceCellId:       meta.ZoneID,
+		},
+	)
+}
+
+func (s *service) TransferVolumeViaLink(
+	ctx context.Context,
+	req *disk_manager.TransferVolumeViaLinkRequest,
+) (string, error) {
+
+	diskID := req.GetSrcDiskId()
+	if diskID == "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk ID is required",
+		)
+	}
+
+	caller := headers.GetAccountID(ctx)
+	taskID, scheduleErr := s.scheduleVolumeTransfer(ctx, req)
+	var task tasks_storage.TaskState
+	var err error
+	if scheduleErr == nil {
+		// A legacy storage key hit can return the ID of an unrelated task.
+		task, err = s.taskStorage.GetTask(ctx, taskID)
+	} else {
+		key := headers.GetIdempotencyKey(ctx)
+		if key == "" {
+			return "", scheduleErr
+		}
+
+		// After a move the pinned source cell differs on a repeat request.
+		task, err = s.taskStorage.GetTaskByIdempotencyKey(ctx, key, caller)
+		if task_errors.Is(err, task_errors.NewEmptyNotFoundError()) {
+			return "", scheduleErr
+		}
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	if task.TaskType == TransferVolumeViaLinkTaskType &&
+		task.CreatedBy == caller {
+
+		var saved protos.TransferVolumeViaLinkRequest
+		if err := proto.Unmarshal(task.Request, &saved); err != nil {
+			return "", err
+		}
+
+		if saved.LogicalDiskId == diskID &&
+			saved.DstCellId == req.GetDstCellId() &&
+			saved.ZoneId == req.GetZoneId() {
+
+			return task.ID, nil
+		}
+	}
+
+	return "", common.NewInvalidArgumentError(
+		"idempotency key already used for a different request",
 	)
 }
 

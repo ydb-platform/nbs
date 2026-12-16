@@ -52,11 +52,9 @@ void TVolumeActor::HandleWaitReady(
         "%s Received WaitReady request",
         LogTitle.GetWithTime().c_str());
 
-    const auto& volumeConfig = State->GetMeta().GetVolumeConfig();
-
     auto response = std::make_unique<TEvVolume::TEvWaitReadyResponse>();
     auto& volume = *response->Record.MutableVolume();
-    VolumeConfigToVolume(volumeConfig, State->GetPrincipalDiskId(), volume);
+    State->FillVolumeConfig(volume);
 
     NCloud::Reply(ctx, *ev, std::move(response));
 }

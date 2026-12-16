@@ -109,6 +109,13 @@ struct ICellManager: public IStartable
         const NProto::THeaders& headers,
         const NProto::TClientConfig& clientConfig) = 0;
 
+    // Resolve only the requested cell. A caller-supplied Headers.CellId
+    // must never change the normal discovery policy of DescribeVolume.
+    [[nodiscard]] virtual TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr callContext,
+        const TString& cellId,
+        NProto::TDescribeVolumeRequest request) = 0;
+
     [[nodiscard]] virtual std::shared_ptr<TCellInboundActivity>
         GetInboundActivity() = 0;
 

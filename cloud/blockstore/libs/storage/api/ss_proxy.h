@@ -106,6 +106,9 @@ struct TEvSSProxy
 
         const ui64 FillGeneration;
 
+        // A delayed cleanup must only drop the path verified by the caller.
+        NKikimrSchemeOp::TApplyIf ApplyIf;
+
         TModifyVolumeRequest(
                 EOpType opType,
                 TString diskId,

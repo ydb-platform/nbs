@@ -1,3 +1,4 @@
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/partition.h>
 #include <cloud/blockstore/libs/storage/api/stats_service.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
@@ -688,16 +689,21 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
 {
     struct TEnv
     {
-        std::unique_ptr<TTestActorRuntime> Runtime = PrepareTestActorRuntime();
-        TVolumeClient Volume{*Runtime};
-        const TLeaderFollowerLink Link{
-            .LinkUUID = "link-uuid",
-            .LeaderDiskId = "leader",
-            .LeaderCellId = "cell-a",
-            .FollowerDiskId = "vol0",
-            .FollowerCellId = "cell-a"};
+        std::unique_ptr<TTestActorRuntime> Runtime;
+        TVolumeClient Volume;
+        const TLeaderFollowerLink Link;
 
-        TEnv()
+        explicit TEnv(
+                TString followerCellId = "cell-a",
+                NProto::TStorageServiceConfig config = {})
+            : Runtime(PrepareTestActorRuntime(std::move(config)))
+            , Volume(*Runtime)
+            , Link{
+                  .LinkUUID = "link-uuid",
+                  .LeaderDiskId = "leader",
+                  .LeaderCellId = "cell-a",
+                  .FollowerDiskId = "vol0",
+                  .FollowerCellId = std::move(followerCellId)}
         {
             Volume.UpdateVolumeConfig();
             Volume.WaitReady();
@@ -845,6 +851,59 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
         auto requestLink = env.Link;
         requestLink.LeaderDiskId = "another-leader";
         env.CheckCompletion(requestLink);
+    }
+
+    Y_UNIT_TEST(ShouldResumeRemoteCleanupWithoutStartingPartitions)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetDisableStartPartitionsForGc(true);
+        TEnv env("cell-b", std::move(config));
+        auto& runtime = *env.Runtime;
+
+        // A test peer receives the real delayed requests from the tablet.
+        const auto proxy = runtime.AllocateEdgeActor();
+        runtime.RegisterService(MakeCellProxyServiceId(), proxy);
+        runtime.EnableScheduleForActor(MakeCellProxyServiceId());
+        auto receive = [&]
+        {
+            using TCleanup = TEvCellProxy::TEvExecuteActionRequest;
+            auto event = runtime.GrabEdgeEventRethrow<TCleanup>(
+                proxy,
+                TDuration::Minutes(3));
+            UNIT_ASSERT(event);
+            UNIT_ASSERT_VALUES_EQUAL("cell-a", event->Get()->CellId);
+            UNIT_ASSERT_VALUES_EQUAL(
+                "destroylinksource",
+                event->Get()->Record.GetAction());
+            return event;
+        };
+        auto reply = [&](const IEventHandle& request, ui32 code)
+        {
+            runtime.Send(new IEventHandle(
+                request.Sender,
+                proxy,
+                new TEvCellProxy::TEvExecuteActionResponse(MakeError(code)),
+                0,
+                request.Cookie));
+        };
+
+        // A timeout must leave the promotion pending and schedule a retry.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            env.UpdateLink(env.Link, NProto::LINK_ACTION_COMPLETED));
+        auto first = receive();
+        reply(*first, E_TIMEOUT);
+        auto retry = receive();
+        UNIT_ASSERT_UNEQUAL(first->Cookie, retry->Cookie);
+        env.CheckLinkStatus(NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED);
+
+        // Lose the retry. Recover without a mount or WaitReady.
+        env.Volume.RebootTablet();
+        auto resumed = receive();
+        UNIT_ASSERT_UNEQUAL(retry->Sender, resumed->Sender);
+        reply(*resumed, S_ALREADY);
+        runtime.DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+        env.CheckLinkStatus(NProto::LINK_STATUS_COMPLETED);
     }
 }
 

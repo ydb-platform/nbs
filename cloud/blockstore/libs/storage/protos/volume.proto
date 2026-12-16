@@ -897,6 +897,9 @@ message TGetLinkStatusRequest
     string FollowerCellId = 6;
 
     ELinkLookupMode LookupMode = 7;
+
+    // Internal source cleanup checks this UUID after matching both addresses.
+    string LinkUUID = 8;
 }
 
 message TGetLinkStatusResponse
@@ -918,6 +921,9 @@ message TGetLinkStatusResponse
     string LinkUUID = 5;
     string LeaderCellId = 6;
     string FollowerCellId = 7;
+
+    // Only the source tablet can confirm the requested link for cleanup.
+    uint64 SourceVolumeTabletId = 8;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;

@@ -105,6 +105,8 @@ private:
     TLog Log;
     const ISessionSwitcherWeakPtr SessionSwitcher;
     const TClientInfo PrimaryClientInfo;
+    const TString PrimaryCellId;
+    const TMountVolumeRecoveryHandler MountRecoveryHandler;
     TClientInfo SecondaryClientInfo;
 
     // BeforeSwitching() sets the WillSwitchToSecondary to true. After that,
@@ -126,13 +128,17 @@ public:
         ILoggingServicePtr logging,
         ISessionSwitcherWeakPtr sessionSwitcher,
         TString diskId,
-        IBlockStorePtr client)
+        IBlockStorePtr client,
+        TString cellId,
+        TMountVolumeRecoveryHandler mountRecoveryHandler)
         : Log(logging->CreateLog("BLOCKSTORE_CLIENT"))
         , SessionSwitcher(std::move(sessionSwitcher))
         , PrimaryClientInfo(
               {.Client = std::move(client),
                .DiskId = std::move(diskId),
                .SessionId = {}})
+        , PrimaryCellId(std::move(cellId))
+        , MountRecoveryHandler(std::move(mountRecoveryHandler))
     {}
 
     void BeforeSwitching() override
@@ -287,11 +293,24 @@ private:
     {
         TFuture<NProto::TMountVolumeResponse> future =
             PrimaryClientInfo.Client->MountVolume(
-                std::move(callContext),
+                callContext,
                 std::move(request));
 
+        if (MountRecoveryHandler) {
+            future = future.Apply(
+                [callContext = std::move(callContext),
+                 recover = MountRecoveryHandler](const auto& result) mutable
+                {
+                    const auto& response = result.GetValue();
+                    if (HasError(response)) {
+                        return recover(std::move(callContext), response);
+                    }
+                    return result;
+                });
+        }
+
         return future.Subscribe(
-            [sessionSwitcher = SessionSwitcher]   //
+            [sessionSwitcher = SessionSwitcher, cellId = PrimaryCellId]   //
             (const TFuture<NProto::TMountVolumeResponse>& future)
             {
                 const NProto::TMountVolumeResponse& response =
@@ -301,9 +320,12 @@ private:
                     response.GetVolume().GetPrincipalDiskId())
                 {
                     if (auto switcher = sessionSwitcher.lock()) {
+                        const auto& volume = response.GetVolume();
+                        const auto& targetCell = volume.GetPrincipalCellId();
                         switcher->SwitchSession(
-                            response.GetVolume().GetDiskId(),
-                            response.GetVolume().GetPrincipalDiskId());
+                            {volume.GetDiskId(), cellId},
+                            {volume.GetPrincipalDiskId(),
+                             targetCell ? targetCell : cellId});
                     }
                 }
             });
@@ -338,13 +360,17 @@ ISwitchableBlockStorePtr CreateSwitchableClient(
     ILoggingServicePtr logging,
     ISessionSwitcherWeakPtr sessionSwitcher,
     TString diskId,
-    IBlockStorePtr client)
+    IBlockStorePtr client,
+    TString cellId,
+    TMountVolumeRecoveryHandler mountRecoveryHandler)
 {
     return std::make_shared<TSwitchableBlockStore>(
         std::move(logging),
         std::move(sessionSwitcher),
         std::move(diskId),
-        std::move(client));
+        std::move(client),
+        std::move(cellId),
+        std::move(mountRecoveryHandler));
 }
 
 TSessionSwitchingGuardPtr CreateSessionSwitchingGuard(

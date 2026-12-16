@@ -4459,3 +4459,137 @@ func TestStorageYDBSchedulesReservedReplacementAtZeroCapacity(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, scheduled)
 }
+
+func TestStorageYDBOverlayTransfer(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	// A slot identifies the logical disk even when the physical ID has changed.
+	store := newStorage(t, ctx, db)
+	disk := &types.Disk{ZoneId: "source", DiskId: "overlay"}
+	capacity := makeDefaultConfig().GetMaxActiveSlots() + 1
+	require.NoError(t, store.ConfigurePool(ctx, "image", "source", capacity, 0))
+	require.NoError(t, store.ConfigurePool(ctx, "image", "target", 1, 0))
+
+	bases, err := store.TakeBaseDisksToSchedule(ctx)
+	require.NoError(t, err)
+	require.Len(t, bases, 3)
+	for i := range bases {
+		bases[i].CreateTaskID = "create-" + bases[i].ID
+	}
+
+	require.NoError(t, store.BaseDisksScheduled(ctx, bases))
+	for _, base := range bases {
+		require.NoError(t, store.BaseDiskCreated(ctx, base))
+	}
+
+	src, err := store.AcquireBaseDiskSlot(ctx, "image", Slot{OverlayDisk: disk})
+	require.NoError(t, err)
+	inTx := func(fn func(*persistence.Transaction) error) error {
+		return db.Execute(
+			ctx,
+			func(ctx context.Context, session *persistence.Session) error {
+				tx, err := session.BeginRWTransaction(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(ctx)
+
+				if err = fn(tx); err != nil {
+					return err
+				}
+
+				return tx.Commit(ctx)
+			},
+		)
+	}
+
+	reserve := func(cell, checkpoint string) (RebaseInfo, error) {
+		var info RebaseInfo
+		err := inTx(func(tx *persistence.Transaction) error {
+			var err error
+			info, err = store.ReserveOverlayTransferTx(
+				ctx,
+				tx,
+				disk,
+				src.ID,
+				checkpoint,
+				cell,
+			)
+			return err
+		})
+		return info, err
+	}
+
+	finish := func(info RebaseInfo, commit bool) error {
+		return inTx(func(tx *persistence.Transaction) error {
+			return store.FinishOverlayTransferTx(ctx, tx, info, commit)
+		})
+	}
+
+	// An in-flight rebase must finish before transfer can reserve the slot.
+	rebase := RebaseInfo{OverlayDisk: disk, BaseDiskID: src.ID}
+	for _, base := range bases {
+		if base.ZoneID == disk.ZoneId && base.ID != src.ID {
+			rebase.TargetBaseDiskID = base.ID
+		}
+	}
+
+	require.NotEmpty(t, rebase.TargetBaseDiskID)
+	require.NoError(t, store.OverlayDiskRebasing(ctx, rebase))
+	_, err = reserve("target", src.CheckpointID)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+
+	// Report the new base to a worker that still has the old physical ID.
+	require.NoError(t, store.OverlayDiskRebased(ctx, rebase))
+	_, err = reserve("target", src.CheckpointID)
+	var changed *OverlayBaseChangedError
+	require.ErrorAs(t, err, &changed)
+	require.Equal(t, rebase.TargetBaseDiskID, changed.BaseDiskID)
+	src.ID = changed.BaseDiskID
+
+	// Neither a missing pool nor a different checkpoint permits flattening.
+	_, err = reserve("absent", src.CheckpointID)
+	require.Error(t, err)
+	_, err = reserve("target", "different-checkpoint")
+	require.Error(t, err)
+
+	// The same-cell copy pins its base without consuming a second slot.
+	local, err := reserve("source", src.CheckpointID)
+	require.NoError(t, err)
+	require.Equal(t, src.ID, local.TargetBaseDiskID)
+	require.NoError(t, finish(local, true))
+	require.NoError(t, store.CheckConsistency(ctx))
+
+	// A restart reuses the same target. Rollback keeps the original slot.
+	first, err := reserve("target", src.CheckpointID)
+	require.NoError(t, err)
+	require.NotEmpty(t, first.TargetBaseDiskID)
+	require.NotEqual(t, src.ID, first.TargetBaseDiskID)
+	replay, err := reserve("target", src.CheckpointID)
+	require.NoError(t, err)
+	require.Equal(t, first, replay)
+	require.NoError(t, finish(first, false))
+	require.NoError(t, store.CheckConsistency(ctx))
+
+	// A delayed rollback cannot free the next attempt's reservation.
+	next, err := reserve("target", src.CheckpointID)
+	require.NoError(t, err)
+	require.Greater(t, next.SlotGeneration, first.SlotGeneration)
+	require.Error(t, finish(first, false))
+	require.NoError(t, finish(next, true))
+	require.NoError(t, store.CheckConsistency(ctx))
+
+	// The logical disk now owns the slot in the destination cell.
+	released, err := store.ReleaseBaseDiskSlot(ctx, &types.Disk{
+		ZoneId: "target",
+		DiskId: disk.DiskId,
+	})
+	require.NoError(t, err)
+	require.Equal(t, next.TargetBaseDiskID, released.ID)
+	require.NoError(t, store.CheckConsistency(ctx))
+}

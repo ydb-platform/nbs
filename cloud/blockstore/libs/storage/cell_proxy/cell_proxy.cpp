@@ -16,6 +16,7 @@
 #include <util/system/hostname.h>
 
 #include <limits>
+#include <type_traits>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -336,10 +337,28 @@ private:
         const TActorContext& ctx)
     {
         // Prefer the known RPC result while the timeout event is still pending.
-        NCloud::Reply(
-            ctx,
-            *RequestInfo,
-            TMethod::MakeResponse(std::move(ev->Get()->Response)));
+        auto response = TMethod::MakeResponse(std::move(ev->Get()->Response));
+        if constexpr (std::is_same_v<TMethod, TDescribeVolumeMethod>) {
+            if (Request.IncludeStorage && !HasError(response->GetError())) {
+                // Storage retains the connection after this actor terminates.
+                auto error = SafeExecute<NProto::TError>(
+                    [&]
+                    {
+                        response->Storage = Connection->GetStorage();
+                        if (!response->Storage) {
+                            return MakeError(E_NOT_IMPLEMENTED,
+                                             "Cell storage is unavailable");
+                        }
+                        return MakeError(S_OK);
+                    });
+                if (HasError(error)) {
+                    ReplyAndDie(ctx, error);
+                    return;
+                }
+            }
+        }
+
+        NCloud::Reply(ctx, *RequestInfo, std::move(response));
         Die(ctx);
     }
 

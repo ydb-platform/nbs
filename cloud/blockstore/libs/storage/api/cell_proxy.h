@@ -3,6 +3,7 @@
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/kikimr/events.h>
+#include <cloud/blockstore/libs/service/public.h>
 #include <cloud/blockstore/public/api/protos/actions.pb.h>
 #include <cloud/blockstore/public/api/protos/volume.pb.h>
 
@@ -29,6 +30,8 @@ struct TEvCellProxy
         TString CellId;
         TString DiskId;
         TDuration Timeout;
+        // The copier needs the data interface of the very same connection.
+        bool IncludeStorage = false;
 
         TDescribeVolumeRequest(
             TString cellId,
@@ -43,6 +46,7 @@ struct TEvCellProxy
     struct TDescribeVolumeResponse
     {
         NProto::TVolume Volume;
+        IStoragePtr Storage;
 
         TDescribeVolumeResponse() = default;
 

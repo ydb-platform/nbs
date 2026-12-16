@@ -130,6 +130,20 @@ void TCreateVolumeLinkActor::LinkVolumes(const TActorContext& ctx)
         IsYdbOverlay(LeaderVolume) && IsYdbOverlay(FollowerVolume) &&
         LeaderVolume.GetBlockSize() == FollowerVolume.GetBlockSize() &&
         LeaderVolume.GetBlocksCount() == FollowerVolume.GetBlocksCount();
+
+    // A cross-cell overlay needs a compatible base selected by the caller.
+    // Reject a plain target before publishing a link that would flatten it.
+    if (Follower.Link.IsCrossCell() && LeaderVolume.GetBaseDiskId() &&
+        !copyOverlay)
+    {
+        FailLink(
+            ctx,
+            MakeError(
+                E_ARGUMENT,
+                "Cross-cell overlay copy requires compatible YDB overlays"));
+        return;
+    }
+
     Follower.CopyMode = copyOverlay
                             ? TFollowerDiskInfo::ECopyMode::Overlay
                             : TFollowerDiskInfo::ECopyMode::Full;

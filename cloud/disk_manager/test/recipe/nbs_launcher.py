@@ -89,6 +89,16 @@ class NbsLauncher:
                 cell_config = TCellConfig()
                 cell_config.CellId = cell["cell_id"]
 
+                # Sessionless link writes require the secure gRPC endpoint.
+                if "secure_port" in cell:
+                    cells_config.CellsEnabled = True
+                    cell_config.SecureGrpcPort = cell["secure_port"]
+                    client = cells_config.GrpcClientConfig
+                    client.SecurePort = cell_config.SecureGrpcPort
+                    client.RootCertsFile = root_certs_file
+                    client.CertFile = cert_file
+                    client.CertPrivateKeyFile = cert_key_file
+
                 for host in cell["hosts"]:
                     cell_host_config = TCellHostConfig()
                     cell_host_config.Fqdn = host

@@ -6,6 +6,8 @@
 
 #include <cloud/storage/core/libs/diagnostics/public.h>
 
+#include <functional>
+
 namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -34,16 +36,29 @@ struct ISwitchableBlockStore: public IBlockStore
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Disk names are unique only within a cell. An empty cell uses the local path.
+struct TSessionLocation
+{
+    TString DiskId;
+    TString CellId;
+};
+
 struct ISessionSwitcher
 {
     virtual ~ISessionSwitcher() = default;
 
     virtual void SwitchSession(
-        const TString& diskId,
-        const TString& newDiskId) = 0;
+        const TSessionLocation& source,
+        const TSessionLocation& target) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// A registered endpoint can recover a failed remount on another cell.
+using TMountVolumeRecoveryHandler =
+    std::function<NThreading::TFuture<NProto::TMountVolumeResponse>(
+        TCallContextPtr,
+        NProto::TMountVolumeResponse)>;
 
 // ISwitchableBlockStore is used for dynamic switching between clients. By
 // default, all requests are sent to the first client. After switching to the
@@ -58,7 +73,9 @@ ISwitchableBlockStorePtr CreateSwitchableClient(
     ILoggingServicePtr logging,
     ISessionSwitcherWeakPtr sessionSwitcher,
     TString diskId,
-    IBlockStorePtr client);
+    IBlockStorePtr client,
+    TString cellId,
+    TMountVolumeRecoveryHandler mountRecoveryHandler);
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -485,6 +485,12 @@ THashSet<TString> TVolumeState::MakeFilteredDeviceIds() const
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TVolumeState::FillVolumeConfig(NProto::TVolume& volume) const
+{
+    VolumeConfigToVolume(Meta.GetVolumeConfig(), PrincipalDiskId, volume);
+    volume.SetPrincipalCellId(PrincipalCellId);
+}
+
 void TVolumeState::FillDeviceInfo(NProto::TVolume& volume) const
 {
     NStorage::FillDeviceInfo(
@@ -1247,6 +1253,29 @@ const TLeaderDisks& TVolumeState::GetAllLeaders() const
     return LeaderDisks;
 }
 
+bool TVolumeState::IsFollowingRemoteLink(
+    const TString& linkUUID,
+    const TString& followerCellId) const
+{
+    // Match() also allows legacy address-only lookups. A remote write needs
+    // both the UUID and the target address of a live cross-cell link.
+    if (!linkUUID || !followerCellId) {
+        return false;
+    }
+    return AnyOf(
+        LeaderDisks,
+        [&](const TLeaderDiskInfo& leader)
+        {
+            const auto& link = leader.Link;
+            return leader.State == TLeaderDiskInfo::EState::Following &&
+                   link.IsCrossCell() && link.LeaderCellId &&
+                   link.LinkUUID == linkUUID &&
+                   link.FollowerDiskId == GetDiskId() &&
+                   link.FollowerCellId == followerCellId &&
+                   !IsLeaderLinkBeingRemoved(link);
+        });
+}
+
 TString TVolumeState::GetPrincipalDiskId() const
 {
     return PrincipalDiskId;
@@ -1340,6 +1369,8 @@ TVolumeState::TakePendingLeadershipTransfer()
 
 void TVolumeState::UpdateLeadershipStatus()
 {
+    PrincipalCellId.clear();
+
     // We need to return the diskId of the disk that is currently the principal.
     // The principal changes when all data is transferred to the follower. At
     // this point, the follower is appointed as the new principal.
@@ -1358,6 +1389,9 @@ void TVolumeState::UpdateLeadershipStatus()
         {
             LeadershipStatus = ELeadershipStatus::LeadershipTransferred;
             PrincipalDiskId = followerInfo.Link.FollowerDiskId;
+            if (followerInfo.Link.IsCrossCell()) {
+                PrincipalCellId = followerInfo.Link.FollowerCellId;
+            }
             return;
         }
     }
@@ -1366,7 +1400,15 @@ void TVolumeState::UpdateLeadershipStatus()
     for (const auto& leaderInfo: LeaderDisks) {
         if (leaderInfo.State == TLeaderDiskInfo::EState::Following) {
             LeadershipStatus = ELeadershipStatus::Follower;
-            PrincipalDiskId = SourceDiskId;
+            // Only a persisted link disambiguates a cell/disk tag from a
+            // legacy disk name containing a slash.
+            const auto& link = leaderInfo.Link;
+            if (link.IsCrossCell() && link.LeaderCellId) {
+                PrincipalDiskId = link.LeaderDiskId;
+                PrincipalCellId = link.LeaderCellId;
+            } else {
+                PrincipalDiskId = SourceDiskId;
+            }
             return;
         }
         if (leaderInfo.State == TLeaderDiskInfo::EState::Leader ||

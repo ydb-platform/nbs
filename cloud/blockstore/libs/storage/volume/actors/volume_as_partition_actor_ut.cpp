@@ -149,7 +149,7 @@ Y_UNIT_TEST_SUITE(TVolumeAsPartitionActorTests)
                 ActorSystem.Register(new TVolumeAsPartitionActor{
                     LogTitle.GetChild(GetCycleCount()),
                     LeaderBlockSize,
-                    FollowerDiskId,
+                    TLeaderFollowerLink{.FollowerDiskId = FollowerDiskId},
                     TDuration::Seconds(30)});
         }
 

@@ -259,7 +259,9 @@ TTestSession CreateTestSession(
         logging,
         ISessionSwitcherWeakPtr(),
         diskId,
-        client);
+        client,
+        {},   // cellId
+        {});   // mountRecoveryHandler
 
     auto durable = CreateDurableClient(
         config,

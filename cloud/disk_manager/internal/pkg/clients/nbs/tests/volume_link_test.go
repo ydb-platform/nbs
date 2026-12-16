@@ -42,6 +42,85 @@ func newVolumeLinkSDKClient(
 	return client
 }
 
+// Start a link on the local NBS server and wait for leadership handover.
+func completeLocalVolumeLink(
+	t *testing.T,
+	ctx context.Context,
+	client nbs.Client,
+	sdk *nbs_client.Client,
+	link nbs.VolumeLink,
+) {
+
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(newContext(), 10*time.Second)
+		defer cancel()
+
+		// A completed follower may already own the disk.
+		err := sdk.DestroyVolumeLink(
+			ctx,
+			link.LeaderDiskID,
+			link.FollowerDiskID,
+			"", // followerCellId: use the local cell.
+		)
+		if !nbs.IsNotFoundError(err) &&
+			nbs_client.GetClientCode(err) != nbs_client.E_INVALID_STATE {
+
+			require.NoError(t, err)
+		}
+	})
+
+	// The adapter must also work on legacy NBS nodes without a CellId.
+	err := client.CreateVolumeLink(ctx, link)
+	require.NoError(t, err)
+
+	// Poll the actual link through the DM adapter, with a bounded wait.
+	for {
+		info, err := client.GetVolumeLinkInfo(ctx, link)
+		require.NoError(t, err)
+		require.NotEqual(
+			t,
+			nbs.VolumeLinkStatusError,
+			info.Status,
+			info.ErrorMessage,
+		)
+		if info.Status == nbs.VolumeLinkStatusCompleted {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("volume link did not complete: %v", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func createVolumeLinkBase(
+	t *testing.T,
+	ctx context.Context,
+	client nbs.Client,
+	baseID string,
+) {
+
+	t.Helper()
+	const checkpointID = "checkpoint"
+	createStandardSSDDisk(t, ctx, client, baseID)
+	t.Cleanup(func() {
+		require.NoError(t, client.DeleteSync(ctx, baseID))
+	})
+
+	err := client.CreateCheckpoint(ctx, nbs.CheckpointParams{
+		DiskID:         baseID,
+		CheckpointID:   checkpointID,
+		CheckpointType: nbs.CheckpointTypeNormal,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, client.DeleteCheckpoint(ctx, baseID, checkpointID))
+	})
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func TestCreateVolumeLinkTarget(t *testing.T) {
@@ -67,6 +146,7 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 		{name: "same-cell", targetCellID: zoneID},
 		{name: "cross-cell", targetCellID: otherZoneID},
 		{name: "overlay", targetCellID: zoneID, overlay: true},
+		{name: "cross-cell-overlay", targetCellID: otherZoneID, overlay: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Create a source with non-default physical parameters.
@@ -82,28 +162,9 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 				ChannelsCount:    8,
 			}
 			if test.overlay {
-				// Back the overlay with a real volume and checkpoint.
-				baseDiskID := sourceDiskID + "-base"
-				createStandardSSDDisk(t, ctx, sourceClient, baseDiskID)
-				t.Cleanup(func() {
-					require.NoError(t, sourceClient.DeleteSync(ctx, baseDiskID))
-				})
-
-				err := sourceClient.CreateCheckpoint(ctx, nbs.CheckpointParams{
-					DiskID:         baseDiskID,
-					CheckpointID:   "checkpoint",
-					CheckpointType: nbs.CheckpointTypeNormal,
-				})
-				require.NoError(t, err)
-				t.Cleanup(func() {
-					require.NoError(
-						t,
-						sourceClient.DeleteCheckpoint(ctx, baseDiskID, "checkpoint"),
-					)
-				})
-
-				opts.BaseDiskId = baseDiskID
+				opts.BaseDiskId = sourceDiskID + "-base"
 				opts.BaseDiskCheckpointId = "checkpoint"
+				createVolumeLinkBase(t, ctx, sourceClient, opts.BaseDiskId)
 				opts.IsSystem = true
 				opts.BlockSize = 4096
 				opts.PartitionsCount = 1
@@ -141,6 +202,18 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 				return nil
 			}
 
+			params := nbs.VolumeLinkTargetParams{
+				Tags:                 "custom=value,other=kept",
+				BaseDiskID:           opts.BaseDiskId,
+				BaseDiskCheckpointID: opts.BaseDiskCheckpointId,
+			}
+
+			if test.overlay && test.targetCellID != zoneID {
+				// The same zero-filled image lives on a different physical base.
+				params.BaseDiskID = sourceDiskID + "-other-base"
+				createVolumeLinkBase(t, ctx, targetClient, params.BaseDiskID)
+			}
+
 			// Clean up even if creation succeeds but its reply is lost.
 			t.Cleanup(func() {
 				err := targetClient.DeleteSync(ctx, targetDiskID)
@@ -150,12 +223,15 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 			})
 
 			// Repeat the real CreateVolume request with caller-supplied tags.
-			tagsStr := "custom=value,other=kept"
-			err = multiZoneClient.CreateVolumeLinkTarget(ctx, saveState, link, tagsStr)
-			require.NoError(t, err)
-
-			err = multiZoneClient.CreateVolumeLinkTarget(ctx, saveState, link, tagsStr)
-			require.NoError(t, err)
+			for attempt := 0; attempt < 2; attempt++ {
+				err = multiZoneClient.CreateVolumeLinkTarget(
+					ctx,
+					saveState,
+					link,
+					params,
+				)
+				require.NoError(t, err)
+			}
 			require.Equal(t, 2, stateSaves)
 
 			// Check the actual target rather than an intercepted SDK request.
@@ -177,20 +253,24 @@ func TestCreateVolumeLinkTarget(t *testing.T) {
 			require.Equal(t, "value", target.GetTags()["custom"])
 			require.Equal(t, "kept", target.GetTags()["other"])
 
-			// Overlay sources currently produce standalone target volumes.
+			// An overlay retains the image checkpoint in either cell.
 			require.Equal(t, opts.BaseDiskId, source.GetBaseDiskId())
 			require.Equal(
 				t,
 				opts.BaseDiskCheckpointId,
 				source.GetBaseDiskCheckpointId(),
 			)
-			require.Empty(t, target.GetBaseDiskId())
-			require.Empty(t, target.GetBaseDiskCheckpointId())
+			require.Equal(t, params.BaseDiskID, target.GetBaseDiskId())
+			require.Equal(
+				t,
+				params.BaseDiskCheckpointID,
+				target.GetBaseDiskCheckpointId(),
+			)
 
 			// Creating another physical volume must preserve the source.
-			params, err := sourceClient.Describe(ctx, sourceDiskID)
+			original, err := sourceClient.Describe(ctx, sourceDiskID)
 			require.NoError(t, err)
-			require.Equal(t, sourceDiskID, params.DiskID)
+			require.Equal(t, sourceDiskID, original.DiskID)
 		})
 	}
 }
@@ -233,7 +313,12 @@ func TestCreateVolumeLinkTargetRequiresCurrentGeneration(t *testing.T) {
 			}
 
 			// Reject the request without creating a physical target.
-			err := multiZoneClient.CreateVolumeLinkTarget(ctx, saveState, link, "")
+			err := multiZoneClient.CreateVolumeLinkTarget(
+				ctx,
+				saveState,
+				link,
+				nbs.VolumeLinkTargetParams{},
+			)
 			if test.missingSaver {
 				require.ErrorContains(t, err, "state saver must be specified")
 				require.Zero(t, stateSaves)
@@ -301,7 +386,7 @@ func TestDescribeReturnsPhysicalDiskID(t *testing.T) {
 						return nil
 					},
 					link,
-					"", // tagsStr
+					nbs.VolumeLinkTargetParams{},
 				)
 				require.True(t, nbs.IsNotFoundError(err), "%v", err)
 				require.Zero(t, stateSaves)
@@ -357,13 +442,23 @@ func TestVolumeLinkClientsRejectWrongCell(t *testing.T) {
 		{
 			name: "create-target-source-cell",
 			run: func() error {
-				return wrongSource.CreateVolumeLinkTarget(ctx, saveState, link, "")
+				return wrongSource.CreateVolumeLinkTarget(
+					ctx,
+					saveState,
+					link,
+					nbs.VolumeLinkTargetParams{},
+				)
 			},
 		},
 		{
 			name: "create-target-follower-cell",
 			run: func() error {
-				return wrongTarget.CreateVolumeLinkTarget(ctx, saveState, link, "")
+				return wrongTarget.CreateVolumeLinkTarget(
+					ctx,
+					saveState,
+					link,
+					nbs.VolumeLinkTargetParams{},
+				)
 			},
 		},
 	} {
@@ -505,24 +600,6 @@ func TestVolumeLinkPreservesDiskContents(t *testing.T) {
 		})
 	}
 
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(cleanupCtx, 10*time.Second)
-		defer cancel()
-
-		// A completed follower may already own the disk.
-		err := sdk.DestroyVolumeLink(
-			ctx,
-			link.LeaderDiskID,
-			link.FollowerDiskID,
-			"", // followerCellId: use the local cell.
-		)
-		if !nbs.IsNotFoundError(err) &&
-			nbs_client.GetClientCode(err) != nbs_client.E_INVALID_STATE {
-
-			require.NoError(t, err)
-		}
-	})
-
 	// Use a non-replicated volume with deterministic nonzero data.
 	err = client.Create(ctx, nbs.CreateDiskParams{
 		ID:          link.LeaderDiskID,
@@ -566,39 +643,11 @@ func TestVolumeLinkPreservesDiskContents(t *testing.T) {
 		ctx,
 		func() error { return nil },
 		link,
-		"source-disk-id="+link.LeaderDiskID,
+		nbs.VolumeLinkTargetParams{Tags: "source-disk-id=" + link.LeaderDiskID},
 	)
 	require.NoError(t, err)
 
-	// The legacy recipe has no CellId, so let NBS select its local cell.
-	err = sdk.CreateVolumeLink(
-		ctx,
-		link.LeaderDiskID,
-		link.FollowerDiskID,
-		"", // followerCellId
-	)
-	require.NoError(t, err)
-
-	// Poll the actual link through the DM adapter, with a bounded wait.
-	for {
-		info, err := client.GetVolumeLinkInfo(ctx, link)
-		require.NoError(t, err)
-		require.NotEqual(
-			t,
-			nbs.VolumeLinkStatusError,
-			info.Status,
-			info.ErrorMessage,
-		)
-		if info.Status == nbs.VolumeLinkStatusCompleted {
-			break
-		}
-
-		select {
-		case <-ctx.Done():
-			t.Fatalf("volume link did not complete: %v", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	completeLocalVolumeLink(t, ctx, client, sdk, link)
 
 	// Validate the copied data and the zero-filled remainder of the disk.
 	require.NoError(
@@ -705,4 +754,126 @@ func TestModifyTagsWithoutCopyFallback(t *testing.T) {
 	require.NotContains(t, params.Tags, "unexpected")
 	require.NotContains(t, params.Tags, "owner")
 	require.Equal(t, "value", params.Tags["keep"])
+}
+
+func TestVolumeLinkPreservesOverlayAfterHandover(t *testing.T) {
+	ctx, cancel := context.WithTimeout(newContext(), 2*time.Minute)
+	defer cancel()
+
+	factory := newFactory(
+		t,
+		ctx,
+		nil,
+		defaultSessionRediscoverPeriodMin,
+		defaultSessionRediscoverPeriodMax,
+	)
+	client, err := factory.GetClient(ctx, zoneID)
+	require.NoError(t, err)
+	pair, err := factory.GetMultiZoneClient(zoneID, zoneID)
+	require.NoError(t, err)
+	sdk := newVolumeLinkSDKClient(t, ctx, getEndpoint())
+
+	link := nbs.VolumeLink{
+		LeaderDiskID:   t.Name(),
+		LeaderCellID:   zoneID,
+		FollowerDiskID: t.Name() + "-copy",
+		FollowerCellID: zoneID,
+	}
+
+	baseID := t.Name() + "-base"
+	const checkpoint = "base-cp"
+	const blockSize = 4096
+	cleanupVolume := func(diskID string) {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(newContext(), 10*time.Second)
+			defer cancel()
+			err := client.DeleteWithoutCopyFallback(ctx, diskID)
+			if !nbs.IsNotFoundError(err) {
+				require.NoError(t, err)
+			}
+		})
+	}
+
+	write := func(diskID string, block uint64, data []byte) {
+		t.Helper()
+		session, err := client.MountRW(ctx, diskID, 0, 0, nil)
+		require.NoError(t, err)
+		defer session.Close(ctx)
+		require.NoError(t, session.Write(ctx, block, data))
+	}
+
+	// Both blocks inherit nonzero data from the same base checkpoint.
+	createStandardSSDDisk(t, ctx, client, baseID)
+	cleanupVolume(baseID)
+	baseBlock := bytes.Repeat([]byte{0x11}, blockSize)
+	write(baseID, 0, bytes.Repeat(baseBlock, 2))
+	err = client.CreateCheckpoint(ctx, nbs.CheckpointParams{
+		DiskID:         baseID,
+		CheckpointID:   checkpoint,
+		CheckpointType: nbs.CheckpointTypeNormal,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(newContext(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, client.DeleteCheckpoint(ctx, baseID, checkpoint))
+	})
+
+	// Override only block 1 in the source overlay.
+	err = client.Create(ctx, nbs.CreateDiskParams{
+		ID:                   link.LeaderDiskID,
+		BaseDiskID:           baseID,
+		BaseDiskCheckpointID: checkpoint,
+		BlockSize:            blockSize,
+		BlocksCount:          10,
+		Kind:                 types.DiskKind_DISK_KIND_SSD,
+	})
+	require.NoError(t, err)
+	cleanupVolume(link.LeaderDiskID)
+	overlayBlock := bytes.Repeat([]byte{0x22}, blockSize)
+	write(link.LeaderDiskID, 1, overlayBlock)
+
+	// Create the follower with the DM adapter, then let NBS copy the overlay.
+	cleanupVolume(link.FollowerDiskID)
+	err = pair.CreateVolumeLinkTarget(
+		ctx,
+		func() error { return nil },
+		link,
+		nbs.VolumeLinkTargetParams{
+			Tags:                 "source-disk-id=" + link.LeaderDiskID,
+			BaseDiskID:           baseID,
+			BaseDiskCheckpointID: checkpoint,
+		},
+	)
+	require.NoError(t, err)
+	completeLocalVolumeLink(t, ctx, client, sdk, link)
+
+	// Check the base identity and both inherited and owned data after handover.
+	info, err := client.DescribeWithoutCopyFallback(ctx, link.FollowerDiskID)
+	require.NoError(t, err)
+	require.Equal(t, baseID, info.BaseDiskID)
+	require.Equal(t, checkpoint, info.BaseDiskCheckpointID)
+	session, err := client.MountRO(ctx, link.FollowerDiskID, nil)
+	require.NoError(t, err)
+	defer session.Close(ctx)
+	data := make([]byte, 2*blockSize)
+	var zero bool
+	require.NoError(t, session.Read(ctx, 0, 2, "", data, &zero))
+	require.False(t, zero)
+	require.Equal(t, baseBlock, data[:blockSize])
+	require.Equal(t, overlayBlock, data[blockSize:])
+
+	// Only block 1 belongs to the follower. Block 0 still comes from its base.
+	mask, err := client.GetChangedBlocks(
+		ctx,
+		link.FollowerDiskID,
+		0,    // startIndex
+		2,    // blockCount
+		"",   // baseCheckpointID
+		"",   // checkpointID
+		true, // ignoreBaseDisk
+	)
+	require.NoError(t, err)
+	require.Len(t, mask, 1)
+	require.Equal(t, byte(0b10), mask[0]&0b11)
 }

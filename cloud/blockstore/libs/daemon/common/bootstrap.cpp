@@ -266,7 +266,8 @@ void TBootstrapBase::Init()
     VolumeBalancerSwitch = CreateVolumeBalancerSwitch();
     EndpointEventHandler = CreateEndpointEventProxy();
 
-    switch (ConfigInitializer->Options->ServiceKind) {
+    const auto serviceKind = ConfigInitializer->Options->ServiceKind;
+    switch (serviceKind) {
         case TOptionsCommon::EServiceKind::Ydb:
             InitKikimrService();
             break;
@@ -289,6 +290,19 @@ void TBootstrapBase::Init()
         Service = CreateOverlappingRequestsGuardsService(std::move(Service));
     }
 
+    // Only the dedicated inter-cell receivers get this entry point.
+    // Keep local storage and mounted endpoints on their existing service.
+    auto cellDataService = Service;
+    if (serviceKind == TOptionsCommon::EServiceKind::Ydb &&
+        BootstrapConfig->CellsConfig->GetCellsEnabled())
+    {
+        // Both paths share the same stack here, before InitAuthService.
+        cellDataService = WrapServiceForInterCellForward(
+            Service,
+            Service,
+            NCells::ECellIngress::CellData);
+    }
+
     if (BootstrapConfig->RdmaConfig->GetBlockstoreServerTargetEnabled() &&
         !ConfigInitializer->Options->TemporaryServer)
     {
@@ -301,7 +315,7 @@ void TBootstrapBase::Init()
                 Logging,
                 GetTraceSerializer(),
                 RdmaRequestServer,
-                Service);
+                cellDataService);
             STORAGE_INFO("RDMA Target initialized");
         }
     }
@@ -495,7 +509,7 @@ void TBootstrapBase::Init()
         CreateEncryptionKeyProvider(KmsKeyProvider, RootKmsKeyProvider),
         BootstrapConfig->ServerConfig->GetEncryptZeroPolicy());
 
-    SetupCellManager();
+    SetupCellManager(std::move(cellDataService));
 
     auto sessionManager = CreateSessionManager(
         Timer,
@@ -797,7 +811,8 @@ void TBootstrapBase::Init()
     if (BootstrapConfig->CellsConfig->GetCellsEnabled()) {
         Service = WrapServiceForInterCellForward(
             std::move(Service),
-            std::move(cellForwardTrusted));
+            std::move(cellForwardTrusted),
+            NCells::ECellIngress::SharedControl);
     }
 
     if (BootstrapConfig->ServerConfig->GetStrictContractValidation()) {

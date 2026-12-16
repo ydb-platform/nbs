@@ -1,5 +1,6 @@
-#include "service_ut.h"
+#include "service_ut_link.h"
 
+#include <cloud/blockstore/libs/common/constants.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
@@ -29,14 +30,30 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-auto ExecuteStatusAction(
+void SendLinkAction(
     TServiceClient& service,
+    const TString& action,
     const NProto::TGetLinkStatusRequest& request)
 {
     TString input;
     UNIT_ASSERT(
         google::protobuf::util::MessageToJsonString(request, &input).ok());
-    service.SendExecuteActionRequest("getlinkstatus", input);
+    service.SendExecuteActionRequest(action, input);
+}
+
+auto ExecuteStatusAction(
+    TServiceClient& service,
+    const NProto::TGetLinkStatusRequest& request)
+{
+    SendLinkAction(service, "getlinkstatus", request);
+    return service.RecvExecuteActionResponse();
+}
+
+auto DestroyLinkSource(
+    TServiceClient& service,
+    const NProto::TGetLinkStatusRequest& request)
+{
+    SendLinkAction(service, "destroylinksource", request);
     return service.RecvExecuteActionResponse();
 }
 
@@ -79,22 +96,6 @@ NProto::TGetLinkStatusResponse GetLinkStatus(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TLinkStatusFixture
-{
-    TTestEnv Env{1, 3, 4};
-    TTestActorRuntime& Runtime = Env.GetRuntime();
-    const ui32 NodeA = CreateCellNode(Env, "cell-a");
-    const ui32 NodeB = CreateCellNode(Env, "cell-b");
-    TServiceClient A{Runtime, NodeA};
-    TServiceClient B{Runtime, NodeB};
-
-    TLinkStatusFixture()
-    {
-        InitializeCellProxy(A, Runtime, {{"cell-b", NodeB}});
-        InitializeCellProxy(B, Runtime, {{"cell-a", NodeA}});
-    }
-};
-
 NProto::TGetLinkStatusRequest MakeCrossCellStatusRequest(
     const TString& source,
     const TString& follower)
@@ -118,6 +119,21 @@ NJson::TJsonValue MakeStatusInput(const NProto::TGetLinkStatusRequest& link)
     return input;
 }
 
+NProto::TUpdateLinkOnFollowerRequest MakeFollowerUpdate(
+    const NProto::TGetLinkStatusRequest& link,
+    const TString& uuid,
+    NProto::ELinkAction action)
+{
+    NProto::TUpdateLinkOnFollowerRequest record;
+    record.SetDiskId(link.GetFollowerDiskId());
+    record.SetLeaderDiskId(link.GetLeaderDiskId());
+    record.SetLeaderCellId(link.GetLeaderCellId());
+    record.SetFollowerCellId(link.GetFollowerCellId());
+    record.SetLinkUUID(uuid);
+    record.SetAction(action);
+    return record;
+}
+
 void UpdateFollower(
     TServiceClient& service,
     const NProto::TGetLinkStatusRequest& link,
@@ -126,13 +142,7 @@ void UpdateFollower(
     // Seed the actual follower state without running the copy engine.
     auto request =
         std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
-    auto& record = request->Record;
-    record.SetDiskId(link.GetFollowerDiskId());
-    record.SetLeaderDiskId(link.GetLeaderDiskId());
-    record.SetLeaderCellId(link.GetLeaderCellId());
-    record.SetFollowerCellId(link.GetFollowerCellId());
-    record.SetLinkUUID("link-uuid");
-    record.SetAction(action);
+    request->Record = MakeFollowerUpdate(link, "link-uuid", action);
     service.SendRequest(MakeVolumeProxyServiceId(), std::move(request));
     const auto response = service.RecvUpdateLinkOnFollowerResponse();
     UNIT_ASSERT_VALUES_EQUAL_C(
@@ -162,51 +172,31 @@ void DestroySource(TLinkStatusFixture& f, const TString& diskId)
     UNIT_ASSERT_C(removed, "VolumeProxy still resolves the deleted source");
 }
 
-void CompleteHandover(
+// Advance to the first cleanup attempt and wait for the follower to persist
+// completion. Poll through the same entry point as the orchestrator.
+NProto::TGetLinkStatusResponse WaitForRemoteCleanup(
     TLinkStatusFixture& f,
     const NProto::TGetLinkStatusRequest& link)
 {
-    // The follower still schedules deletion in its own cell. Intercept it so
-    // we can delete the source in A and let B persist the real completion.
-    TActorId follower;
-    ui64 cookie = 0;
-    {
-        TTestActorRuntimeBase::TScheduledEventFilter previous;
-        previous = f.Runtime.SetScheduledEventFilter(
-            [&](auto& runtime, auto& event, TDuration delay, TInstant& deadline)
-            {
-                if (event->GetTypeRewrite() ==
-                    TEvService::EvDestroyVolumeRequest) {
-                    follower = event->Sender;
-                    cookie = event->Cookie;
-                    return true;
-                }
-                return previous(runtime, event, delay, deadline);
-            });
-        Y_DEFER
-        {
-            f.Runtime.SetScheduledEventFilter(previous);
-        };
-
-        UpdateFollower(f.B, link, NProto::LINK_ACTION_COMPLETED);
+    f.Runtime.AdvanceCurrentTime(TDuration::Seconds(30));
+    for (ui32 i = 0; i != 10; ++i) {
+        f.Runtime.DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+        auto status = GetLinkStatus(f.A, link);
+        if (status.GetStatus() == NProto::LINK_STATUS_COMPLETED) {
+            return status;
+        }
+        UNIT_ASSERT_EQUAL_C(
+            NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED,
+            status.GetStatus(),
+            status.ShortDebugString());
     }
-    UNIT_ASSERT(follower);
-    DestroySource(f, link.GetLeaderDiskId());
-
-    f.Runtime.Send(
-        new IEventHandle(
-            follower,
-            MakeStorageServiceId(),
-            new TEvService::TEvDestroyVolumeResponse(MakeError(S_OK)),
-            0,
-            cookie),
-        f.NodeB);
+    UNIT_FAIL("The follower did not commit source cleanup");
+    return {};
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The public create entry stays gated until remote data and cleanup are ready.
-// Use the private source entry to exercise the coordinator and both volumes.
+// Drive the coordinator directly to control when each link transition happens.
 struct TRemoteLinkFixture: TLinkStatusFixture
 {
     const NProto::TGetLinkStatusRequest Link =
@@ -260,6 +250,28 @@ struct TRemoteLinkFixture: TLinkStatusFixture
         return response->Record.GetLinkUUID();
     }
 
+    // Persist the source ACK without waiting for the background copy.
+    void CommitHandover(const TString& uuid)
+    {
+        const auto tabletId = SourceTabletId(Link.GetLeaderDiskId());
+
+        using TUpdate = TEvVolumePrivate::TEvUpdateFollowerStateRequest;
+        auto update = std::make_unique<TUpdate>(TFollowerDiskInfo{
+            .Link = {.LinkUUID = uuid},
+            .CreatedAt = Runtime.GetCurrentTime(),
+            .State = TFollowerDiskInfo::EState::LeadershipTransferred,
+            .MediaKind = NProto::STORAGE_MEDIA_SSD});
+        A.SendRequest(
+            NKikimr::ResolveTablet(Runtime, tabletId, NodeA),
+            std::move(update));
+        const auto response =
+            A.RecvResponse<TEvVolumePrivate::TEvUpdateFollowerStateResponse>();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
     void SendDestroy()
     {
         A.SendDestroyVolumeLinkRequest(
@@ -293,35 +305,32 @@ struct TRemoteLinkFixture: TLinkStatusFixture
         check(B, Link.GetFollowerDiskId());
     }
 
-    // Pause just one outbound request, then restore the runtime's filter.
     template <typename TEvent, typename TSend>
     std::unique_ptr<IEventHandle> HoldRequest(TSend send)
     {
-        std::unique_ptr<IEventHandle> held;
-        TTestActorRuntimeBase::TEventFilter previous;
-        previous = Runtime.SetEventFilter(
-            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& event)
+        return HoldMatchingRequest(
+            [](IEventHandle& event)
             {
-                if (!held && event->GetTypeRewrite() == TEvent::EventType) {
-                    held.reset(event.Release());
-                    return true;
-                }
-                return previous(runtime, event);
-            });
-        Y_DEFER
-        {
-            Runtime.SetEventFilter(previous);
-        };
+                return event.GetTypeRewrite() == TEvent::EventType;
+            },
+            std::move(send));
+    }
 
-        send();
-        TDispatchOptions options;
-        options.CustomFinalCondition = [&]
-        {
-            return held != nullptr;
-        };
-        Runtime.DispatchEvents(options, TDuration::Seconds(10));
-        UNIT_ASSERT(held);
-        return held;
+    // Pause the conditional drop after all source checks have passed.
+    std::unique_ptr<IEventHandle> HoldSourceDrop()
+    {
+        auto cleanup = Link;
+        cleanup.SetLinkUUID(Create());
+        CommitHandover(cleanup.GetLinkUUID());
+
+        using TModify = TEvSSProxy::TEvModifyVolumeRequest;
+        auto event = HoldRequest<TModify>(
+            [&] { SendLinkAction(A, "destroylinksource", cleanup); });
+        const auto* request = event->Get<TModify>();
+        UNIT_ASSERT(request->ApplyIf.GetPathId());
+        UNIT_ASSERT(request->ApplyIf.HasPathVersion());
+        UNIT_ASSERT_VALUES_EQUAL(0, request->FillGeneration);
+        return event;
     }
 };
 
@@ -869,6 +878,65 @@ void CheckOverlayCopy(NProto::EStorageMediaKind mediaKind, bool keepOverlay)
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+TLinkStatusFixture::TLinkStatusFixture(NProto::TStorageServiceConfig config)
+    : NodeA(CreateCellNode(Env, "cell-a", config))
+    , NodeB(CreateCellNode(Env, "cell-b", std::move(config)))
+{
+    InitializeCellProxy(A, Runtime, {{"cell-b", NodeB}});
+    InitializeCellProxy(B, Runtime, {{"cell-a", NodeA}});
+}
+
+ui64 TLinkStatusFixture::SourceTabletId(const TString& diskId)
+{
+    A.SendRequest(
+        MakeSSProxyServiceId(),
+        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
+            diskId,
+            true /* exactDiskIdMatch */));
+    const auto response =
+        A.RecvResponse<TEvSSProxy::TEvDescribeVolumeResponse>();
+    UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+    return response->PathDescription.GetBlockStoreVolumeDescription()
+        .GetVolumeTabletId();
+}
+
+NProto::TGetLinkStatusResponse TLinkStatusFixture::Status(
+    const TString& source,
+    const TString& target)
+{
+    return GetLinkStatus(A, MakeCrossCellStatusRequest(source, target));
+}
+
+std::unique_ptr<IEventHandle> TLinkStatusFixture::HoldMatchingRequest(
+    std::function<bool(IEventHandle&)> match,
+    std::function<void()> send)
+{
+    std::unique_ptr<IEventHandle> held;
+    TTestActorRuntimeBase::TEventFilter previous;
+    previous = Runtime.SetEventFilter(
+        [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& event)
+        {
+            if (!held && match(*event)) {
+                held.reset(event.Release());
+                return true;
+            }
+            return previous && previous(runtime, event);
+        });
+    Y_DEFER
+    {
+        Runtime.SetEventFilter(previous);
+    };
+
+    send();
+    TDispatchOptions options;
+    options.CustomFinalCondition = [&] { return held != nullptr; };
+    Runtime.DispatchEvents(options, TDuration::Seconds(10));
+    UNIT_ASSERT(held);
+    return held;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1917,7 +1985,7 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             linkStatus.ShortDebugString());
     }
 
-    Y_UNIT_TEST(ShouldRejectFollowerInAnotherCell)
+    Y_UNIT_TEST(ShouldMatchLocalLinkOnlyInItsOwnCell)
     {
         TTestEnv env(1, 1, 4);
         ui32 nodeIdx = SetupTestEnvWithCellId(env, "cell-a");
@@ -1926,15 +1994,6 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
         TServiceClient service(runtime, nodeIdx);
         service.CreateVolume("vol-1", DefaultBlocksCount);
         service.CreateVolume("vol-2", DefaultBlocksCount);
-
-        {
-            service.SendCreateVolumeLinkRequest("vol-1", "vol-2", "cell-b");
-            auto response = service.RecvCreateVolumeLinkResponse();
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                E_NOT_IMPLEMENTED,
-                response->GetError().GetCode(),
-                FormatError(response->GetError()));
-        }
 
         service.CreateVolumeLink("vol-1", "vol-2", "cell-a");
 
@@ -2058,7 +2117,16 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             NProto::LINK_STATUS_NOT_FOUND,
             GetLinkStatus(f.B, link).GetStatus());
 
-        f.B.CreateVolume("disk");
+        auto target = f.B.CreateCreateVolumeRequest(link.GetFollowerDiskId());
+        target->Record.SetTagsStr("source-disk-id=cell-a/disk,keep=custom");
+        f.B.SendRequest(MakeStorageServiceId(), std::move(target));
+        const auto created = f.B.RecvCreateVolumeResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            created->GetStatus(),
+            created->GetErrorReason());
+
+        f.Runtime.EnableScheduleForActor(MakeCellProxyServiceId());
         UpdateFollower(f.B, link, NProto::LINK_ACTION_CREATE);
 
         // Without RequestedEndpoint, B still asks A even if the client
@@ -2070,25 +2138,20 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             NProto::LINK_STATUS_NOT_FOUND,
             GetLinkStatus(f.B, clientRequest).GetStatus());
 
-        CompleteHandover(f, link);
+        UpdateFollower(f.B, link, NProto::LINK_ACTION_COMPLETED);
 
-        // Wait for B to commit the cleanup result.
-        auto status = GetLinkStatus(f.A, link);
-        for (ui32 i = 0;
-             i < 10 &&
-             status.GetStatus() == NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED;
-             ++i)
-        {
-            f.Runtime.DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
-            status = GetLinkStatus(f.A, link);
-        }
-        UNIT_ASSERT_EQUAL_C(
-            NProto::LINK_STATUS_COMPLETED,
-            status.GetStatus(),
-            status.ShortDebugString());
+        // Simulate retry after the first destroy succeeded but its reply was
+        // lost. Cell B must confirm absence in A even with identical disk ids.
+        DestroySource(f, link.GetLeaderDiskId());
+        const auto status = WaitForRemoteCleanup(f, link);
         UNIT_ASSERT_VALUES_EQUAL("link-uuid", status.GetLinkUUID());
         UNIT_ASSERT_VALUES_EQUAL("cell-a", status.GetLeaderCellId());
         UNIT_ASSERT_VALUES_EQUAL("cell-b", status.GetFollowerCellId());
+
+        const auto targetAfter = f.B.DescribeVolume(link.GetFollowerDiskId());
+        const auto& tags = targetAfter->Record.GetVolume().GetTags();
+        UNIT_ASSERT(!tags.contains("source-disk-id"));
+        UNIT_ASSERT_VALUES_EQUAL("custom", tags.at("keep"));
 
         // From B only the leader lookup is remote. From C both reads are.
         for (auto* entry: {&f.B, &frontend}) {
@@ -2353,6 +2416,373 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
         const auto missing = f.A.RecvDestroyVolumeLinkResponse();
         UNIT_ASSERT(IsNotFoundSchemeShardError(missing->GetError()));
         UNIT_ASSERT_VALUES_EQUAL(0, updates);
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Cross-cell source cleanup.
+
+    Y_UNIT_TEST(ShouldRejectCleanupWithoutMatchingCommittedHandover)
+    {
+        TRemoteLinkFixture f;
+        const auto uuid = f.Create();
+        auto cleanup = f.Link;
+        auto destroy = [&]
+        {
+            return DestroyLinkSource(f.A, cleanup)->GetStatus();
+        };
+
+        // Reject incomplete identity and a request routed to the wrong cell.
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, destroy());
+        cleanup.SetLinkUUID(uuid);
+        const auto misrouted = DestroyLinkSource(f.B, cleanup);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, misrouted->GetStatus());
+
+        // Promotion may arrive before the source has persisted its ACK.
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, destroy());
+
+        // Both status modes must ignore a caller-supplied cleanup UUID.
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetLinkStatus(f.A, cleanup).GetSourceVolumeTabletId());
+        auto input = MakeStatusInput(cleanup);
+        input["RequestedEndpoint"] = "Leader";
+        input["LinkUUID"] = uuid;
+        f.A.SendExecuteActionRequest(
+            "getlinkstatus",
+            NJson::WriteJson(input, false));
+        const auto response = f.A.RecvExecuteActionResponse();
+        const auto status = ParseLinkStatus(*response);
+        UNIT_ASSERT_EQUAL(NProto::LINK_STATUS_PREPARING, status.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(0, status.GetSourceVolumeTabletId());
+
+        f.CheckBoth(NProto::LINK_STATUS_PREPARING, uuid);
+        f.CommitHandover(uuid);
+
+        // Neither the addresses nor the UUID alone authorize a drop.
+        cleanup.SetLinkUUID("stale-uuid");
+        UNIT_ASSERT_VALUES_EQUAL(E_PRECONDITION_FAILED, destroy());
+        cleanup.SetLinkUUID(uuid);
+        cleanup.SetFollowerDiskId("other-follower");
+        UNIT_ASSERT_VALUES_EQUAL(E_PRECONDITION_FAILED, destroy());
+        UNIT_ASSERT_EQUAL(
+            NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED,
+            GetLinkStatus(f.A, f.Link).GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldCompleteRemoteTransferOnlyAfterSourceRemoval)
+    {
+        TRemoteLinkFixture f;
+        f.Runtime.EnableScheduleForActor(MakeCellProxyServiceId());
+        const auto uuid = f.Create();
+
+        // Promote the real follower through the typed cross-cell entry.
+        auto request =
+            MakeFollowerUpdate(f.Link, uuid, NProto::LINK_ACTION_COMPLETED);
+        f.A.SendRequest(
+            MakeCellProxyServiceId(),
+            std::make_unique<TEvCellProxy::TEvUpdateLinkOnFollowerRequest>(
+                f.Link.GetFollowerCellId(),
+                std::move(request),
+                TDuration::Seconds(30)));
+        using TResponse = TEvCellProxy::TEvUpdateLinkOnFollowerResponse;
+        const auto promoted = f.A.RecvResponse<TResponse>();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            promoted->GetStatus(),
+            promoted->GetErrorReason());
+        f.CommitHandover(uuid);
+        f.CheckBoth(NProto::LINK_STATUS_LEADERSHIP_TRANSFERRED, uuid);
+
+        // B requests deletion in A. Only B may remain after the scheduled drop.
+        const auto result = WaitForRemoteCleanup(f, f.Link);
+        UNIT_ASSERT_VALUES_EQUAL(uuid, result.GetLinkUUID());
+        f.B.DescribeVolume(f.Link.GetFollowerDiskId());
+
+        // A retry must ignore a same-cell copy alias of the deleted source.
+        f.A.CreateVolume("source-copy");
+        auto retry = f.Link;
+        retry.SetLinkUUID(uuid);
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_ALREADY,
+            DestroyLinkSource(f.A, retry)->GetStatus());
+        f.A.DescribeVolume("source-copy");
+    }
+
+    Y_UNIT_TEST(ShouldRejectSuccessfulDropWhileSourceStillExists)
+    {
+        TRemoteLinkFixture f;
+        auto drop = f.HoldSourceDrop();
+
+        // A successful no-op from SchemeShard must not acknowledge cleanup.
+        f.Runtime.Send(
+            new IEventHandle(
+                drop->Sender,
+                MakeSSProxyServiceId(),
+                new TEvSSProxy::TEvModifyVolumeResponse(),
+                0,
+                drop->Cookie),
+            f.NodeA);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            f.A.RecvExecuteActionResponse()->GetStatus());
+        f.A.DescribeVolume(f.Link.GetLeaderDiskId());
+    }
+
+    Y_UNIT_TEST(ShouldPreserveRecreatedSourceAfterDelayedCleanup)
+    {
+        TRemoteLinkFixture f;
+        auto delayed = f.HoldSourceDrop();
+
+        // Reuse the name for an unrelated disk before the drop reaches SS.
+        DestroySource(f, f.Link.GetLeaderDiskId());
+        f.A.CreateVolume(f.Link.GetLeaderDiskId());
+        f.Runtime.SendAsync(delayed.release(), f.NodeA);
+        const auto response = f.A.RecvExecuteActionResponse();
+        UNIT_ASSERT_C(
+            HasError(response->GetError()),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_UNEQUAL(E_TIMEOUT, response->GetStatus());
+        f.A.DescribeVolume(f.Link.GetLeaderDiskId());
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Copy requests arrive without a user mount. Only the target is needed.
+
+    struct TCopyWriteFixture
+    {
+        const NProto::TGetLinkStatusRequest Link =
+            MakeCrossCellStatusRequest("leader", "follower");
+        const TString UUID = "link-uuid";
+        TTestEnv Env{1, 1, 4};
+        TServiceClient Service{
+            Env.GetRuntime(),
+            SetupTestEnvWithCellId(Env, Link.GetFollowerCellId())};
+
+        TCopyWriteFixture()
+        {
+            Service.CreateVolume(Link.GetFollowerDiskId(), DefaultBlocksCount);
+            Service.WaitForVolume(Link.GetFollowerDiskId());
+        }
+
+        // Exercise the same typed update that arrives from the source cell.
+        void Update(NProto::ELinkAction action)
+        {
+            Service.UpdateLinkOnFollower(
+                MakeFollowerUpdate(Link, UUID, action));
+        }
+
+        void MarkCopy(auto& request) const
+        {
+            auto* headers = request.Record.MutableHeaders();
+            headers->SetClientId(TString(CopyVolumeClientId));
+            headers->SetCellId(Link.GetFollowerCellId());
+            headers->SetExactDiskIdMatch(true);
+            headers->SetCopyLinkUUID(UUID);
+            request.CallContext->IsCellCopy = true;
+        }
+
+        auto MakeWrite()
+        {
+            auto request = Service.CreateWriteBlocksRequest(
+                Link.GetFollowerDiskId(),
+                TBlockRange64::WithLength(0, 2),
+                {},
+                'a');
+            MarkCopy(*request);
+            return request;
+        }
+
+        auto MakeLocalWrite(const TString& data)
+        {
+            auto request =
+                std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
+            request->Record.SetDiskId(Link.GetFollowerDiskId());
+            request->Record.SetStartIndex(1);
+            request->Record.SetBlockSize(DefaultBlockSize);
+            request->Record.BlocksCount = data.size() / DefaultBlockSize;
+            request->Record.Sglist =
+                TGuardedSgList({TBlockDataRef(data.data(), data.size())});
+            MarkCopy(*request);
+            return request;
+        }
+
+        template <typename TMethod>
+        void Send(
+            std::unique_ptr<typename TMethod::TRequest> request,
+            ui32 expected)
+        {
+            Service.SendRequest(MakeStorageServiceId(), std::move(request));
+            const auto response =
+                Service.RecvResponse<typename TMethod::TResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                expected,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    };
+
+    Y_UNIT_TEST(ShouldValidateCopyDestinationBeforeForwarding)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TWrite = TEvService::TWriteBlocksMethod;
+
+        // A wire UUID cannot substitute for the local receiver marker.
+        auto untrusted = f.MakeWrite();
+        untrusted->CallContext->IsCellCopy = false;
+        f.Send<TWrite>(std::move(untrusted), E_UNAUTHORIZED);
+
+        // A marked request must identify the exact target and reserved client.
+        auto unnamed = f.MakeWrite();
+        unnamed->Record.ClearDiskId();
+        f.Send<TWrite>(std::move(unnamed), E_ARGUMENT);
+
+        auto misrouted = f.MakeWrite();
+        misrouted->Record.MutableHeaders()->SetCellId("cell-c");
+        f.Send<TWrite>(std::move(misrouted), E_ARGUMENT);
+
+        auto inexact = f.MakeWrite();
+        inexact->Record.MutableHeaders()->SetExactDiskIdMatch(false);
+        f.Send<TWrite>(std::move(inexact), E_ARGUMENT);
+
+        auto ordinary = f.MakeWrite();
+        ordinary->Record.MutableHeaders()->SetClientId("ordinary-client");
+        f.Send<TWrite>(std::move(ordinary), E_ARGUMENT);
+    }
+
+    Y_UNIT_TEST(ShouldRejectRemoteWritesForALocalLink)
+    {
+        TCopyWriteFixture f;
+        auto local = f.Link;
+        local.SetLeaderCellId(local.GetFollowerCellId());
+        UpdateFollower(f.Service, local, NProto::LINK_ACTION_CREATE);
+
+        // Even a matching UUID does not turn a local link into a remote one.
+        f.Send<TEvService::TWriteBlocksMethod>(
+            f.MakeWrite(),
+            E_PRECONDITION_FAILED);
+    }
+
+    Y_UNIT_TEST(ShouldValidateCopyBlocksWithoutMountGeometry)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TWrite = TEvService::TWriteBlocksMethod;
+
+        // Correctly sized buffers cannot override a wrong declared block size.
+        auto wrongSize = f.MakeWrite();
+        wrongSize->Record.SetBlockSize(2 * DefaultBlockSize);
+        f.Send<TWrite>(std::move(wrongSize), E_ARGUMENT);
+
+        // Two blocks packed into one buffer violate the wire format.
+        auto packed = f.MakeWrite();
+        *packed->Record.MutableBlocks()->MutableBuffers(1) =
+            TString(2 * DefaultBlockSize, 'a');
+        f.Send<TWrite>(std::move(packed), E_ARGUMENT);
+
+        // The total byte count is aligned but neither buffer is a whole block.
+        auto unaligned = f.MakeWrite();
+        auto* blocks = unaligned->Record.MutableBlocks();
+        blocks->MutableBuffers(0)->pop_back();
+        blocks->MutableBuffers(1)->push_back('a');
+        f.Send<TWrite>(std::move(unaligned), E_ARGUMENT);
+
+        auto empty = f.MakeWrite();
+        empty->Record.ClearBlocks();
+        f.Send<TWrite>(std::move(empty), E_ARGUMENT);
+
+        // The common range check still enforces the end of the follower.
+        auto outside = f.MakeWrite();
+        outside->Record.SetStartIndex(DefaultBlocksCount - 1);
+        f.Send<TWrite>(std::move(outside), E_ARGUMENT);
+
+        auto zero = f.Service.CreateZeroBlocksRequest(
+            f.Link.GetFollowerDiskId(),
+            0,
+            {});
+        f.MarkCopy(*zero);
+        zero->Record.SetBlocksCount(0);
+        f.Send<TEvService::TZeroBlocksMethod>(std::move(zero), E_ARGUMENT);
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidLocalCopyBuffers)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TLocal = TEvService::TWriteBlocksLocalMethod;
+        const TString block(DefaultBlockSize, 'b');
+
+        // Reject inconsistent geometry before the conversion actor copies data.
+        auto shortBuffer = f.MakeLocalWrite(block);
+        shortBuffer->Record.BlocksCount = 2;
+        f.Send<TLocal>(std::move(shortBuffer), E_ARGUMENT);
+
+        // A cancelled request no longer owns readable memory.
+        auto closed = f.MakeLocalWrite(block);
+        closed->Record.Sglist.Close();
+        f.Send<TLocal>(std::move(closed), E_CANCELLED);
+    }
+
+    Y_UNIT_TEST(ShouldAcceptCopyWritesOnlyForTheActiveFollowerLink)
+    {
+        TCopyWriteFixture f;
+        const auto& target = f.Link.GetFollowerDiskId();
+        f.Update(NProto::LINK_ACTION_CREATE);
+
+        // Write both blocks and zero the first one without a session.
+        f.Send<TEvService::TWriteBlocksMethod>(f.MakeWrite(), S_OK);
+        auto zero = f.Service.CreateZeroBlocksRequest(target, 0, {});
+        f.MarkCopy(*zero);
+        f.Send<TEvService::TZeroBlocksMethod>(std::move(zero), S_OK);
+
+        // Observe the serialized write before it enters VolumeProxy.
+        ui32 bufferCount = 0;
+        auto observer =
+            f.Env.GetRuntime().AddObserver<TEvService::TEvWriteBlocksRequest>(
+                [&](auto& ev)
+                {
+                    if (ev->Recipient == MakeVolumeProxyServiceId() &&
+                        ev->Get()->Record.GetHeaders().GetCopyLinkUUID() ==
+                            f.UUID)
+                    {
+                        bufferCount =
+                            ev->Get()->Record.GetBlocks().BuffersSize();
+                    }
+                });
+
+        // One local SG segment must become two distinct target blocks.
+        const TString first(DefaultBlockSize, 'b');
+        const TString second(DefaultBlockSize, 'c');
+        const TString localData = first + second;
+        using TLocal = TEvService::TWriteBlocksLocalMethod;
+        f.Send<TLocal>(f.MakeLocalWrite(localData), S_OK);
+        UNIT_ASSERT_VALUES_EQUAL(2, bufferCount);
+
+        // Neither another link nor the old writer after promotion may mutate B.
+        auto stale = f.Service.CreateZeroBlocksRequest(target, 1, {});
+        f.MarkCopy(*stale);
+        stale->Record.MutableHeaders()->SetCopyLinkUUID("stale-link");
+        f.Send<TEvService::TZeroBlocksMethod>(
+            std::move(stale),
+            E_PRECONDITION_FAILED);
+        f.Update(NProto::LINK_ACTION_COMPLETED);
+        const auto mount = f.Service.MountVolume(target);
+        f.Send<TEvService::TWriteBlocksMethod>(
+            f.MakeWrite(),
+            E_PRECONDITION_FAILED);
+
+        // A normal client must see the zero and both locally written blocks.
+        const auto& sessionId = mount->Record.GetSessionId();
+        auto read = [&](ui32 blockIndex)
+        {
+            auto response = f.Service.ReadBlocks(target, blockIndex, sessionId);
+            return response->Record.GetBlocks().GetBuffers(0);
+        };
+        const auto zeroed = read(0);
+        UNIT_ASSERT(
+            zeroed.empty() || zeroed == TString(DefaultBlockSize, '\0'));
+        UNIT_ASSERT_VALUES_EQUAL(first, read(1));
+        UNIT_ASSERT_VALUES_EQUAL(second, read(2));
     }
 }
 

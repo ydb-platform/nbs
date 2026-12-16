@@ -57,6 +57,9 @@ struct TLeaderFollowerLink
         return LeaderCellId != FollowerCellId;
     }
 
+    // Strict identity includes both endpoints. Match also supports lookups
+    // by UUID alone and legacy links without cell ids.
+    bool operator==(const TLeaderFollowerLink&) const = default;
     bool Match(const TLeaderFollowerLink& rhs) const;
 };
 

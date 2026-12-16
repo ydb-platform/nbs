@@ -1555,36 +1555,7 @@ func (s *storageYDB) relocateOverlayDiskTx(
 
 	// Abort previous relocation.
 	if len(acquiredSlot.targetBaseDiskID) != 0 {
-		baseDisk, err := s.getBaseDisk(ctx, tx, acquiredSlot.targetBaseDiskID)
-		if err != nil {
-			return RebaseInfo{}, err
-		}
-
-		baseDiskOldState := baseDisk
-		err = releaseTargetUnitsAndSlots(ctx, tx, &baseDisk, *acquiredSlot)
-		if err != nil {
-			return RebaseInfo{}, err
-		}
-
-		acquiredSlotOldState := *acquiredSlot
-
-		acquiredSlot.targetZoneID = ""
-		acquiredSlot.targetBaseDiskID = ""
-		acquiredSlot.targetAllottedSlots = 0
-		acquiredSlot.targetAllottedUnits = 0
-
-		err = s.updateBaseDiskAndSlot(
-			ctx,
-			tx,
-			baseDiskTransition{
-				oldState: &baseDiskOldState,
-				state:    &baseDisk,
-			},
-			slotTransition{
-				oldState: &acquiredSlotOldState,
-				state:    acquiredSlot,
-			},
-		)
+		err = s.finishSlotRelocation(ctx, tx, *acquiredSlot, false /* commit */)
 		if err != nil {
 			return RebaseInfo{}, err
 		}
@@ -1749,50 +1720,11 @@ func (s *storageYDB) overlayDiskRebasingTx(
 		return nil
 	}
 
-	if slot.targetBaseDiskID == info.TargetBaseDiskID {
-		// Target units are already acquired.
-
-		if baseDisk.status != baseDiskStatusReady {
-			err = tx.Commit(ctx)
-			if err != nil {
-				return err
-			}
-
-			// Should wait until target base disk is ready.
-			return errors.NewInterruptExecutionError()
+	if slot.targetBaseDiskID != info.TargetBaseDiskID {
+		err = s.reserveSlotTarget(ctx, tx, slot, baseDisk, info.TargetZoneID)
+		if err != nil {
+			return err
 		}
-
-		return nil
-	}
-
-	baseDiskOldState := baseDisk
-	slotOldState := slot
-
-	err = s.acquireTargetUnitsAndSlots(ctx, tx, &baseDisk, &slot)
-	if err != nil {
-		return err
-	}
-
-	if len(info.TargetZoneID) != 0 {
-		slot.targetZoneID = info.TargetZoneID
-	}
-
-	slot.targetBaseDiskID = info.TargetBaseDiskID
-
-	err = s.updateBaseDiskAndSlot(
-		ctx,
-		tx,
-		baseDiskTransition{
-			oldState: &baseDiskOldState,
-			state:    &baseDisk,
-		},
-		slotTransition{
-			oldState: &slotOldState,
-			state:    &slot,
-		},
-	)
-	if err != nil {
-		return err
 	}
 
 	if baseDisk.status != baseDiskStatusReady {
@@ -1808,32 +1740,49 @@ func (s *storageYDB) overlayDiskRebasingTx(
 	return nil
 }
 
+// Callers select the base and decide whether to wait for it to be ready.
+func (s *storageYDB) reserveSlotTarget(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	slot slot,
+	baseDisk baseDisk,
+	targetZoneID string,
+) error {
+
+	baseDiskOldState := baseDisk
+	slotOldState := slot
+
+	err := s.acquireTargetUnitsAndSlots(ctx, tx, &baseDisk, &slot)
+	if err != nil {
+		return err
+	}
+
+	if len(targetZoneID) != 0 {
+		slot.targetZoneID = targetZoneID
+	}
+
+	slot.targetBaseDiskID = baseDisk.id
+
+	return s.updateBaseDiskAndSlot(
+		ctx,
+		tx,
+		baseDiskTransition{oldState: &baseDiskOldState, state: &baseDisk},
+		slotTransition{oldState: &slotOldState, state: &slot},
+	)
+}
+
 func (s *storageYDB) overlayDiskRebasedTx(
 	ctx context.Context,
 	tx *persistence.Transaction,
 	info RebaseInfo,
 ) error {
 
-	res, err := tx.Execute(ctx, fmt.Sprintf(`
-		--!syntax_v1
-		pragma TablePathPrefix = "%v";
-		declare $overlay_disk_id as Utf8;
-
-		select *
-		from slots
-		where overlay_disk_id = $overlay_disk_id
-	`, s.tablesPath),
-		persistence.ValueParam(
-			"$overlay_disk_id",
-			persistence.UTF8Value(info.OverlayDisk.DiskId),
-		),
-	)
+	slot, err := s.getAcquiredSlot(ctx, tx, info.OverlayDisk.DiskId)
 	if err != nil {
 		return err
 	}
-	defer res.Close()
 
-	if !res.NextResultSet(ctx) || !res.NextRow() {
+	if slot == nil {
 		err = tx.Commit(ctx)
 		if err != nil {
 			return err
@@ -1843,11 +1792,6 @@ func (s *storageYDB) overlayDiskRebasedTx(
 			"failed to find slot with id %v",
 			info.OverlayDisk.DiskId,
 		)
-	}
-
-	slot, err := scanSlot(res)
-	if err != nil {
-		return err
 	}
 
 	if slot.status == slotStatusReleased {
@@ -1893,44 +1837,55 @@ func (s *storageYDB) overlayDiskRebasedTx(
 		)
 	}
 
-	baseDisk, err := s.getBaseDisk(ctx, tx, slot.baseDiskID)
+	return s.finishSlotRelocation(ctx, tx, *slot, true /* commit */)
+}
+
+// Commit releases the old allocation. Rollback releases the tentative one.
+// Both transitions clear the reservation and update the same two rows.
+func (s *storageYDB) finishSlotRelocation(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	slot slot,
+	commit bool,
+) error {
+
+	releaseID := slot.targetBaseDiskID
+	if commit {
+		releaseID = slot.baseDiskID
+	}
+
+	base, err := s.getBaseDisk(ctx, tx, releaseID)
 	if err != nil {
 		return err
 	}
 
-	baseDiskOldState := baseDisk
-	err = releaseUnitsAndSlots(ctx, tx, &baseDisk, slot)
+	oldBase, oldSlot := base, slot
+	if commit {
+		err = releaseUnitsAndSlots(ctx, tx, &base, slot)
+		if slot.targetZoneID != "" {
+			slot.zoneID = slot.targetZoneID
+		}
+
+		slot.baseDiskID = slot.targetBaseDiskID
+		slot.allottedSlots = slot.targetAllottedSlots
+		slot.allottedUnits = slot.targetAllottedUnits
+	} else {
+		err = releaseTargetUnitsAndSlots(ctx, tx, &base, slot)
+	}
+
 	if err != nil {
 		return err
 	}
 
-	slotOldState := slot
-
-	if len(slot.targetZoneID) != 0 {
-		slot.zoneID = slot.targetZoneID
-	}
-
-	slot.baseDiskID = slot.targetBaseDiskID
-	slot.allottedSlots = slot.targetAllottedSlots
-	slot.allottedUnits = slot.targetAllottedUnits
-
-	// Finish rebasing.
 	slot.targetZoneID = ""
 	slot.targetBaseDiskID = ""
 	slot.targetAllottedSlots = 0
 	slot.targetAllottedUnits = 0
-
 	return s.updateBaseDiskAndSlot(
 		ctx,
 		tx,
-		baseDiskTransition{
-			oldState: &baseDiskOldState,
-			state:    &baseDisk,
-		},
-		slotTransition{
-			oldState: &slotOldState,
-			state:    &slot,
-		},
+		baseDiskTransition{oldState: &oldBase, state: &base},
+		slotTransition{oldState: &oldSlot, state: &slot},
 	)
 }
 

@@ -202,6 +202,7 @@ DisksConfig: <
     # Disk Registry based disks created from pooled images are filled from base
     # disks instead of snapshot storage.
     EnableDiskRegistryBasedDisksCreationFromBaseDisks: true
+    PreventConcurrentDiskModifications: {prevent_concurrent_disk_modifications}
     CreationAndDeletionAllowedOnlyForDisksWithIdPrefix: "{creation_and_deletion_allowed_only_for_disks_with_id_prefix}"
     DisableDiskRegistryBasedDisks: {disable_disk_registry_based_disks}
     DiskRegistryBasedDisksFolderIdAllowList: "folder"
@@ -618,6 +619,7 @@ class DiskManagerLauncher:
         nbs_client_use_rand2_balancing=False,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        prevent_concurrent_disk_modifications=False,
     ):
         self.__idx = idx
 
@@ -733,6 +735,7 @@ class DiskManagerLauncher:
                     creation_and_deletion_allowed_only_for_disks_with_id_prefix=creation_and_deletion_allowed_only_for_disks_with_id_prefix,
                     disable_disk_registry_based_disks="true" if disable_disk_registry_based_disks else "false",
                     nbs_client_use_rand2_balancing="true" if nbs_client_use_rand2_balancing else "false",
+                    prevent_concurrent_disk_modifications=str(prevent_concurrent_disk_modifications).lower(),
                     use_s3_percentage="0" if s3_port is None else "100",
                     retry_broken_disk_registry_based_disk_checkpoint=retry_broken_disk_registry_based_disk_checkpoint,
                     cell_selection_policy=cell_selection_policy,
