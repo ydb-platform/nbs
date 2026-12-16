@@ -137,6 +137,10 @@ void TStorageServiceActor::HandleExecuteAction(
             &TStorageServiceActor::CreateFastShardCommandActionActor
         },
         {
+            "deallocatefastsharddevices",
+            &TStorageServiceActor::CreateDeallocateFastShardDevicesActionActor
+        },
+        {
             "generatefilesystemevent",
             &TStorageServiceActor::CreateGenerateFileSystemEventActionActor
         },
