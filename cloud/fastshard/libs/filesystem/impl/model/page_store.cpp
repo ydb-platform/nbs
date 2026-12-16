@@ -529,6 +529,7 @@ NProto::TError TPageStore::ReadPageForLookup(ui64 pageNo, TBuffer* page) const
     page->Clear();
 
     TPageCache::TSlot* cacheSlot;
+    ui64 lastCommittedLsn = 0;
     {
         std::lock_guard g(Mutex);
 
@@ -559,9 +560,10 @@ NProto::TError TPageStore::ReadPageForLookup(ui64 pageNo, TBuffer* page) const
         }
 
         TPageCache::Lock(*cacheSlot);
+        lastCommittedLsn = LastCommittedLsn;
     }
 
-    return DoReadPage(*cacheSlot, LastCommittedLsn, pageNo, page);
+    return DoReadPage(*cacheSlot, lastCommittedLsn, pageNo, page);
 }
 
 NProto::TError TPageStore::ReadPageForUpdate(
@@ -572,6 +574,7 @@ NProto::TError TPageStore::ReadPageForUpdate(
     page->Clear();
 
     TPageCache::TSlot* cacheSlot;
+    ui64 lastCommittedLsn = 0;
     {
         std::lock_guard g(Mutex);
 
@@ -625,9 +628,10 @@ NProto::TError TPageStore::ReadPageForUpdate(
         }
 
         TPageCache::Lock(*cacheSlot);
+        lastCommittedLsn = LastCommittedLsn;
     }
 
-    return DoReadPage(*cacheSlot, LastCommittedLsn, pageNo, page);
+    return DoReadPage(*cacheSlot, lastCommittedLsn, pageNo, page);
 }
 
 NProto::TError TPageStore::DoReadPage(
