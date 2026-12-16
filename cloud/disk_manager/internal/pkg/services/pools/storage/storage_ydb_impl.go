@@ -39,7 +39,7 @@ func (s *storageYDB) findBaseDisks(
 		values = append(values, persistence.UTF8Value(id))
 	}
 
-	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
 		declare $ids as List<Utf8>;
@@ -62,8 +62,64 @@ func (s *storageYDB) findBaseDisks(
 	if err = res.Err(); err != nil {
 		return nil, errors.NewRetriableError(err)
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	return baseDisks, nil
+}
+
+func (s *storageYDB) getExistingBaseDiskIDs(
+	ctx context.Context,
+	session *persistence.Session,
+	ids []string,
+) (existingIDs []string, err error) {
+
+	defer s.metrics.StatCall("getExistingBaseDiskIDs")(&err)
+
+	values := make([]persistence.Value, 0, len(ids))
+	for _, id := range ids {
+		values = append(values, persistence.UTF8Value(id))
+	}
+
+	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $ids as List<Utf8>;
+		declare $deleted as Int64;
+
+		select id
+		from base_disks
+		where id in $ids and (status is null or status != $deleted)
+	`, s.tablesPath),
+		persistence.ValueParam("$ids", persistence.ListValue(values...)),
+		persistence.ValueParam("$deleted", persistence.Int64Value(int64(baseDiskStatusDeleted))),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var id string
+			err = res.ScanNamed(persistence.OptionalWithDefault("id", &id))
+			if err != nil {
+				return nil, err
+			}
+
+			existingIDs = append(existingIDs, id)
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return existingIDs, nil
 }
 
 func (s *storageYDB) findBaseDisksTx(

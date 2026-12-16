@@ -14,7 +14,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	pools_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
-	storage_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -107,24 +106,6 @@ func newStorage(
 	)
 }
 
-// Cancel after a successful read, before the storage callback returns.
-type cancelAfterBaseDiskReadMetrics struct {
-	storage_metrics.Metrics
-	callName string
-	cancel   context.CancelFunc
-}
-
-func (m *cancelAfterBaseDiskReadMetrics) StatCall(name string) func(err *error) {
-	finish := m.Metrics.StatCall(name)
-
-	return func(err *error) {
-		finish(err)
-		if name == m.callName && *err == nil {
-			m.cancel()
-		}
-	}
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 func baseDiskShouldBeDeletedSoon(
@@ -195,7 +176,7 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestStorageYDBGetBaseDiskStates(t *testing.T) {
+func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 	const matchingDiskCount = 1001
 
 	ctx := newContext()
@@ -205,100 +186,82 @@ func TestStorageYDBGetBaseDiskStates(t *testing.T) {
 
 	storage := newStorage(t, ctx, db)
 
-	epoch := time.Unix(0, 0).UTC()
-	deletedAt := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
-	disks := []baseDisk{
-		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady, createTaskID: "create-ready", deletedAt: epoch},
-		{id: "deleted", zoneID: "zone-b", status: baseDiskStatusDeleted, createTaskID: "create-deleted", deletedAt: deletedAt},
-		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch},
+	disks := []struct {
+		id     string
+		zoneID string
+		status baseDiskStatus
+	}{
+		{id: "scheduling", zoneID: "zone-a", status: baseDiskStatusScheduling},
+		{id: "creating", zoneID: "zone-b", status: baseDiskStatusCreating},
+		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady},
+		{id: "deleting", zoneID: "zone-b", status: baseDiskStatusDeleting},
+		{id: "deleted", zoneID: "zone-a", status: baseDiskStatusDeleted},
+		{id: "creation-failed", zoneID: "zone-b", status: baseDiskStatusCreationFailed},
+		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady},
 	}
-	var bulkIDs []string
-	var expectedBulkStates []BaseDiskState
+	var values []persistence.Value
 
+	for _, disk := range disks {
+		values = append(values, persistence.StructValue(
+			persistence.StructFieldValue("id", persistence.UTF8Value(disk.id)),
+			persistence.StructFieldValue("zone_id", persistence.UTF8Value(disk.zoneID)),
+			persistence.StructFieldValue("status", persistence.Int64Value(int64(disk.status))),
+		))
+	}
+
+	var bulkIDs []string
 	for i := 0; i < matchingDiskCount; i++ {
 		id := fmt.Sprintf("bulk-%d", i)
-		disks = append(disks, baseDisk{
-			id: id, zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch,
-		})
-
 		bulkIDs = append(bulkIDs, id)
-		expectedBulkStates = append(expectedBulkStates, BaseDiskState{
-			ID: id, ZoneID: "zone-a", Status: "ready", DeletedAt: epoch,
-		})
-	}
-
-	var values []persistence.Value
-	for _, disk := range disks {
-		values = append(values, disk.structValue())
+		values = append(values, persistence.StructValue(
+			persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+			persistence.StructFieldValue("zone_id", persistence.UTF8Value("zone-a")),
+			persistence.StructFieldValue("status", persistence.Int64Value(int64(baseDiskStatusReady))),
+		))
 	}
 
 	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
-		declare $base_disks as List<%v>;
+		declare $base_disks as List<Struct<id: Utf8, zone_id: Utf8, status: Int64>>;
 
 		upsert into base_disks
 		select * from AS_TABLE($base_disks)
-	`, storage.(*storageYDB).tablesPath, baseDiskStructTypeString()),
+	`, storage.(*storageYDB).tablesPath),
 		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
 	)
 	require.NoError(t, err)
 	require.NoError(t, res.Close())
 
-	t.Run("requested IDs across cells and statuses", func(t *testing.T) {
-		states, err := storage.GetBaseDiskStates(ctx, []string{"ready", "deleted", "missing"})
+	t.Run("requested live IDs across cells and statuses", func(t *testing.T) {
+		ids, err := storage.GetExistingBaseDiskIDs(ctx,
+			[]string{"scheduling", "creating", "ready", "deleting", "deleted", "creation-failed", "missing"},
+		)
 		require.NoError(t, err)
-		for i := range states {
-			states[i].DeletedAt = states[i].DeletedAt.UTC()
-		}
-
-		require.ElementsMatch(t, []BaseDiskState{
-			{ID: "ready", ZoneID: "zone-a", Status: "ready", CreateTaskID: "create-ready", DeletedAt: epoch},
-			{ID: "deleted", ZoneID: "zone-b", Status: "deleted", CreateTaskID: "create-deleted", DeletedAt: deletedAt},
-		}, states)
+		require.ElementsMatch(t,
+			[]string{"scheduling", "creating", "ready", "deleting", "creation-failed"}, ids,
+		)
 	})
 
 	t.Run("more than 1000 matching IDs", func(t *testing.T) {
-		states, err := storage.GetBaseDiskStates(ctx, bulkIDs)
+		ids, err := storage.GetExistingBaseDiskIDs(ctx, bulkIDs)
 		require.NoError(t, err)
-		for i := range states {
-			states[i].DeletedAt = states[i].DeletedAt.UTC()
-		}
-
-		require.ElementsMatch(t, expectedBulkStates, states)
+		require.ElementsMatch(t, bulkIDs, ids)
 	})
 
 	t.Run("missing IDs", func(t *testing.T) {
-		states, err := storage.GetBaseDiskStates(ctx, []string{"missing"})
+		ids, err := storage.GetExistingBaseDiskIDs(ctx, []string{"missing"})
 		require.NoError(t, err)
-		require.Empty(t, states)
+		require.Empty(t, ids)
 	})
 
 	t.Run("cancelled read", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
-		require.Error(t, err)
-		require.Nil(t, states)
-	})
-
-	t.Run("cancelled after read", func(t *testing.T) {
-		cancelledCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-
-		s := storage.(*storageYDB)
-		originalMetrics := s.metrics
-		s.metrics = &cancelAfterBaseDiskReadMetrics{
-			Metrics:  originalMetrics,
-			callName: "findBaseDisks",
-			cancel:   cancel,
-		}
-		t.Cleanup(func() { s.metrics = originalMetrics })
-
-		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
+		ids, err := storage.GetExistingBaseDiskIDs(cancelledCtx, []string{"ready", "deleted"})
 		require.ErrorIs(t, err, context.Canceled)
-		require.Nil(t, states)
+		require.Nil(t, ids)
 	})
 }
 

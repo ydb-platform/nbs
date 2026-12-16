@@ -15,9 +15,6 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// ExecuteDataQuery limits query results to 1000 rows by default.
-const getBaseDiskStatesBatchSize = 1000
-
 type storageYDB struct {
 	db                                 *persistence.YDBClient
 	tablesPath                         string
@@ -434,52 +431,29 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
-func (s *storageYDB) GetBaseDiskStates(
+func (s *storageYDB) GetExistingBaseDiskIDs(
 	ctx context.Context,
 	ids []string,
-) ([]BaseDiskState, error) {
+) ([]string, error) {
 
 	if len(ids) == 0 {
 		return nil, nil
 	}
 
-	states := make([]BaseDiskState, 0)
-	for start := 0; start < len(ids); start += getBaseDiskStatesBatchSize {
-		end := start + getBaseDiskStatesBatchSize
-		if end > len(ids) {
-			end = len(ids)
-		}
-
-		batchIDs := ids[start:end]
-		var disks []baseDisk
-		err := s.db.Execute(
-			ctx,
-			func(ctx context.Context, session *persistence.Session) error {
-				var err error
-				disks, err = s.findBaseDisks(ctx, session, batchIDs)
-				if err != nil {
-					return err
-				}
-
-				return ctx.Err()
-			},
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		for _, disk := range disks {
-			states = append(states, BaseDiskState{
-				ID:           disk.id,
-				ZoneID:       disk.zoneID,
-				Status:       baseDiskStatusToString(disk.status),
-				CreateTaskID: disk.createTaskID,
-				DeletedAt:    disk.deletedAt,
-			})
-		}
+	var existingIDs []string
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			existingIDs, err = s.getExistingBaseDiskIDs(ctx, session, ids)
+			return err
+		},
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	return states, nil
+	return existingIDs, nil
 }
 
 func (s *storageYDB) LockPool(
