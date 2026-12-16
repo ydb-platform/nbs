@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package dataplane;
+
+import "cloud/disk_manager/internal/pkg/dataplane/backup/config/config.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
+
+message RestoreBackupChunksToNormalS3Request {
+    backup.ReadOnlySnapshotStorageBackupConfig BackupSource = 1;
+}
+
+message RestoreBackupChunksToNormalS3TaskState {
+    bool CopyCompleted = 1;
+    repeated uint64 InflightBatchIds = 2;
+}
