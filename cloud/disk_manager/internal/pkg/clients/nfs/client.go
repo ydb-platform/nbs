@@ -476,7 +476,7 @@ func (c *client) GetFileSystemTopology(
 
 	response := &private_protos.TGetFileSystemTopologyResponse{}
 	err = c.executeAction(
-		ctx,
+		c.withFilestoreControlRequestsTimeout(ctx),
 		"getfilesystemtopology",
 		&private_protos.TGetFileSystemTopologyRequest{
 			FileSystemId: filesystemID,

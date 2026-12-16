@@ -28,6 +28,16 @@ type recordingFileStoreClient struct {
 	deleteCtx context.Context
 	infoCtx   context.Context
 	resizeCtx context.Context
+	actionCtx context.Context
+}
+
+func (c *recordingFileStoreClient) ExecuteAction(
+	ctx context.Context,
+	_ *protos.TExecuteActionRequest,
+) (*protos.TExecuteActionResponse, error) {
+
+	c.actionCtx = ctx
+	return &protos.TExecuteActionResponse{Output: []byte("{}")}, nil
 }
 
 func (c *recordingFileStoreClient) CreateFileStore(
@@ -164,5 +174,35 @@ func TestResizeUsesControlRequestTimeout(t *testing.T) {
 		started,
 		finished,
 		testExtendedTimeout,
+	)
+}
+
+func TestGetFileSystemTopologyUsesControlRequestTimeout(t *testing.T) {
+	c, recording := newControlTimeoutTestClient()
+	started := time.Now()
+	_, err := c.GetFileSystemTopology(context.Background(), "fs-1")
+	finished := time.Now()
+	require.NoError(t, err)
+	requireRequestDeadline(
+		t,
+		recording.actionCtx,
+		started,
+		finished,
+		testExtendedTimeout,
+	)
+}
+
+func TestGetStorageStatsUsesDefaultTimeout(t *testing.T) {
+	c, recording := newControlTimeoutTestClient()
+	started := time.Now()
+	_, err := c.GetStorageStats(context.Background(), "fs-1")
+	finished := time.Now()
+	require.NoError(t, err)
+	requireRequestDeadline(
+		t,
+		recording.actionCtx,
+		started,
+		finished,
+		testDefaultTimeout,
 	)
 }
