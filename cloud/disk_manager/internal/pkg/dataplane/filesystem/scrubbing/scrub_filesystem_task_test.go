@@ -81,7 +81,7 @@ type fixture struct {
 	ctx     context.Context
 	db      *persistence.YDBClient
 	storage traversal_storage.Storage
-	client  nfs.Client
+	client  nfs_testing.ClientWithDeleter
 	factory nfs.Factory
 }
 

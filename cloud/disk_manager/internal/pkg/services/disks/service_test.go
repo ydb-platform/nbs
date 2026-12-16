@@ -345,6 +345,8 @@ func TestDiskServicegetZoneIDForExistingDisk(
 				testCase.requestedDiskZoneID,
 				testCase.actualDiskZoneID,
 			).Return(testCase.requestedZoneContainsCell).Maybe()
+			cellSelector.On("IsCellDisabled", testCase.actualDiskZoneID).
+				Return(false).Maybe()
 
 			diskService := &service{
 				cellSelector:    cellSelector,
@@ -935,23 +937,25 @@ func TestDiskLockModePersistsAcrossWorkerConfigs(t *testing.T) {
 				// Prepare migration destination cleanup.
 				if operation.name == "migrate" {
 					target := nbs_mocks.NewClientMock()
+					targetDeleter := nbs_mocks.NewDeleterMock()
 					exec.On(
 						"HasEvent",
 						ctx,
 						int64(protos.MigrateDiskTaskEvents_FINISH_MIGRATION),
 					).Return(false).Once()
 					factory.On(
-						"GetClient",
+						"GetDeleter",
 						ctx,
 						"target",
-					).Return(target, nil).Once()
-					target.On(
+					).Return(targetDeleter, nil).Once()
+					targetDeleter.On(
 						"DeleteWithFillGeneration",
 						ctx,
 						"disk",
 						uint64(7),
 					).Return(nil).Once()
 					defer target.AssertExpectations(t)
+					defer targetDeleter.AssertExpectations(t)
 				}
 
 				// Expect atomic cancellation with locking.

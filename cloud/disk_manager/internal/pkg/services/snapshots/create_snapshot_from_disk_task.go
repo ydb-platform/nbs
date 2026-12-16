@@ -189,7 +189,12 @@ func (t *createSnapshotFromDiskTask) Run(
 	}
 
 	if diskParams.IsDiskRegistryBasedDisk {
-		return nbsClient.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
+		deleter, err := t.nbsFactory.GetDeleter(ctx, disk.ZoneId)
+		if err != nil {
+			return err
+		}
+
+		return deleter.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
 	}
 
 	return nbsClient.DeleteCheckpointData(ctx, disk.DiskId, checkpointID)
@@ -210,17 +215,12 @@ func (t *createSnapshotFromDiskTask) Cancel(
 		return err
 	}
 
-	nbsClient, err := t.nbsFactory.GetClient(ctx, disk.ZoneId)
-	if err != nil {
-		return err
-	}
-
 	selfTaskID := execCtx.GetTaskID()
 
 	checkpointID, err := common.CancelCheckpointCreation(
 		ctx,
 		t.scheduler,
-		nbsClient,
+		t.nbsFactory,
 		disk,
 		t.request.DstSnapshotId,
 		selfTaskID,
@@ -231,7 +231,12 @@ func (t *createSnapshotFromDiskTask) Cancel(
 	}
 
 	if checkpointID != "" {
-		err = nbsClient.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
+		deleter, err := t.nbsFactory.GetDeleter(ctx, disk.ZoneId)
+		if err != nil {
+			return err
+		}
+
+		err = deleter.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
 		if err != nil {
 			return err
 		}

@@ -55,13 +55,13 @@ func (t *createSnapshotFromDiskTask) Run(
 		return err
 	}
 
-	nbsClient, err := t.getNbsClient(ctx)
-	if err != nil {
-		return err
-	}
-
 	if len(t.state.BaseSnapshotId) != 0 {
-		err = nbsClient.DeleteCheckpoint(
+		deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.SrcDisk.ZoneId)
+		if err != nil {
+			return err
+		}
+
+		err = deleter.DeleteCheckpoint(
 			ctx,
 			t.request.SrcDisk.DiskId,
 			t.state.BaseCheckpointId,
@@ -555,12 +555,12 @@ func (t *createSnapshotFromDiskTask) deleteProxyOverlayDiskIfNeeded(
 		return nil
 	}
 
-	nbsClient, err := t.getNbsClient(ctx)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.SrcDisk.ZoneId)
 	if err != nil {
 		return err
 	}
 
-	return nbsClient.Delete(ctx, t.getProxyOverlayDiskID())
+	return deleter.Delete(ctx, t.getProxyOverlayDiskID())
 }
 
 func (t *createSnapshotFromDiskTask) getProxyOverlayDiskID() string {

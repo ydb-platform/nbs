@@ -37,6 +37,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	sdk_client "github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client"
 	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/config"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -419,13 +420,12 @@ func NewNfsTestingClient(
 	nfsFactory := nfs.NewFactory(
 		ctx,
 		newNfsClientConfig(),
+		zones.NewPolicy(nil),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
 	)
-	client, err := nfsFactory.NewClient(ctx, zoneID)
-	require.NoError(t, err)
-	return nfs_testing.NewTestingClient(t, client)
+	return nfs_testing.NewTestingClient(t, ctx, nfsFactory, zoneID)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

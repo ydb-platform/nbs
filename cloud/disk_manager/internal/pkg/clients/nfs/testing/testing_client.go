@@ -11,8 +11,15 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-type TestingClient interface {
+// The client of a zone together with its deleter: tests both create and
+// delete filesystems.
+type ClientWithDeleter interface {
 	nfs.Client
+	nfs.Deleter
+}
+
+type TestingClient interface {
+	ClientWithDeleter
 
 	FillFilesystemWithDefaultTree(
 		ctx context.Context,
@@ -27,7 +34,26 @@ type TestingClient interface {
 
 type testingClient struct {
 	nfs.Client
-	t *testing.T
+	deleter nfs.Deleter
+	t       *testing.T
+}
+
+func (c *testingClient) Close() error {
+	err := c.deleter.Close()
+	if err != nil {
+		return err
+	}
+
+	return c.Client.Close()
+}
+
+func (c *testingClient) Delete(
+	ctx context.Context,
+	filesystemID string,
+	force bool,
+) error {
+
+	return c.deleter.Delete(ctx, filesystemID, force)
 }
 
 func (c *testingClient) FillFilesystemWithDefaultTree(
@@ -62,9 +88,22 @@ func (c *testingClient) FillFilesystemWithDefaultTree(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func NewTestingClient(t *testing.T, client nfs.Client) TestingClient {
+func NewTestingClient(
+	t *testing.T,
+	ctx context.Context,
+	factory nfs.Factory,
+	zoneID string,
+) TestingClient {
+
+	client, err := factory.NewClient(ctx, zoneID)
+	require.NoError(t, err)
+
+	deleter, err := factory.NewDeleter(ctx, zoneID)
+	require.NoError(t, err)
+
 	return &testingClient{
-		Client: client,
-		t:      t,
+		Client:  client,
+		deleter: deleter,
+		t:       t,
 	}
 }

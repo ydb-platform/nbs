@@ -15,4 +15,5 @@ RECURSE(
     types
     util
     health
+    zones
 )

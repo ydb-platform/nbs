@@ -87,12 +87,12 @@ func (t *createDRBasedDiskCheckpointTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	nbsClient, err := t.nbsFactory.GetClient(ctx, t.request.Disk.ZoneId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.Disk.ZoneId)
 	if err != nil {
 		return nil
 	}
 
-	return t.deleteCheckpoints(ctx, nbsClient)
+	return t.deleteCheckpoints(ctx, deleter)
 }
 
 func (t *createDRBasedDiskCheckpointTask) GetMetadata(
@@ -168,7 +168,12 @@ func (t *createDRBasedDiskCheckpointTask) updateCheckpoints(
 	previousCheckpointID, currentCheckpointID := t.getCheckpointIDs()
 
 	if previousCheckpointID != "" {
-		err := nbsClient.DeleteCheckpoint(
+		deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.Disk.ZoneId)
+		if err != nil {
+			return err
+		}
+
+		err = deleter.DeleteCheckpoint(
 			ctx,
 			t.request.Disk.DiskId,
 			previousCheckpointID,
@@ -189,13 +194,13 @@ func (t *createDRBasedDiskCheckpointTask) updateCheckpoints(
 
 func (t *createDRBasedDiskCheckpointTask) deleteCheckpoints(
 	ctx context.Context,
-	nbsClient nbs_client.Client,
+	deleter nbs_client.Deleter,
 ) error {
 
 	previousCheckpointID, currentCheckpointID := t.getCheckpointIDs()
 
 	if previousCheckpointID != "" {
-		err := nbsClient.DeleteCheckpoint(
+		err := deleter.DeleteCheckpoint(
 			ctx,
 			t.request.Disk.DiskId,
 			previousCheckpointID,
@@ -205,7 +210,7 @@ func (t *createDRBasedDiskCheckpointTask) deleteCheckpoints(
 		}
 	}
 
-	return nbsClient.DeleteCheckpoint(
+	return deleter.DeleteCheckpoint(
 		ctx,
 		t.request.Disk.DiskId,
 		currentCheckpointID,

@@ -173,6 +173,47 @@ type Session interface {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Deletes resources of a zone. Tasks get it from Factory.GetDeleter: Client
+// has no such methods. What a deleter does depends on the state of the zone:
+//   - available: it deletes with the client of the zone;
+//   - disabled: its methods succeed without calls to the zone, because the
+//     resources are permanently lost together with it.
+type Deleter interface {
+	Delete(ctx context.Context, diskID string) error
+
+	DeleteSync(ctx context.Context, diskID string) error
+
+	DeleteWithFillGeneration(ctx context.Context, diskID string, fillGeneration uint64) error
+
+	DeleteCheckpoint(
+		ctx context.Context,
+		diskID string,
+		checkpointID string,
+	) error
+
+	DeletePlacementGroup(ctx context.Context, groupID string) error
+
+	// Addition of disks to a placement group needs the zone and is made with
+	// Client.AlterPlacementGroupMembership.
+	RemoveDisksFromPlacementGroup(
+		ctx context.Context,
+		saveState func() error,
+		groupID string,
+		placementPartitionIndex uint32,
+		disksToRemove []string,
+	) error
+
+	// Not a deletion, but it is handled the same way: a cancelled task
+	// releases the freeze it has taken.
+	Unfreeze(
+		ctx context.Context,
+		saveState func() error,
+		diskID string,
+	) error
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type Client interface {
 	Ping(ctx context.Context) error
 
@@ -185,12 +226,6 @@ type Client interface {
 		baseDiskCheckpointID string,
 	) (created bool, err error)
 
-	Delete(ctx context.Context, diskID string) error
-
-	DeleteSync(ctx context.Context, diskID string) error
-
-	DeleteWithFillGeneration(ctx context.Context, diskID string, fillGeneration uint64) error
-
 	CreateCheckpoint(ctx context.Context, params CheckpointParams) error
 
 	GetCheckpointStatus(
@@ -198,12 +233,6 @@ type Client interface {
 		diskID string,
 		checkpointID string,
 	) (CheckpointStatus, error)
-
-	DeleteCheckpoint(
-		ctx context.Context,
-		diskID string,
-		checkpointID string,
-	) error
 
 	DeleteCheckpointData(
 		ctx context.Context,
@@ -264,8 +293,6 @@ type Client interface {
 		placementStrategy types.PlacementStrategy,
 		placementPartitionCount uint32,
 	) error
-
-	DeletePlacementGroup(ctx context.Context, groupID string) error
 
 	AlterPlacementGroupMembership(
 		ctx context.Context,
@@ -353,12 +380,6 @@ type Client interface {
 		diskID string,
 	) error
 
-	Unfreeze(
-		ctx context.Context,
-		saveState func() error,
-		diskID string,
-	) error
-
 	// Scan disk in batches per batchSize blobs each.
 	ScanDisk(
 		ctx context.Context,
@@ -434,6 +455,9 @@ type Factory interface {
 
 	GetClient(ctx context.Context, zoneID string) (Client, error)
 
+	// Returns the deleter of resources of the zone, see Deleter.
+	GetDeleter(ctx context.Context, zoneID string) (Deleter, error)
+
 	// Returns client from default zone. Use it carefully.
 	GetClientFromDefaultZone(ctx context.Context) (Client, error)
 
@@ -448,6 +472,7 @@ type Factory interface {
 // Used in tests.
 type TestingClient interface {
 	Client
+	Deleter
 
 	FillDisk(
 		ctx context.Context,

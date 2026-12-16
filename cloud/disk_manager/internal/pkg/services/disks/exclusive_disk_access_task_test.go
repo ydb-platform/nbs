@@ -422,7 +422,7 @@ func TestDiskLockPreservesCancelErrors(t *testing.T) {
 			storage := storage_mocks.NewStorageMock()
 			exec := tasks_mocks.NewExecutionContextMock()
 			factory := nbs_mocks.NewFactoryMock()
-			client := nbs_mocks.NewClientMock()
+			deleter := nbs_mocks.NewDeleterMock()
 			task := &migrateDiskTask{
 				nbsFactory: factory,
 				request: &protos.MigrateDiskRequest{
@@ -445,8 +445,8 @@ func TestDiskLockPreservesCancelErrors(t *testing.T) {
 				ctx,
 				int64(protos.MigrateDiskTaskEvents_FINISH_MIGRATION),
 			).Return(false).Once()
-			factory.On("GetClient", ctx, "target").Return(
-				client,
+			factory.On("GetDeleter", ctx, "target").Return(
+				deleter,
 				test.err,
 			).Once()
 
@@ -493,7 +493,7 @@ func TestDiskLockPreservesCancelErrors(t *testing.T) {
 				)
 			}
 
-			mock.AssertExpectationsForObjects(t, storage, exec, factory, client)
+			mock.AssertExpectationsForObjects(t, storage, exec, factory, deleter)
 		})
 	}
 }
@@ -558,7 +558,7 @@ func TestDiskLockCancelsUnstartedMigration(t *testing.T) {
 	storage := storage_mocks.NewStorageMock()
 	exec := tasks_mocks.NewExecutionContextMock()
 	factory := nbs_mocks.NewFactoryMock()
-	client := nbs_mocks.NewClientMock()
+	deleter := nbs_mocks.NewDeleterMock()
 	request, err := proto.Marshal(&protos.MigrateDiskRequest{
 		PreventConcurrentDiskModifications: true,
 		Disk: &types.Disk{
@@ -579,7 +579,7 @@ func TestDiskLockCancelsUnstartedMigration(t *testing.T) {
 		ctx,
 		int64(protos.MigrateDiskTaskEvents_FINISH_MIGRATION),
 	).Return(false).Once()
-	factory.On("GetClient", ctx, "target").Return(client, nil).Once()
+	factory.On("GetDeleter", ctx, "target").Return(deleter, nil).Once()
 
 	// Expect cancellation to finish with disk lock release.
 	storage.On(
@@ -593,14 +593,14 @@ func TestDiskLockCancelsUnstartedMigration(t *testing.T) {
 
 	// Cancel and verify that no destination volume is deleted.
 	require.NoError(t, lockingTask.Cancel(ctx, exec))
-	client.AssertNotCalled(
+	deleter.AssertNotCalled(
 		t,
 		"DeleteWithFillGeneration",
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
 	)
-	mock.AssertExpectationsForObjects(t, storage, exec, factory, client)
+	mock.AssertExpectationsForObjects(t, storage, exec, factory, deleter)
 }
 
 // The framework holds its execution-context mutex while running preparation.

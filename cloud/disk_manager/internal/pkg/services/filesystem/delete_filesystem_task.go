@@ -73,18 +73,19 @@ func (t *deleteFilesystemTask) deleteFilesystem(
 		return t.storage.FilesystemDeleted(ctx, filesystemID, time.Now())
 	}
 
-	client, err := t.factory.NewClient(ctx, zoneID)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-
 	if filesystemMeta.IsExternal {
 		taskID, err := t.scheduler.ScheduleTask(
 			headers.SetIncomingIdempotencyKey(ctx, selfTaskID+"_run"),
 			"filesystem.DeleteExternalFilesystem",
 			"",
-			t.request,
+			// The filesystem is in the zone from its metadata, which may
+			// differ from the zone of the request.
+			&protos.DeleteFilesystemRequest{
+				Filesystem: &protos.FilesystemId{
+					ZoneId:       zoneID,
+					FilesystemId: filesystemID,
+				},
+			},
 		)
 		if err != nil {
 			return err
@@ -102,7 +103,13 @@ func (t *deleteFilesystemTask) deleteFilesystem(
 			return err
 		}
 	} else {
-		err = client.Delete(ctx, filesystemID, false)
+		deleter, err := t.factory.NewDeleter(ctx, zoneID)
+		if err != nil {
+			return err
+		}
+		defer deleter.Close()
+
+		err = deleter.Delete(ctx, filesystemID, false)
 		if err != nil {
 			return err
 		}

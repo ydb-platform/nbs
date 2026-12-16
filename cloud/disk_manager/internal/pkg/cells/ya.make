@@ -10,6 +10,7 @@ SRCS(
 GO_TEST_SRCS(
     cells_test.go
     collect_cluster_capacity_task_test.go
+    disabled_cells_test.go
 )
 
 END()

@@ -28,6 +28,17 @@ func (f *FactoryMock) NewClient(
 	return res, args.Error(1)
 }
 
+func (f *FactoryMock) NewDeleter(
+	ctx context.Context,
+	zoneID string,
+) (nfs.Deleter, error) {
+
+	args := f.Called(ctx, zoneID)
+	res, _ := args.Get(0).(nfs.Deleter)
+
+	return res, args.Error(1)
+}
+
 func (f *FactoryMock) NewClientFromDefaultZone(
 	ctx context.Context,
 ) (nfs.Client, error) {

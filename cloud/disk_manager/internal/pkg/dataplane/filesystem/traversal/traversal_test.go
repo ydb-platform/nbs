@@ -77,7 +77,7 @@ type fixture struct {
 	ctx     context.Context
 	db      *persistence.YDBClient
 	storage storage.Storage
-	client  nfs.Client
+	client  nfs_testing.ClientWithDeleter
 }
 
 func newFixture(t *testing.T) *fixture {

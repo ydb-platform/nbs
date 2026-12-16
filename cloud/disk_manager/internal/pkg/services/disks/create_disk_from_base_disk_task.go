@@ -188,12 +188,12 @@ func (t *createDiskFromBaseDiskTask) Cancel(
 		return nil
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, diskMeta.ZoneID)
 	if err != nil {
 		return err
 	}
 
-	err = client.Delete(ctx, diskMeta.ID)
+	err = deleter.Delete(ctx, diskMeta.ID)
 	if err != nil {
 		return err
 	}
@@ -554,14 +554,14 @@ func (t *createDiskFromBaseDiskTask) deleteProxyOverlayDiskAndReleaseBaseDisk(
 
 	proxyOverlayDisk := t.getProxyOverlayDisk(execCtx.GetTaskID())
 
-	client, err := t.nbsFactory.GetClient(ctx, proxyOverlayDisk.ZoneId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, proxyOverlayDisk.ZoneId)
 	if err != nil {
 		return err
 	}
 
 	// Should be deleted before the slot is released: the base disk may be
 	// deleted right after its last slot is released.
-	err = client.Delete(ctx, proxyOverlayDisk.DiskId)
+	err = deleter.Delete(ctx, proxyOverlayDisk.DiskId)
 	if err != nil {
 		return err
 	}

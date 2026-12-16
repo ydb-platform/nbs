@@ -59,6 +59,8 @@ message GrpcConfig {
 ////////////////////////////////////////////////////////////////////////////////
 
 message DisabledZonesConfig {
+    // Zones that are permanently unavailable. For a zone with cells, list its
+    // cells.
     repeated string Zones = 1;
 }
 

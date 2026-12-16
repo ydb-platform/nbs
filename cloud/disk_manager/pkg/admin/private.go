@@ -16,6 +16,7 @@ import (
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -773,6 +774,7 @@ func (c *getCheckpointSizeCmd) run() error {
 	nbsFactory, err := nbs.NewFactory(
 		ctx,
 		c.serverConfig.NbsConfig,
+		zones.NewPolicy(c.serverConfig.GetDisabledZonesConfig()),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

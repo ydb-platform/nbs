@@ -126,12 +126,12 @@ func (t *replicateDiskTask) Cancel(
 ) error {
 
 	if t.request.IsReplicationBetweenCells {
-		client, err := t.nbsFactory.GetClient(ctx, t.request.SrcDisk.ZoneId)
+		deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.SrcDisk.ZoneId)
 		if err != nil {
 			return err
 		}
 
-		err = client.Unfreeze(
+		err = deleter.Unfreeze(
 			ctx,
 			func() error {
 				return execCtx.SaveState(ctx)
@@ -409,7 +409,12 @@ func (t *replicateDiskTask) updateCheckpoints(
 	previousCheckpointID, _, nextCheckpointID := t.getCheckpointIDs(execCtx)
 
 	if len(previousCheckpointID) != 0 {
-		err = client.DeleteCheckpoint(
+		deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.SrcDisk.ZoneId)
+		if err != nil {
+			return err
+		}
+
+		err = deleter.DeleteCheckpoint(
 			ctx,
 			t.request.SrcDisk.DiskId,
 			previousCheckpointID,

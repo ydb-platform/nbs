@@ -7,6 +7,7 @@ SET(
 
 SRCS(
     client.go
+    deleter.go
     endpoint_picker.go
     interface.go
     factory.go
@@ -23,4 +24,5 @@ RECURSE(
 RECURSE_FOR_TESTS(
     mocks
     tests
+    ut
 )

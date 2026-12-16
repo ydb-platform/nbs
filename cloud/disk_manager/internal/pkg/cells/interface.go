@@ -54,6 +54,12 @@ type CellSelector interface {
 
 	ZoneContainsCell(zoneID string, cellID string) bool
 
+	// Tells whether the cell is disabled by the zone policy. Such a cell may
+	// be already removed from the config, so the zone of its resources can't
+	// be checked with ZoneContainsCell. The resources are gone and can only
+	// be deleted, which is safe with any zone ID.
+	IsCellDisabled(cellID string) bool
+
 	// Returns all cell IDs that belong to the given zone.
 	// If no cells config is set, returns []string{zoneID}.
 	// If zoneId is cell ID, returns []string{zoneID}.

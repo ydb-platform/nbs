@@ -89,6 +89,19 @@ func newTestClient(
 	)
 }
 
+func newTestDeleter(
+	nfsMock nfs_client.ClientInterface,
+	registryMock *metrics_mocks.RegistryMock,
+) nfs.Deleter {
+
+	return nfs.NewDeleter(
+		nfsMock,
+		client_metrics.NewClientMetrics(registryMock),
+		registryMock,
+		"test-zone",
+	)
+}
+
 func newTestSession(
 	nfsMock nfs_client.ClientInterface,
 	registryMock *metrics_mocks.RegistryMock,
@@ -110,6 +123,19 @@ func newTestClientWithMetricsMock(
 ) nfs.Client {
 
 	return nfs.NewClient(
+		nfsMock,
+		metricsMock,
+		nil,
+		"test-zone",
+	)
+}
+
+func newTestDeleterWithMetricsMock(
+	nfsMock nfs_client.ClientInterface,
+	metricsMock *client_metrics_mocks.MetricsMock,
+) nfs.Deleter {
+
+	return nfs.NewDeleter(
 		nfsMock,
 		metricsMock,
 		nil,
@@ -472,9 +498,9 @@ func TestClientDestroyFileStoreSuccess(t *testing.T) {
 	nfsMock.On("DestroyFileStore", mock.Anything, "fs-1", false).
 		Return(nil)
 
-	c := newTestClient(nfsMock, registryMock)
+	d := newTestDeleter(nfsMock, registryMock)
 
-	err := c.Delete(ctx, "fs-1", false)
+	err := d.Delete(ctx, "fs-1", false)
 	require.NoError(t, err)
 
 	nfsMock.AssertExpectations(t)
@@ -490,9 +516,9 @@ func TestClientDestroyFileStoreError(t *testing.T) {
 	nfsMock.On("DestroyFileStore", mock.Anything, "fs-1", false).
 		Return(testError)
 
-	c := newTestClient(nfsMock, registryMock)
+	d := newTestDeleter(nfsMock, registryMock)
 
-	err := c.Delete(ctx, "fs-1", false)
+	err := d.Delete(ctx, "fs-1", false)
 	require.Error(t, err)
 	require.ErrorIs(t, err, testError)
 
@@ -1236,9 +1262,9 @@ func TestClientDestroyFileStoreWrappedError(t *testing.T) {
 	nfsMock.On("DestroyFileStore", mock.Anything, mock.Anything, mock.Anything).
 		Return(testNfsClientError)
 
-	c := newTestClientWithMetricsMock(nfsMock, metricsMock)
+	d := newTestDeleterWithMetricsMock(nfsMock, metricsMock)
 
-	err := c.Delete(ctx, "fs-1", false)
+	err := d.Delete(ctx, "fs-1", false)
 	require.Error(t, err)
 	var clientErr *nfs_client.ClientError
 	require.ErrorAs(t, err, &clientErr)
@@ -1641,9 +1667,9 @@ func TestClientDestroyFileStoreNonRetriableError(t *testing.T) {
 	nfsMock.On("DestroyFileStore", mock.Anything, mock.Anything, mock.Anything).
 		Return(testNfsClientNonRetriableError)
 
-	c := newTestClientWithMetricsMock(nfsMock, metricsMock)
+	d := newTestDeleterWithMetricsMock(nfsMock, metricsMock)
 
-	err := c.Delete(ctx, "fs-1", false)
+	err := d.Delete(ctx, "fs-1", false)
 	require.Error(t, err)
 	var clientErr *nfs_client.ClientError
 	require.ErrorAs(t, err, &clientErr)

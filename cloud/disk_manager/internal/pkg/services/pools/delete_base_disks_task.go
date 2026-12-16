@@ -31,12 +31,12 @@ func (t *deleteBaseDisksTask) deleteBaseDisk(
 	baseDisk storage.BaseDisk,
 ) error {
 
-	client, err := t.nbsFactory.GetClient(ctx, baseDisk.ZoneID)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, baseDisk.ZoneID)
 	if err != nil {
 		return err
 	}
 
-	return client.Delete(ctx, baseDisk.ID)
+	return deleter.Delete(ctx, baseDisk.ID)
 }
 
 func (t *deleteBaseDisksTask) Run(
