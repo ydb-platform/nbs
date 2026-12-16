@@ -49,19 +49,32 @@ void TCreateVolumeLinkActor::Bootstrap(const TActorContext& ctx)
 {
     Become(&TThis::StateWork);
 
+    auto describeLocal = [&](const TString& diskId, EDescribeKind kind)
+    {
+        NCloud::Send(
+            ctx,
+            MakeSSProxyServiceId(),
+            std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
+                diskId,
+                true),
+            kind);
+    };
+
+    const auto& link = Follower.Link;
+    describeLocal(link.LeaderDiskId, DESCRIBE_KIND_LEADER);
+    if (!link.IsCrossCell()) {
+        describeLocal(link.FollowerDiskId, DESCRIBE_KIND_FOLLOWER);
+        return;
+    }
+
+    // Disk IDs may coincide. Resolve the physical follower in its own cell.
     NCloud::Send(
         ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.LeaderDiskId,
-            true),
-        DESCRIBE_KIND_LEADER);
-    NCloud::Send(
-        ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.FollowerDiskId,
-            true),
+        MakeCellProxyServiceId(),
+        std::make_unique<TEvCellProxy::TEvDescribeVolumeRequest>(
+            link.FollowerCellId,
+            link.FollowerDiskId,
+            TDuration::Seconds(30)),
         DESCRIBE_KIND_FOLLOWER);
 }
 
@@ -99,6 +112,18 @@ void TCreateVolumeLinkActor::LinkVolumes(const TActorContext& ctx)
         IsYdbOverlay(LeaderVolume) && IsYdbOverlay(FollowerVolume) &&
         LeaderVolume.GetBlockSize() == FollowerVolume.GetBlockSize() &&
         LeaderVolume.GetBlocksCount() == FollowerVolume.GetBlocksCount();
+    // A cross-cell overlay needs a compatible base selected by the caller.
+    // Reject a plain target before publishing a link that would flatten it.
+    if (Follower.Link.IsCrossCell() && LeaderVolume.GetBaseDiskId() &&
+        !copyOverlay)
+    {
+        ReplyAndDie(
+            ctx,
+            MakeError(
+                E_ARGUMENT,
+                "Cross-cell overlay copy requires compatible YDB overlays"));
+        return;
+    }
     Follower.CopyMode = copyOverlay
                             ? TFollowerDiskInfo::ECopyMode::Overlay
                             : TFollowerDiskInfo::ECopyMode::Full;
@@ -168,6 +193,32 @@ void TCreateVolumeLinkActor::HandleDescribeVolumeResponse(
     VolumeConfigToVolume(volumeConfig, "", volume);
     volume.SetTokenVersion(volumeDescription.GetTokenVersion());
 
+    LinkVolumes(ctx);
+}
+
+void TCreateVolumeLinkActor::HandleRemoteDescribeVolumeResponse(
+    const TEvCellProxy::TEvDescribeVolumeResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    if (HasError(msg->GetError())) {
+        ReplyAndDie(ctx, msg->GetError());
+        return;
+    }
+
+    if (msg->Volume.GetDiskId() != Follower.Link.FollowerDiskId) {
+        ReplyAndDie(
+            ctx,
+            MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Describe of "
+                    << Follower.Link.FollowerDiskIdForPrint().Quote()
+                    << " returned disk " << msg->Volume.GetDiskId().Quote()));
+        return;
+    }
+
+    FollowerVolume = msg->Volume;
     LinkVolumes(ctx);
 }
 
@@ -266,6 +317,10 @@ STFUNC(TCreateVolumeLinkActor::StateWork)
         HFunc(
             TEvSSProxy::TEvDescribeVolumeResponse,
             HandleDescribeVolumeResponse);
+
+        HFunc(
+            TEvCellProxy::TEvDescribeVolumeResponse,
+            HandleRemoteDescribeVolumeResponse);
 
         HFunc(
             TEvVolumePrivate::TEvUpdateFollowerStateResponse,

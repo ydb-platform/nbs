@@ -196,10 +196,11 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
             service.ExecuteAction("ModifyTags", buf);
         }
 
-        {
+        // The cell/disk separator is reserved for source-disk-id.
+        for (const auto* tag: {",,,", "custom=cell-a/disk"}) {
             NPrivateProto::TModifyTagsRequest request;
             request.SetDiskId(DefaultDiskId);
-            *request.AddTagsToAdd() = ",,,";
+            *request.AddTagsToAdd() = tag;
 
             TString buf;
             google::protobuf::util::MessageToJsonString(request, &buf);

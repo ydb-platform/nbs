@@ -66,9 +66,9 @@ ITraceSerializerPtr TBootstrapLocal::GetTraceSerializer()
     return CreateTraceSerializerStub();
 }
 
-void TBootstrapLocal::SetupCellManager()
+void TBootstrapLocal::SetupCellManager(IBlockStorePtr cellDataService)
 {
-    CellManager = NCells::CreateCellManagerStub(Service);
+    CellManager = NCells::CreateCellManagerStub(std::move(cellDataService));
 }
 
 void TBootstrapLocal::SetupCellProxy()
@@ -83,10 +83,12 @@ void TBootstrapLocal::SetupCellMonitoringActor()
 
 IBlockStorePtr TBootstrapLocal::WrapServiceForInterCellForward(
     IBlockStorePtr authorized,
-    IBlockStorePtr trusted)
+    IBlockStorePtr trusted,
+    NCells::ECellIngress ingress)
 {
     // cells are disabled in the local daemon
     Y_UNUSED(trusted);
+    Y_UNUSED(ingress);
     return authorized;
 }
 

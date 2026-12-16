@@ -50,6 +50,11 @@ struct TCellManager: public ICellManager
         const NProto::THeaders& headers,
         const NProto::TClientConfig& clientConfig) override;
 
+    [[nodiscard]] TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr callContext,
+        const TString& cellId,
+        NProto::TDescribeVolumeRequest request) override;
+
     [[nodiscard]] std::shared_ptr<TCellInboundActivity>
         GetInboundActivity() override;
 

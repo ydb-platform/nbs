@@ -1,4 +1,5 @@
 #include "service_actor.h"
+#include "service_destroy_volume_actor.h"
 
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
@@ -52,6 +53,7 @@ private:
     const bool DestroyIfBroken;
     const bool Sync;
     const ui64 FillGeneration;
+    const NKikimrSchemeOp::TApplyIf ApplyIf;
     const TDuration Timeout;
     const EDiskIdTolerance DiskIdTolerance = EDiskIdTolerance::AllowMangled;
 
@@ -69,7 +71,8 @@ public:
         bool destroyIfBroken,
         bool sync,
         ui64 fillGeneration,
-        TDuration timeout);
+        TDuration timeout,
+        NKikimrSchemeOp::TApplyIf applyIf);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -129,7 +132,8 @@ TDestroyVolumeActor::TDestroyVolumeActor(
         bool destroyIfBroken,
         bool sync,
         ui64 fillGeneration,
-        TDuration timeout)
+        TDuration timeout,
+        NKikimrSchemeOp::TApplyIf applyIf)
     : Sender(sender)
     , Cookie(cookie)
     , AttachedDiskDestructionTimeout(attachedDiskDestructionTimeout)
@@ -139,6 +143,7 @@ TDestroyVolumeActor::TDestroyVolumeActor(
     , DestroyIfBroken(destroyIfBroken)
     , Sync(sync)
     , FillGeneration(fillGeneration)
+    , ApplyIf(std::move(applyIf))
     , Timeout(timeout)
     , DiskIdTolerance(diskIdTolerance)
 {}
@@ -159,6 +164,9 @@ void TDestroyVolumeActor::WaitReady(const TActorContext& ctx)
 {
     auto request = std::make_unique<TEvVolume::TEvWaitReadyRequest>();
     request->Record.SetDiskId(DiskId);
+    if (DiskIdTolerance == EDiskIdTolerance::StrictMatch) {
+        request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+    }
 
     NCloud::Send(
         ctx,
@@ -169,15 +177,14 @@ void TDestroyVolumeActor::WaitReady(const TActorContext& ctx)
 
 void TDestroyVolumeActor::DestroyVolume(const TActorContext& ctx)
 {
-    NCloud::Send(
-        ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvModifyVolumeRequest>(
-            TEvSSProxy::TModifyVolumeRequest::EOpType::Destroy,
-            DiskId,
-            "", // newMountToken
-            0,  // tokenVersion
-            FillGeneration));
+    auto request = std::make_unique<TEvSSProxy::TEvModifyVolumeRequest>(
+        TEvSSProxy::TModifyVolumeRequest::EOpType::Destroy,
+        DiskId,
+        "",   // newMountToken
+        0,    // tokenVersion
+        FillGeneration);
+    request->ApplyIf = ApplyIf;
+    NCloud::Send(ctx, MakeSSProxyServiceId(), std::move(request));
 }
 
 void TDestroyVolumeActor::NotifyDiskRegistry(const TActorContext& ctx)
@@ -194,8 +201,12 @@ void TDestroyVolumeActor::StatVolume(const TActorContext& ctx)
 {
     LOG_DEBUG(ctx, TBlockStoreComponents::SERVICE, "stat volume");
 
+    // A cached logical route may still point at the previous physical copy.
     auto request = std::make_unique<TEvService::TEvStatVolumeRequest>();
     request->Record.SetDiskId(DiskId);
+    if (DiskIdTolerance == EDiskIdTolerance::StrictMatch) {
+        request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+    }
     // no need to check partition readiness and retrieve partition stats
     request->Record.SetNoPartition(true);
 
@@ -221,6 +232,9 @@ void TDestroyVolumeActor::GracefulShutdown(const TActorContext& ctx)
 {
     auto request = std::make_unique<TEvVolume::TEvGracefulShutdownRequest>();
     request->Record.SetDiskId(DiskId);
+    if (DiskIdTolerance == EDiskIdTolerance::StrictMatch) {
+        request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+    }
     NCloud::Send(ctx, MakeVolumeProxyServiceId(), std::move(request));
 }
 
@@ -267,9 +281,12 @@ void TDestroyVolumeActor::HandleModifyResponse(
         "Volume %s dropped successfully",
         DiskId.Quote().c_str());
 
-    if (IsDiskRegistryBased) {
+    // A delayed conditional drop may find the old path already gone.
+    // In that case the disk id may belong to a new allocation.
+    const bool conditionalDropSkipped =
+        ApplyIf.HasPathId() && error.GetCode() != S_OK;
+    if (IsDiskRegistryBased && !conditionalDropSkipped) {
         DeallocateDisk(ctx);
-
         return;
     }
 
@@ -571,6 +588,28 @@ STFUNC(TDestroyVolumeActor::StateWork)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+IActorPtr CreateConditionalDestroyVolumeActor(
+    const NActors::TActorId& sender,
+    const TStorageConfig& config,
+    const TString& diskId,
+    NKikimrSchemeOp::TApplyIf applyIf)
+{
+    // A non-zero fill generation can turn DROP into a successful no-op for a
+    // finished fill. The path precondition identifies this source instead.
+    return std::make_unique<TDestroyVolumeActor>(
+        sender,
+        0,   // cookie
+        config.GetAttachedDiskDestructionTimeout(),
+        config.GetDestructionAllowedOnlyForDisksWithIdPrefixes(),
+        diskId,
+        TDestroyVolumeActor::EDiskIdTolerance::StrictMatch,
+        false,   // destroyIfBroken
+        false,   // sync
+        0,       // fillGeneration
+        config.GetDestroyVolumeTimeout(),
+        std::move(applyIf));
+}
+
 void TServiceActor::HandleDestroyVolume(
     const TEvService::TEvDestroyVolumeRequest::TPtr& ev,
     const TActorContext& ctx)
@@ -604,7 +643,8 @@ void TServiceActor::HandleDestroyVolume(
         destroyIfBroken,
         sync,
         fillGeneration,
-        Config->GetDestroyVolumeTimeout());
+        Config->GetDestroyVolumeTimeout(),
+        NKikimrSchemeOp::TApplyIf{});
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

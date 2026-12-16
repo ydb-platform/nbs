@@ -285,7 +285,9 @@ private:
     TString SourceDiskId;
     TFollowerDisks FollowerDisks;
     TLeaderDisks LeaderDisks;
-    TString PrincipalDiskId;   // Set when in ELeadershipStatus::Outdated
+    // A redirect is local unless the link names another cell.
+    TString PrincipalDiskId;
+    TString PrincipalCellId;
     ELeadershipStatus LeadershipStatus = ELeadershipStatus::Principal;
     std::optional<TLeaderFollowerLink> LeaderLinkBeingCreated;
 
@@ -449,6 +451,8 @@ public:
         return BlockCount;
     }
 
+    // Publish the principal disk and cell together in all tablet responses.
+    void FillVolumeConfig(NProto::TVolume& volume) const;
     void FillDeviceInfo(NProto::TVolume& volume) const;
 
     NProto::EStorageMediaKind GetStorageMediaKind() const
@@ -901,6 +905,9 @@ public:
     void AddOrUpdateLeader(TLeaderDiskInfo leader);
     void RemoveLeader(const TLeaderFollowerLink& link);
     const TLeaderDisks& GetAllLeaders() const;
+    bool IsFollowingRemoteLink(
+        const TString& linkUUID,
+        const TString& followerCellId) const;
     TString GetPrincipalDiskId() const;
     ELeadershipStatus GetLeadershipStatus() const;
 

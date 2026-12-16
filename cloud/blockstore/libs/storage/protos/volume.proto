@@ -886,6 +886,13 @@ message TGetLinkStatusRequest
 
     // Follower volume cell.
     string FollowerCellId = 6;
+
+    // Include a source-side link whose creation has not been persisted yet.
+    // Used by remote cancellation to pin its expected UUID before mutation.
+    bool IncludePendingCreation = 7;
+
+    // Internal source cleanup checks this UUID after matching both addresses.
+    string LinkUUID = 8;
 }
 
 message TGetLinkStatusResponse
@@ -907,6 +914,9 @@ message TGetLinkStatusResponse
     string LinkUUID = 5;
     string LeaderCellId = 6;
     string FollowerCellId = 7;
+
+    // Only the source tablet can confirm the requested link for cleanup.
+    uint64 SourceVolumeTabletId = 8;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;
@@ -932,6 +942,11 @@ message TUnlinkLeaderVolumeFromFollowerRequest
 
     // Follower volume cell Id.
     string FollowerCellId = 5;
+
+    // Cross-cell unlink uses the UUID sent to the follower so a delayed
+    // request cannot remove a link recreated at the same addresses.
+    // Same-cell unlink leaves this empty and matches by disk and cell IDs.
+    string LinkUUID = 6;
 }
 
 message TUnlinkLeaderVolumeFromFollowerResponse

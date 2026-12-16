@@ -179,12 +179,13 @@ protected:
 
     void WarmupBSGroupConnections() override;
 
-    void SetupCellManager() override;
+    void SetupCellManager(IBlockStorePtr cellDataService) override;
     void SetupCellProxy() override;
     void SetupCellMonitoringActor() override;
     IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,
-        IBlockStorePtr trusted) override;
+        IBlockStorePtr trusted,
+        NCells::ECellIngress ingress) override;
 
 private:
     void InitConfigs();

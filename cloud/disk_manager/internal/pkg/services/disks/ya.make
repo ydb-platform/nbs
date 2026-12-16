@@ -16,6 +16,12 @@ SRCS(
     exclusive_disk_access_task.go
     migrate_disk_task.go
     resize_disk_task.go
+    transfer_volume_via_link_cleanup.go
+    transfer_volume_via_link_copy.go
+    transfer_volume_via_link_finish.go
+    transfer_volume_via_link_overlay.go
+    transfer_volume_via_link_target.go
+    transfer_volume_via_link_task.go
     unassign_disk_task.go
 
     interface.go
@@ -32,6 +38,11 @@ GO_TEST_SRCS(
     exclusive_disk_access_task_test.go
     migrate_disk_task_test.go
     service_test.go
+    transfer_volume_via_link_cleanup_task_test.go
+    transfer_volume_via_link_finish_task_test.go
+    transfer_volume_via_link_recovery_task_test.go
+    transfer_volume_via_link_target_task_test.go
+    transfer_volume_via_link_task_test.go
 )
 
 END()

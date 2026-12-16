@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package disks;
+
+import "cloud/disk_manager/internal/pkg/types/types.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+message TransferVolumeViaLinkRequest {
+    string LogicalDiskId = 1;
+    // Empty selects the source cell while the task holds the disk lock.
+    string DstCellId = 2;
+    // Both cells must belong to this public zone when it is specified.
+    string ZoneId = 3;
+    // Captured at scheduling to detect a disk recreated under the same ID.
+    string ExpectedSourceCreateTaskId = 4;
+    // Captured when scheduling. Reject a source relocated before execution.
+    string ExpectedSourceCellId = 5;
+}
+
+// The next DM action is independent of the last status reported by NBS.
+enum TransferStep {
+    LockDisk = 0;
+    PrepareTarget = 1;
+    // Persist before the RPC. From this step on, never delete the target.
+    CreateLink = 2;
+    WaitForLink = 3;
+    // Persist before removing the task tag to handle a lost reply.
+    RemoveTag = 4;
+    CleanSource = 5;
+    CommitTransfer = 6;
+    Done = 7;
+
+    // Rollback is only possible from PrepareTarget.
+    DeleteTarget = 8;
+    ReleaseDisk = 9;
+    Failed = 10;
+}
+
+message TransferVolumeViaLinkTaskState {
+    TransferStep Step = 1;
+    string LinkUUID = 2;
+    string Status = 3;
+    // Selected once, before any target is created, and preserved on retries.
+    types.Disk SrcDisk = 4;
+    types.Disk DstDisk = 5;
+    // Child task that removes the source disk from the incremental mapping.
+    string CleanupTaskId = 6;
+    uint64 CleanupAttempt = 7;
+    // Keep the original error until rollback and lock release commit.
+    string ErrorMessage = 8;
+    bool RecoveryRequired = 9;
+    // Source geometry captured before target creation.
+    uint32 BlockSize = 10;
+    uint64 BlocksCount = 11;
+    types.DiskKind Kind = 12;
+    // The destination may have a different base for the same image checkpoint.
+    string SourceBaseDiskId = 13;
+    string SourceBaseDiskCheckpointId = 14;
+    string TargetBaseDiskId = 15;
+    uint64 SlotGeneration = 16;
+}

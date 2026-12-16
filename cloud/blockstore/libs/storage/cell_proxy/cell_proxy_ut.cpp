@@ -78,6 +78,15 @@ struct TCellManager final: NCells::ICellManager
         return MakeFuture(NProto::TDescribeVolumeResponse());
     }
 
+    NCells::TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr,
+        const TString&,
+        NProto::TDescribeVolumeRequest) override
+    {
+        UNIT_FAIL("CellProxy must use its own connection");
+        return MakeFuture(NProto::TDescribeVolumeResponse());
+    }
+
     std::shared_ptr<NCells::TCellInboundActivity> GetInboundActivity() override
     {
         return {};
@@ -1002,6 +1011,26 @@ Y_UNIT_TEST_SUITE(TCellProxyTest)
                 response->Get()->GetStatus());
             UNIT_ASSERT_VALUES_EQUAL(0, env.Manager->Requests);
         }
+    }
+    Y_UNIT_TEST(ShouldRequireStorageOnlyWhenRequested)
+    {
+        TEnv env;
+        env.Initialize();
+        env.Service->DescribeVolumeHandler = [](auto)
+        {
+            return MakeFuture(NProto::TDescribeVolumeResponse{});
+        };
+
+        auto request = std::make_unique<TEvCellProxy::TEvDescribeVolumeRequest>(
+            "cell-b", "follower", TDuration::Seconds(30));
+        request->IncludeStorage = true;
+        env.Send(new IEventHandle(MakeCellProxyServiceId(), env.Sender,
+                                  request.release()));
+        const auto response = env.Recv();
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED,
+                                 response->Get()->GetStatus());
+        UNIT_ASSERT(!response->Get()->Storage);
+        UNIT_ASSERT_VALUES_EQUAL(1, env.Manager->Requests);
     }
 }
 

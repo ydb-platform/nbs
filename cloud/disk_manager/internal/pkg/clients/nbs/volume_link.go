@@ -18,6 +18,13 @@ type VolumeLink struct {
 	FollowerCellID string
 }
 
+// The caller obtains the destination checkpoint from the image pool.
+type VolumeLinkTargetParams struct {
+	Tags                 string
+	BaseDiskID           string
+	BaseDiskCheckpointID string
+}
+
 type VolumeLinkStatus string
 
 const (
@@ -37,6 +44,16 @@ type VolumeLinkInfo struct {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// A local cell may have a different name in DM and NBS. Let the server
+// resolve both endpoints locally, keeping the DM IDs for client selection.
+func (l VolumeLink) requestCellIDs() (string, string) {
+	if l.LeaderCellID == l.FollowerCellID {
+		return "", ""
+	}
+
+	return l.LeaderCellID, l.FollowerCellID
+}
 
 func (l VolumeLink) Validate() error {
 	if l.LeaderDiskID == "" || l.LeaderCellID == "" ||
@@ -120,11 +137,12 @@ func (c *client) CreateVolumeLink(
 	defer span.End()
 	defer tracing.SetError(span, &err)
 
+	_, followerCellID := link.requestCellIDs()
 	return wrapError(c.nbs.CreateVolumeLink(
 		c.withTimeoutHeader(ctx),
 		link.LeaderDiskID,
 		link.FollowerDiskID,
-		link.FollowerCellID,
+		followerCellID,
 	))
 }
 
@@ -141,15 +159,16 @@ func (c *client) GetVolumeLinkInfo(
 		return VolumeLinkInfo{}, err
 	}
 
+	leaderCellID, followerCellID := link.requestCellIDs()
 	response := &storage_protos.TGetLinkStatusResponse{}
 	err = c.executeAction(
 		ctx,
 		"getlinkstatus",
 		&storage_protos.TGetLinkStatusRequest{
 			LeaderDiskId:   link.LeaderDiskID,
-			LeaderCellId:   link.LeaderCellID,
+			LeaderCellId:   leaderCellID,
 			FollowerDiskId: link.FollowerDiskID,
-			FollowerCellId: link.FollowerCellID,
+			FollowerCellId: followerCellID,
 		},
 		response,
 		true, // exactDiskIDMatch
@@ -172,7 +191,7 @@ func (c *multiZoneClient) CreateVolumeLinkTarget(
 	ctx context.Context,
 	saveState func() error,
 	link VolumeLink,
-	tagsStr string,
+	params VolumeLinkTargetParams,
 ) (err error) {
 
 	defer c.metrics.StatRequest("CreateVolumeLinkTarget")(&err)
@@ -226,14 +245,31 @@ func (c *multiZoneClient) CreateVolumeLinkTarget(
 	}
 
 	opts := makeCreateVolumeOpts(volume, encryptionSpec)
-	opts.TagsStr = tagsStr
+	opts.TagsStr = params.Tags
+
+	// An overlay must never silently become a full copy. The pool verifies
+	// that the destination base belongs to the same image as the source.
+	if (volume.GetBaseDiskId() != "") != (params.BaseDiskID != "") ||
+		volume.GetBaseDiskCheckpointId() != params.BaseDiskCheckpointID ||
+		(params.BaseDiskID != "" && params.BaseDiskCheckpointID == "") ||
+		(link.LeaderCellID == link.FollowerCellID &&
+			volume.GetBaseDiskId() != params.BaseDiskID) {
+
+		return errors.NewNonRetriableErrorf(
+			"incompatible overlay bases for %q and %q",
+			link.LeaderDiskID,
+			link.FollowerDiskID,
+		)
+	}
+
+	opts.BaseDiskId = params.BaseDiskID
+	opts.BaseDiskCheckpointId = params.BaseDiskCheckpointID
 
 	// Confirm the task generation after reading the source volume.
 	if err := saveState(); err != nil {
 		return err
 	}
 
-	// TODO: Support transfers that keep the target as an overlay volume.
 	return c.dstZoneClient.createVolume(
 		ctx,
 		link.FollowerDiskID,

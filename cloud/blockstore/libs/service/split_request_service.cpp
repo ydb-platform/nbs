@@ -485,6 +485,15 @@ TFuture<TResponse> TSplitRequestService::ExecuteRequestWithSplit(
     TCallContextPtr callContext,
     std::shared_ptr<TRequest> request)
 {
+    // A copy target has no mount-derived split configuration. Its Volume
+    // still validates the range and splits requests for its partitions.
+    if (IsCellCopyWrite(callContext, request->GetHeaders())) {
+        return TBlockStoreAdapter::Execute(
+            Service.get(),
+            std::move(callContext),
+            std::move(request));
+    }
+
     TSplitConfigRegistryPtr registry = Registry.AtomicLoad();
     const auto* config = registry->GetConfig(request->GetDiskId());
 

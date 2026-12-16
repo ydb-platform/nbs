@@ -228,10 +228,14 @@ private:
         TCallContextPtr callContext,
         typename T::TRequest request);
 
-    static void SetupRequestHeaders(
+    void SetupRequestHeaders(
         const NProto::THeaders& in,
-        NProto::THeaders& out)
+        NProto::THeaders& out) const
     {
+        if (SessionConfig.ExactDiskIdMatch) {
+            out.SetExactDiskIdMatch(true);
+        }
+
         if (const auto& idempotenceId = in.GetIdempotenceId()) {
             out.SetIdempotenceId(idempotenceId);
         }

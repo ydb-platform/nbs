@@ -111,6 +111,13 @@ message THeaders
     // For now it only works for reads: partition v1 (YDB-based disks) reads
     // blobs with the LowRead handle class instead of FastRead.
     bool UseLowPriorityBlobStorageIO = 17;
+
+    // WriteBlocks/ZeroBlocks for an active volume link. CellId is the
+    // destination cell, DiskId is the exact follower name (ExactDiskIdMatch)
+    // and ClientId is the reserved copy client. Only the receiving cell can
+    // mark the request as internal. The follower checks the active link UUID.
+    // Serialized copy writes carry one target block per TIOVector buffer.
+    string CopyLinkUUID = 18;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

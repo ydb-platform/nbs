@@ -964,7 +964,9 @@ Y_UNIT_TEST_SUITE(TIcV2HostDataEndpointTest)
                 CreateLoggingService("console"),
                 {},
                 "disk",
-                source.Endpoint);
+                source.Endpoint,
+                {},   // cellId
+                {});   // mountRecoveryHandler
             const auto durable = source.MakeDurable(switchable);
             auto future = durable->ZeroBlocks(
                 MakeIntrusive<TCallContext>(),

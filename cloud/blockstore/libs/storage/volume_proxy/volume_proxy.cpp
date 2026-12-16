@@ -12,6 +12,7 @@
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 #include <cloud/blockstore/libs/storage/model/log_title.h>
+#include <cloud/blockstore/libs/storage/model/volume_label.h>
 
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
 
@@ -921,7 +922,8 @@ void TVolumeProxyActor::HandleDescribeResponse(
 
     const auto& pathDescr = msg->PathDescription;
     const auto& volumeDescr = pathDescr.GetBlockStoreVolumeDescription();
-    const auto& realDiskId = volumeDescr.GetName();
+    // SchemeShard returns an escaped path component even for an exact match.
+    const auto realDiskId = PathNameToDiskId(volumeDescr.GetName());
 
     if (conn->RequireExactDiskIdMatch && conn->DiskId != realDiskId) {
         ReportLogicalDiskIdMismatch(

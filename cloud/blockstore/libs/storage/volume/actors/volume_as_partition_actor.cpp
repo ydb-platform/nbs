@@ -1,6 +1,7 @@
 #include "volume_as_partition_actor.h"
 
 #include <cloud/blockstore/libs/common/iovector.h>
+#include <cloud/blockstore/libs/service/storage.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/core/forward_helpers.h>
@@ -8,28 +9,38 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/public.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>
+#include <cloud/storage/core/libs/common/guarded_sglist.h>
 #include <cloud/storage/core/libs/common/media.h>
 
 #include <contrib/ydb/library/actors/core/hfunc.h>
 #include <contrib/ydb/library/actors/core/log.h>
 
+#include <util/generic/utility.h>
 #include <util/generic/vector.h>
+
+#include <type_traits>
 
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
+
+namespace {
+
+const auto CellCopyTimeout = TDuration::Seconds(30);
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
 TVolumeAsPartitionActor::TVolumeAsPartitionActor(
         TChildLogTitle logTitle,
         ui32 originalBlockSize,
-        TString diskId,
+        TLeaderFollowerLink link,
         TDuration shutdownTimeout)
     : LogTitle(std::move(logTitle))
     , OriginalBlockSize(originalBlockSize)
-    , DiskId(std::move(diskId))
     , ShutdownTimeout(shutdownTimeout)
+    , Link(std::move(link))
 {}
 
 TVolumeAsPartitionActor::~TVolumeAsPartitionActor() = default;
@@ -44,10 +55,67 @@ void TVolumeAsPartitionActor::Bootstrap(const TActorContext& ctx)
         "%s VolumeAsPartitionActor created",
         LogTitle.GetWithTime().c_str());
 
+    if (Link.IsCrossCell()) {
+        RequestRemoteResources(ctx);
+        return;
+    }
+
     NCloud::Send(
         ctx,
         MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(DiskId));
+        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
+            Link.FollowerDiskId, true));
+}
+
+void TVolumeAsPartitionActor::RequestRemoteResources(const TActorContext& ctx)
+{
+    auto request = std::make_unique<TEvCellProxy::TEvDescribeVolumeRequest>(
+        Link.FollowerCellId, Link.FollowerDiskId, CellCopyTimeout);
+    request->IncludeStorage = true;
+    NCloud::Send(ctx, MakeCellProxyServiceId(), std::move(request));
+}
+
+void TVolumeAsPartitionActor::HandleRemoteError(const TActorContext& ctx,
+                                                const NProto::TError& error)
+{
+    LOG_WARN(ctx, TBlockStoreComponents::PARTITION,
+             "%s Remote follower is unavailable: %s",
+             LogTitle.GetWithTime().c_str(), FormatError(error).c_str());
+    if (GetErrorKind(error) == EErrorKind::ErrorRetriable) {
+        State = EState::Describing;
+        ctx.Schedule(TDuration::Seconds(1), new TEvents::TEvWakeup());
+    } else {
+        State = EState::Error;
+    }
+}
+
+void TVolumeAsPartitionActor::HandleRemoteDescribe(
+    const TEvCellProxy::TEvDescribeVolumeResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    if (State == EState::Zombie) {
+        return;
+    }
+    auto& response = *ev->Get();
+    if (HasError(response.GetError())) {
+        HandleRemoteError(ctx, response.GetError());
+        return;
+    }
+
+    const auto& volume = response.Volume;
+    if (!response.Storage || !volume.GetBlocksCount() ||
+        !volume.GetBlockSize() || volume.GetDiskId() != Link.FollowerDiskId)
+    {
+        HandleRemoteError(
+            ctx,
+            MakeError(E_INVALID_STATE, "Invalid remote follower description"));
+        return;
+    }
+
+    BlockCount = volume.GetBlocksCount();
+    BlockSize = volume.GetBlockSize();
+    RemoteStorage = std::move(response.Storage);
+    State = EState::Ready;
 }
 
 bool TVolumeAsPartitionActor::CheckRange(TBlockRange64 range) const
@@ -59,17 +127,26 @@ template <typename TEvent>
 void TVolumeAsPartitionActor::ForwardRequestToFollower(
     const TEvent& ev,
     const TActorContext& ctx,
-    ERequestType requestType)
+    ERequestType requestType,
+    TBlockRange64 range)
 {
     auto* msg = ev->Get();
-    msg->Record.MutableHeaders()->SetExactDiskIdMatch(true);
-
     const ui64 requestId = RequestsInProgress.AddWriteRequest(
-        BuildRequestBlockRange(*msg, OriginalBlockSize),
+        range,
         TRequestCtx{
             .Sender = ev->Sender,
             .Cookie = ev->Cookie,
             .RequestType = requestType});
+
+    if (Link.IsCrossCell()) {
+        SendRemoteCopy(ctx, requestId, range, *msg);
+        return;
+    }
+
+    msg->Record.SetDiskId(Link.FollowerDiskId);
+    auto* headers = msg->Record.MutableHeaders();
+    headers->SetClientId(TString(CopyVolumeClientId));
+    headers->SetExactDiskIdMatch(true);
 
     NActors::TActorId nondeliveryActor = SelfId();
     auto message = std::make_unique<NActors::IEventHandle>(
@@ -80,6 +157,93 @@ void TVolumeAsPartitionActor::ForwardRequestToFollower(
         requestId,
         &nondeliveryActor);
     ctx.Send(std::move(message));
+}
+
+template <typename TRequest>
+void TVolumeAsPartitionActor::SendRemoteCopy(
+    const TActorContext& ctx,
+    ui64 requestId,
+    TBlockRange64 range,
+    TRequest& msg)
+{
+    const auto callId = msg.CallContext->RequestId;
+    const auto blocksCount = range.Size();
+    constexpr bool isZero =
+        std::is_same_v<TRequest, TEvService::TEvZeroBlocksRequest>;
+    using TResponse =
+        std::conditional_t<isZero, TEvService::TEvZeroBlocksResponse,
+                           TEvService::TEvWriteBlocksResponse>;
+
+    // Mirrored writes can carry a user session. Build a separate request
+    // scoped to the follower and this link, without any client credentials.
+    if (!blocksCount || blocksCount > Max<ui32>() ||
+        (!isZero && blocksCount > Max<ui32>() / BlockSize))
+    {
+        NCloud::Send(
+            ctx,
+            SelfId(),
+            std::make_unique<TResponse>(MakeError(
+                E_ARGUMENT, "Invalid remote copy block count")), requestId);
+        return;
+    }
+    const auto error = SafeExecute<NProto::TError>(
+        [&]
+        {
+            using TRemoteRequest =
+                std::conditional_t<isZero, NProto::TZeroBlocksRequest,
+                                   NProto::TWriteBlocksLocalRequest>;
+            auto request = std::make_shared<TRemoteRequest>();
+            request->SetDiskId(Link.FollowerDiskId);
+            request->SetStartIndex(range.Start);
+            auto* headers = request->MutableHeaders();
+            headers->SetClientId(TString(CopyVolumeClientId));
+            headers->SetExactDiskIdMatch(true);
+            headers->SetCellId(Link.FollowerCellId);
+            headers->SetCopyLinkUUID(Link.LinkUUID);
+            headers->SetRequestId(callId);
+            headers->SetRequestTimeout(CellCopyTimeout.MilliSeconds());
+
+            auto context = MakeIntrusive<TCallContext>(callId);
+            TGuardedBuffer<NProto::TIOVector> blocks;
+            if constexpr (isZero) {
+                request->SetBlocksCount(blocksCount);
+            } else {
+                request->SetBlockSize(BlockSize);
+                request->BlocksCount = blocksCount;
+                blocks = TGuardedBuffer<NProto::TIOVector>(
+                    std::move(*msg.Record.MutableBlocks()));
+                request->Sglist = blocks.CreateGuardedSgList(
+                    GetSgList(blocks.Get()));
+            }
+
+            // The SG list refers to the buffers owned by blocks. Keep them
+            // and the connection alive even if the actor stops in flight.
+            auto complete = [system = ctx.ActorSystem(), self = SelfId(),
+                             requestId,
+                             blocks = std::move(blocks),
+                             storage = RemoteStorage](const auto& future)
+            {
+                Y_UNUSED(blocks);
+                Y_UNUSED(storage);
+                system->Send(new IEventHandle(
+                    self,
+                    {},
+                    new TResponse(ExtractResponse(future)),
+                    0,
+                    requestId));
+            };
+            if constexpr (isZero) {
+                RemoteStorage->ZeroBlocks(context, request).Subscribe(complete);
+            } else {
+                RemoteStorage->WriteBlocksLocal(context, request)
+                    .Subscribe(complete);
+            }
+            return MakeError(S_OK);
+        });
+    if (HasError(error)) {
+        NCloud::Send(ctx, SelfId(), std::make_unique<TResponse>(error),
+                     requestId);
+    }
 }
 
 template <typename TMethod>
@@ -262,10 +426,9 @@ void TVolumeAsPartitionActor::DoWriteBlocks(
         return;
     }
 
-    const TBlockRange64 destRange =
-        needReadModifyWrite
-            ? TBlockRange64()
-            : TBlockRange64::WithLength(offset / BlockSize, size / BlockSize);
+    const auto destRange = TBlockRange64::WithLength(
+        offset / BlockSize,
+        size / BlockSize);
 
     LOG_DEBUG(
         ctx,
@@ -295,10 +458,7 @@ void TVolumeAsPartitionActor::DoWriteBlocks(
         msg->Record.MutableBlocks()->Swap(&data);
     }
 
-    msg->Record.SetDiskId(DiskId);
-    msg->Record.MutableHeaders()->SetClientId(TString(CopyVolumeClientId));
-
-    ForwardRequestToFollower(ev, ctx, requestType);
+    ForwardRequestToFollower(ev, ctx, requestType, destRange);
 }
 
 void TVolumeAsPartitionActor::ReplyAndDie(const NActors::TActorContext& ctx)
@@ -320,7 +480,7 @@ void TVolumeAsPartitionActor::HandleDescribeVolumeResponse(
             TBlockStoreComponents::SERVICE,
             "%s Volume %s: describe failed: %s",
             LogTitle.GetWithTime().c_str(),
-            DiskId.Quote().c_str(),
+            Link.FollowerDiskId.Quote().c_str(),
             FormatError(error).c_str());
         State = EState::Error;
         return;
@@ -400,6 +560,9 @@ void TVolumeAsPartitionActor::HandleWriteBlocksLocal(
     }
 
     auto writeRequest = std::make_unique<TEvService::TEvWriteBlocksRequest>();
+    if (Link.IsCrossCell()) {
+        writeRequest->CallContext = msg->CallContext;
+    }
     TSgList dst = ResizeIOVector(
         *msg->Record.MutableBlocks(),
         msg->Record.BlocksCount,
@@ -470,10 +633,9 @@ void TVolumeAsPartitionActor::HandleZeroBlocks(
         return;
     }
 
-    const TBlockRange64 destRange =
-        needReadModifyWrite
-            ? TBlockRange64()
-            : TBlockRange64::WithLength(offset / BlockSize, size / BlockSize);
+    const auto destRange = TBlockRange64::WithLength(
+        offset / BlockSize,
+        size / BlockSize);
 
     LOG_DEBUG(
         ctx,
@@ -497,13 +659,7 @@ void TVolumeAsPartitionActor::HandleZeroBlocks(
         msg->Record.SetBlocksCount(destRange.Size());
     }
 
-    msg->Record.SetDiskId(DiskId);
-    msg->Record.MutableHeaders()->SetClientId(TString(CopyVolumeClientId));
-
-    ForwardRequestToFollower(
-        ev,
-        ctx,
-        ERequestType::ZeroBlocks);
+    ForwardRequestToFollower(ev, ctx, ERequestType::ZeroBlocks, destRange);
 }
 
 void TVolumeAsPartitionActor::HandlePoisonPill(
@@ -587,6 +743,11 @@ void TVolumeAsPartitionActor::HandleShutdownTimeout(
 {
     Y_UNUSED(ev);
 
+    if (State == EState::Describing && Link.IsCrossCell()) {
+        RequestRemoteResources(ctx);
+        return;
+    }
+
     if (State != EState::Zombie || !Poisoner) {
         return;
     }
@@ -608,6 +769,8 @@ STFUNC(TVolumeAsPartitionActor::StateWork)
         HFunc(
             TEvSSProxy::TEvDescribeVolumeResponse,
             HandleDescribeVolumeResponse);
+
+        HFunc(TEvCellProxy::TEvDescribeVolumeResponse, HandleRemoteDescribe);
 
         HFunc(TEvService::TEvWriteBlocksRequest, HandleWriteBlocks);
         HFunc(TEvService::TEvWriteBlocksLocalRequest, HandleWriteBlocksLocal);

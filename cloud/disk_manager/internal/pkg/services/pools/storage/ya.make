@@ -6,6 +6,7 @@ SRCS(
     storage.go
     storage_ydb.go
     storage_ydb_impl.go
+    transfer.go
 )
 
 GO_TEST_SRCS(

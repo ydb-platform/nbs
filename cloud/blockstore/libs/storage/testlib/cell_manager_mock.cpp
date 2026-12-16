@@ -1,7 +1,10 @@
 #include "cell_manager_mock.h"
 
 #include <cloud/blockstore/libs/cells/iface/cell_manager.h>
+#include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/service_method.h>
+#include <cloud/blockstore/libs/service/storage_test.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>
@@ -41,6 +44,18 @@ struct TUpdateLinkOnFollowerMethod: TBlockStoreUpdateLinkOnFollowerMethod
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TWriteBlocksLocalMethod: TBlockStoreWriteBlocksLocalMethod
+{
+    using TRequestEvent = TEvService::TEvWriteBlocksLocalRequest;
+    using TResponseEvent = TEvService::TEvWriteBlocksLocalResponse;
+};
+
+struct TZeroBlocksMethod: TBlockStoreZeroBlocksMethod
+{
+    using TRequestEvent = TEvService::TEvZeroBlocksRequest;
+    using TResponseEvent = TEvService::TEvZeroBlocksResponse;
+};
+
 template <typename TMethod>
 class TServiceRequestActor final
     : public TActorBootstrapped<TServiceRequestActor<TMethod>>
@@ -70,13 +85,12 @@ public:
     void Bootstrap(const TActorContext& ctx)
     {
         Become(&TThis::StateWork);
+        const auto timeout =
+            TDuration::MilliSeconds(Request->GetHeaders().GetRequestTimeout());
         NCloud::SendWithUndeliveryTracking(
-            ctx,
-            MakeStorageServiceId(),
-            std::make_unique<TRequestEvent>(CallContext, *Request));
-        ctx.Schedule(
-            TDuration::MilliSeconds(Request->GetHeaders().GetRequestTimeout()),
-            new TEvents::TEvWakeup());
+            ctx, MakeStorageServiceId(),
+            std::make_unique<TRequestEvent>(CallContext, std::move(*Request)));
+        ctx.Schedule(timeout, new TEvents::TEvWakeup());
     }
 
 private:
@@ -162,6 +176,16 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
+        if constexpr (
+            std::is_same_v<TMethod, TBlockStoreWriteBlocksLocalMethod>)
+        {
+            return SendRequest<TWriteBlocksLocalMethod>(std::move(callContext),
+                                                        std::move(request));
+        }
+        if constexpr (std::is_same_v<TMethod, TBlockStoreZeroBlocksMethod>) {
+            return SendRequest<TZeroBlocksMethod>(std::move(callContext),
+                                                  std::move(request));
+        }
 
         return MakeFuture(
             ErrorResponse<typename TMethod::TResponse>(
@@ -175,6 +199,20 @@ private:
         TCallContextPtr callContext,
         std::shared_ptr<typename TMethod::TRequest> request)
     {
+        auto* headers = request->MutableHeaders();
+        if (!headers->GetRequestTimeout()) {
+            headers->SetRequestTimeout(30000);
+        }
+        // This mock replaces the trusted internal transport boundary only.
+        if constexpr (
+            std::is_same_v<TMethod, TWriteBlocksLocalMethod> ||
+            std::is_same_v<TMethod, TZeroBlocksMethod>)
+        {
+            callContext->IsCellCopy =
+                headers->GetCopyLinkUUID() && !request->GetSessionId() &&
+                headers->GetCellId() && headers->GetExactDiskIdMatch() &&
+                headers->GetClientId() == CopyVolumeClientId;
+        }
         auto promise = NewPromise<typename TMethod::TResponse>();
         const auto actor = Runtime.Register(
             new TServiceRequestActor<TMethod>(
@@ -209,7 +247,20 @@ struct TConnection final: NCells::ICellConnection
 
     IStoragePtr GetStorage() override
     {
-        return {};
+        auto storage = std::make_shared<TTestStorage>();
+        storage->WriteBlocksLocalHandler = [service = Service](auto ctx, auto req)
+        {
+            return service->WriteBlocksLocal(std::move(ctx), std::move(req));
+        };
+        storage->ZeroBlocksHandler = [service = Service](auto ctx, auto req)
+        {
+            return service->ZeroBlocks(std::move(ctx), std::move(req));
+        };
+        storage->ReadBlocksLocalHandler = [service = Service](auto ctx, auto req)
+        {
+            return service->ReadBlocksLocal(std::move(ctx), std::move(req));
+        };
+        return storage;
     }
 };
 
@@ -257,6 +308,17 @@ struct TCellManagerMock final: NCells::ICellManager
             ErrorResponse<NProto::TDescribeVolumeResponse>(
                 E_NOT_IMPLEMENTED,
                 "Test cell manager does not search other cells"));
+    }
+
+    NCells::TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr,
+        const TString&,
+        NProto::TDescribeVolumeRequest) override
+    {
+        return MakeFuture(
+            ErrorResponse<NProto::TDescribeVolumeResponse>(
+                E_NOT_IMPLEMENTED,
+                "Directed lookup is not supported by this mock"));
     }
 
     std::shared_ptr<NCells::TCellInboundActivity> GetInboundActivity() override

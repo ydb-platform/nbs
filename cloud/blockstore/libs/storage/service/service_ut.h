@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/blockstore/config/storage.pb.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 
 #include <cloud/blockstore/libs/storage/core/manually_preempted_volumes.h>
@@ -30,7 +31,10 @@ ui32 SetupTestEnv(
 ui32 SetupTestEnvWithCellId(TTestEnv& env, TString cellId);
 
 // Give each cell its own SchemeShard directory so disk names can overlap.
-ui32 CreateCellNode(TTestEnv& env, const TString& cellId);
+ui32 CreateCellNode(
+    TTestEnv& env,
+    const TString& cellId,
+    NProto::TStorageServiceConfig config = {});
 
 // Only the transport is mocked. Requests run on the destination service.
 void InitializeCellProxy(

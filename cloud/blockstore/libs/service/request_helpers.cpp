@@ -1,5 +1,7 @@
 #include "request_helpers.h"
 
+#include <library/cpp/json/json_reader.h>
+
 namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -25,6 +27,19 @@ IOutputStream& operator<<(IOutputStream& out, const TRequestInfo& info)
     }
 
     return out;
+}
+
+bool IsCellLinkAction(const NProto::TExecuteActionRequest& request)
+{
+    TString action = request.GetAction();
+    action.to_lower();
+    if (action == "getlinkstatus") {
+        // The status actor validates the requested endpoint and addresses.
+        NJson::TJsonValue input;
+        return NJson::ReadJsonTree(request.GetInput(), &input, false) &&
+               input.Has("RequestedEndpoint");
+    }
+    return action == "destroylinksource";
 }
 
 ui64 CreateRequestId()

@@ -10,6 +10,8 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -159,6 +161,17 @@ void TDescribeVolumeActor::HandleDescribeDiskResponse(
     const auto* msg = ev->Get();
 
     const auto& error = msg->GetError();
+    // The exact path already exists in SchemeShard. A missing allocation
+    // must not be reported as an absent volume to transfer rollback.
+    if (ExactDiskIdMatch && error.GetCode() == E_NOT_FOUND) {
+        ReplyAndDie(
+            ctx,
+            std::make_unique<TEvService::TEvDescribeVolumeResponse>(MakeError(
+                E_REJECTED,
+                TStringBuilder() << "Disk Registry has no allocation for "
+                                 << Volume.GetDiskId().Quote())));
+        return;
+    }
     if (FAILED(error.GetCode())) {
         if (!IsCellRequest) {
             LOG_ERROR(ctx, TBlockStoreComponents::SERVICE,

@@ -462,6 +462,8 @@ void TCreateVolumeActor::HandleCreateVolumeResponse(
     // TODO: NBS-7763 WaitReady does not wait for direct volume partitions.
     auto request = std::make_unique<TEvVolume::TEvWaitReadyRequest>();
     request->Record.SetDiskId(Request.GetDiskId());
+    // Wait for this newly created volume, even if its old copy is cached.
+    request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
 
     NCloud::Send(
         ctx,

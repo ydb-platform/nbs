@@ -1,5 +1,6 @@
 #include "service_ut.h"
 
+#include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
@@ -272,6 +273,47 @@ Y_UNIT_TEST_SUITE(TServiceDescribeVolumeTest)
         UNIT_ASSERT_VALUES_EQUAL(
             GetSecondaryDiskId(DefaultDiskId),
             response->Record.GetVolume().GetDiskId());
+    }
+    Y_UNIT_TEST(ShouldDistinguishMissingAllocationFromMissingVolume)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetAllocationUnitNonReplicatedSSD(1);
+        const auto node = SetupTestEnv(env, config);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, node);
+        service.CreateVolume("disk", 1_GB / DefaultBlockSize, DefaultBlockSize,
+                             "", "",
+                             NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
+
+        // Only the second step of DescribeVolume fails.
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvDiskRegistry::EvDescribeDiskRequest)
+                {
+                    auto response = std::make_unique<
+                        TEvDiskRegistry::TEvDescribeDiskResponse>(
+                        MakeError(E_NOT_FOUND, "pending allocation"));
+                    runtime.Send(
+                        new IEventHandle(event->Sender, event->Recipient,
+                                         response.release(), 0, event->Cookie),
+                        node);
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        service.SendDescribeVolumeRequest("disk", true);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED, service.RecvDescribeVolumeResponse()->GetStatus());
+        service.SendDescribeVolumeRequest("disk", false);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_NOT_FOUND, service.RecvDescribeVolumeResponse()->GetStatus());
+        service.SendDescribeVolumeRequest("missing", true);
+        UNIT_ASSERT(IsNotFoundSchemeShardError(
+            service.RecvDescribeVolumeResponse()->GetError()));
     }
 }
 

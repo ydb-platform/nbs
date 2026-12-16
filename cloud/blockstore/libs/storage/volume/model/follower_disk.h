@@ -51,6 +51,15 @@ struct TLeaderFollowerLink
     TString FollowerDiskIdForPrint() const;
     TString Describe() const;
 
+    // A link with both cell IDs empty is local.
+    bool IsCrossCell() const
+    {
+        return LeaderCellId != FollowerCellId;
+    }
+
+    // Strict identity includes both endpoints. Match also supports lookups
+    // by UUID alone and legacy links without cell ids.
+    bool operator==(const TLeaderFollowerLink&) const = default;
     bool Match(const TLeaderFollowerLink& rhs) const;
 };
 

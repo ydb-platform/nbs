@@ -490,10 +490,7 @@ void TVolumeActor::DoRegisterVolume(
     Y_DEBUG_ABORT_UNLESS(diskId);
 
     NProto::TVolume volume;
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        volume);
+    State->FillVolumeConfig(volume);
 
     if (State->GetDiskId() != diskId) {
         // Handle shadow disk.
@@ -562,10 +559,7 @@ void TVolumeActor::DoUnregisterVolume(
 void TVolumeActor::SendVolumeConfigUpdated(const TActorContext& ctx)
 {
     NProto::TVolume volume;
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        volume);
+    State->FillVolumeConfig(volume);
     {
         auto request = std::make_unique<TEvService::TEvVolumeConfigUpdated>(
             State->GetDiskId(),
@@ -1247,6 +1241,20 @@ STFUNC(TVolumeActor::StateWork)
             TEvService::TEvDestroyVolumeResponse,
             HandleDestroyOutdatedLeaderVolumeResponse);
 
+        case TEvCellProxy::EvExecuteActionResponse:
+            FinishRemoteSourceCleanup(
+                ActorContext(),
+                ev->Cookie,
+                ev->Get<TEvCellProxy::TEvExecuteActionResponse>()->GetError());
+            break;
+        case TEvCellProxy::EvExecuteActionRequest:
+            // Scheduled cleanup was returned on local non-delivery.
+            FinishRemoteSourceCleanup(
+                ActorContext(),
+                ev->Cookie,
+                MakeError(E_REJECTED, "CellProxy unavailable for cleanup"));
+            break;
+
         HFunc(
             TEvService::TEvRemoveTagsResponse,
             HandleRemoveSourceDiskIdTagResponse);
@@ -1346,6 +1354,8 @@ STFUNC(TVolumeActor::StateZombie)
         IgnoreFunc(TEvPartitionCommonPrivate::TEvPartCountersCombined);
 
         IgnoreFunc(TEvService::TEvDestroyVolumeResponse);
+        IgnoreFunc(TEvCellProxy::TEvExecuteActionRequest);
+        IgnoreFunc(TEvCellProxy::TEvExecuteActionResponse);
         IgnoreFunc(TEvService::TEvRemoveTagsResponse);
         IgnoreFunc(TEvVolumePrivate::TEvRetryRemoveSourceDiskIdTag);
         IgnoreFunc(TEvNonreplPartitionPrivate::

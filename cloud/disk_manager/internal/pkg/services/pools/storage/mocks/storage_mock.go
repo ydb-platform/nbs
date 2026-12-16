@@ -35,6 +35,29 @@ func (s *StorageMock) ReleaseBaseDiskSlot(
 	return args.Get(0).(storage.BaseDisk), args.Error(1)
 }
 
+func (s *StorageMock) ReserveOverlayTransferTx(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	source *types.Disk,
+	baseDiskID string,
+	checkpointID string,
+	targetCellID string,
+) (storage.RebaseInfo, error) {
+
+	args := s.Called(ctx, tx, source, baseDiskID, checkpointID, targetCellID)
+	return args.Get(0).(storage.RebaseInfo), args.Error(1)
+}
+
+func (s *StorageMock) FinishOverlayTransferTx(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	info storage.RebaseInfo,
+	commit bool,
+) error {
+
+	return s.Called(ctx, tx, info, commit).Error(0)
+}
+
 func (s *StorageMock) RelocateOverlayDiskTx(
 	ctx context.Context,
 	tx *persistence.Transaction,

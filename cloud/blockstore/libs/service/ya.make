@@ -36,6 +36,7 @@ PEERDIR(
 
     cloud/storage/core/libs/common
 
+    library/cpp/json
     library/cpp/lwtrace
 )
 

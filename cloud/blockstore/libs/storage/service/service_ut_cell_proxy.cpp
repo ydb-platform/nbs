@@ -368,12 +368,12 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
                 return false;
             });
 
-        auto checkRejected = [&](const auto& record, ui32 expected = E_ARGUMENT)
+        auto checkRejected = [&](const auto& record)
         {
             service.SendUpdateLinkOnFollowerRequest(record);
             const auto response = service.RecvUpdateLinkOnFollowerResponse();
             UNIT_ASSERT_VALUES_EQUAL_C(
-                expected,
+                E_ARGUMENT,
                 response->GetStatus(),
                 record.ShortDebugString()
                     << ": " << FormatError(response->GetError()));
@@ -381,7 +381,9 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
         };
 
         for (const auto action:
-             {NProto::LINK_ACTION_CREATE, NProto::LINK_ACTION_DESTROY})
+             {NProto::LINK_ACTION_CREATE,
+              NProto::LINK_ACTION_DESTROY,
+              NProto::LINK_ACTION_COMPLETED})
         {
             // Every endpoint component and the UUID are mandatory.
             using TRequest = NProto::TUpdateLinkOnFollowerRequest;
@@ -420,9 +422,6 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
         UNIT_ASSERT_STRING_CONTAINS(message, "cell-a");
         UNIT_ASSERT_STRING_CONTAINS(message, "cell-b");
 
-        auto completed =
-            MakeCrossCellLinkRequest(NProto::LINK_ACTION_COMPLETED);
-        checkRejected(completed, E_NOT_IMPLEMENTED);
         UNIT_ASSERT_VALUES_EQUAL(0, forwarded);
 
         // A valid request must take the route observed above.
@@ -432,6 +431,15 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
             S_OK,
             service.RecvUpdateLinkOnFollowerResponse()->GetStatus());
         UNIT_ASSERT_VALUES_EQUAL(1, forwarded);
+
+        // A matching UUID cannot authorize promotion from another source.
+        auto completed =
+            MakeCrossCellLinkRequest(NProto::LINK_ACTION_COMPLETED);
+        completed.SetLeaderDiskId("another-source");
+        service.SendUpdateLinkOnFollowerRequest(completed);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_PRECONDITION_FAILED,
+            service.RecvUpdateLinkOnFollowerResponse()->GetStatus());
     }
 }
 

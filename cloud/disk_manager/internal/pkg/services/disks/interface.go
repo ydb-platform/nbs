@@ -68,4 +68,10 @@ type Service interface {
 		ctx context.Context,
 		req *disk_manager.ListDiskStatesRequest,
 	) (*disk_manager.ListDiskStatesResponse, error)
+
+	// Schedules a non-cancellable transfer of a managed disk.
+	TransferVolumeViaLink(
+		ctx context.Context,
+		req *disk_manager.TransferVolumeViaLinkRequest,
+	) (string, error)
 }

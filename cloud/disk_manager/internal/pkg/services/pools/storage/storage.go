@@ -85,6 +85,26 @@ type Storage interface {
 		overlayDisk *types.Disk,
 	) (baseDisk BaseDisk, err error)
 
+	// Protects the source slot and selects an equivalent, ready checkpoint.
+	// A pending pool returns an empty target ID. Commit and retry in that case.
+	// Retrying with the same logical disk and destination reuses the slot.
+	ReserveOverlayTransferTx(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		source *types.Disk,
+		baseDiskID string,
+		checkpointID string,
+		targetCellID string,
+	) (RebaseInfo, error)
+
+	// Moves the slot on success or drops just the reservation on rollback.
+	FinishOverlayTransferTx(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		info RebaseInfo,
+		commit bool,
+	) error
+
 	// Returns RebaseInfo for base disk slot rebasing during relocation.
 	// Overlay disk relocation contains two steps: RelocateOverlayDiskTx and
 	// OverlayDiskRebased.

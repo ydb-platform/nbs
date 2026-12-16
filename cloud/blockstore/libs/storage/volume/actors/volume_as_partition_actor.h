@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cloud/blockstore/libs/common/block_range.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
@@ -9,6 +10,7 @@
 #include <cloud/blockstore/libs/storage/model/log_title.h>
 #include <cloud/blockstore/libs/storage/model/requests_in_progress.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/get_device_for_range_companion.h>
+#include <cloud/blockstore/libs/storage/volume/model/follower_disk.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
@@ -49,8 +51,9 @@ private:
 
     const TChildLogTitle LogTitle;
     const ui32 OriginalBlockSize;
-    const TString DiskId;
     const TDuration ShutdownTimeout;
+    const TLeaderFollowerLink Link;
+    IStoragePtr RemoteStorage;
 
     EState State = EState::Describing;
     ui64 BlockCount = 0;
@@ -66,7 +69,7 @@ public:
     TVolumeAsPartitionActor(
         TChildLogTitle logTitle,
         ui32 originalBlockSize,
-        TString diskId,
+        TLeaderFollowerLink link,
         TDuration shutdownTimeout);
 
     ~TVolumeAsPartitionActor() override;
@@ -75,12 +78,26 @@ public:
 
 private:
     bool CheckRange(TBlockRange64 range) const;
+    void RequestRemoteResources(const NActors::TActorContext& ctx);
+    void HandleRemoteError(const NActors::TActorContext& ctx,
+                           const NProto::TError& error);
+    void HandleRemoteDescribe(
+        const TEvCellProxy::TEvDescribeVolumeResponse::TPtr& ev,
+        const NActors::TActorContext& ctx);
 
     template <typename TEvent>
     void ForwardRequestToFollower(
         const TEvent& ev,
         const NActors::TActorContext& ctx,
-        ERequestType requestType);
+        ERequestType requestType,
+        TBlockRange64 range);
+
+    template <typename TRequest>
+    void SendRemoteCopy(
+        const NActors::TActorContext& ctx,
+        ui64 requestId,
+        TBlockRange64 range,
+        TRequest& msg);
 
     template <typename TMethod>
     void ForwardResponse(

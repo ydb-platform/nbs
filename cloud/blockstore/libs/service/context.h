@@ -15,6 +15,9 @@ private:
     TAtomic HasUncountableRejects = false;
 
 public:
+    // Set on the receiving node only. A wire UUID alone cannot skip a mount.
+    bool IsCellCopy = false;
+
     TCallContext(ui64 requestId = 0);
 
     bool GetSilenceRetriableErrors() const;

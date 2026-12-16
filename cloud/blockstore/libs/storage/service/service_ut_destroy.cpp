@@ -657,6 +657,40 @@ Y_UNIT_TEST_SUITE(TServiceDestroyTest)
             IsPathDoesNotExistsError(response->GetError()),
             FormatError(response->GetError()));
     }
+    Y_UNIT_TEST(ShouldDestroyExactVolumeDespiteCachedCopyRoute)
+    {
+        for (const bool nonreplicated: {false, true}) {
+            TTestEnv env;
+            NProto::TStorageServiceConfig config;
+            config.SetAllocationUnitNonReplicatedSSD(1);
+            const auto node = SetupTestEnv(env, config);
+            TServiceClient service(env.GetRuntime(), node);
+            const TString id = "disk";
+            const auto copyId = GetSecondaryDiskId(id);
+            CreateSimpleSsdDisk(service, copyId);
+
+            // Cache the logical route before recreating the primary.
+            const auto stat = service.StatVolume(id);
+            UNIT_ASSERT_VALUES_EQUAL(copyId,
+                                     stat->Record.GetVolume().GetDiskId());
+            if (nonreplicated) {
+                CreateSimpleSsdNonreplDisk(service, id);
+            } else {
+                CreateSimpleSsdDisk(service, id);
+            }
+
+            // Rollback must remove only the primary, even when repeated.
+            for (size_t attempt = 0; attempt < 2; ++attempt) {
+                service.DestroyVolume(id, false, false, 0, true);
+                service.SendDescribeVolumeRequest(id, true);
+                const auto missing = service.RecvDescribeVolumeResponse();
+                UNIT_ASSERT(IsPathDoesNotExistsError(missing->GetError()));
+                const auto copy = service.DescribeVolume(copyId, true);
+                UNIT_ASSERT_VALUES_EQUAL(copyId,
+                                         copy->Record.GetVolume().GetDiskId());
+            }
+        }
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
