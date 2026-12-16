@@ -981,3 +981,5 @@ func NewS3CredentialsFromFile(filePath string) (S3Credentials, error) {
 
 	return credentials, nil
 }
+
+////////////////////////////////////////////////////////////////////////////////
