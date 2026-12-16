@@ -127,6 +127,7 @@ func newRestoreTestEnv(
 		ctx,
 		clientConfig,
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

@@ -186,3 +186,26 @@ func TestRetireBaseDiskTaskInDisabledZone(t *testing.T) {
 	require.NoError(t, task.Run(ctx, execCtx))
 	mock.AssertExpectationsForObjects(t, s, scheduler, execCtx)
 }
+
+// Base disks are not retired in a temporarily unavailable zone: their
+// replacements can't be created until the zone comes back.
+func TestRetireBaseDisksTaskInUnavailableZone(t *testing.T) {
+	ctx := newContext()
+	s := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	task := &retireBaseDisksTask{
+		storage:    s,
+		scheduler:  scheduler,
+		zonePolicy: newZonePolicyWithUnavailable("zone"),
+		request: &protos.RetireBaseDisksRequest{
+			ImageId: "image",
+			ZoneId:  "zone",
+		},
+		state: &protos.RetireBaseDisksTaskState{},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, s, scheduler, execCtx)
+}

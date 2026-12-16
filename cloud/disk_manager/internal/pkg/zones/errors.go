@@ -48,3 +48,10 @@ func IsDisabledError(err error) bool {
 	var target *zoneError
 	return errors.As(err, &target) && target.state == Disabled
 }
+
+// Tells whether err is caused by a temporarily unavailable zone. The
+// resources of such a zone come back together with it.
+func IsUnavailableError(err error) bool {
+	var target *zoneError
+	return errors.As(err, &target) && target.state == Unavailable
+}

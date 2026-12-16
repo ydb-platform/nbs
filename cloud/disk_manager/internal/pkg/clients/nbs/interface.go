@@ -177,10 +177,15 @@ type Session interface {
 // has no such methods. What a deleter does depends on the state of the zone:
 //   - available: it deletes with the client of the zone;
 //   - disabled: its methods succeed without calls to the zone, because the
-//     resources are permanently lost together with it.
+//     resources are permanently lost together with it;
+//   - temporarily unavailable: its methods save the deletion to the deletion
+//     queue and succeed; the deletion is made after the zone comes back.
 type Deleter interface {
 	Delete(ctx context.Context, diskID string) error
 
+	// Returns only after the disk is really deleted, so in a temporarily
+	// unavailable zone it does not defer the deletion: it interrupts the
+	// task, which runs again until the zone comes back.
 	DeleteSync(ctx context.Context, diskID string) error
 
 	DeleteWithFillGeneration(ctx context.Context, diskID string, fillGeneration uint64) error

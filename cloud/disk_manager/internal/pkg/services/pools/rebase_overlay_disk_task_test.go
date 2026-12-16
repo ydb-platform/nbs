@@ -11,6 +11,7 @@ import (
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
 
@@ -18,6 +19,12 @@ import (
 
 func newZonePolicy(disabled ...string) *zones.Policy {
 	return zones.NewPolicy(&server_config.DisabledZonesConfig{Zones: disabled})
+}
+
+func newZonePolicyWithUnavailable(unavailable ...string) *zones.Policy {
+	return zones.NewPolicy(&server_config.DisabledZonesConfig{
+		UnavailableZones: unavailable,
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -46,5 +53,35 @@ func TestRebaseOverlayDiskTaskInDisabledZone(t *testing.T) {
 
 	err := task.Run(ctx, execCtx)
 	require.NoError(t, err)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, execCtx)
+}
+
+// The overlay disk of a temporarily unavailable zone comes back together with
+// the zone, so the rebase waits for that.
+func TestRebaseOverlayDiskTaskInUnavailableZone(t *testing.T) {
+	ctx := newContext()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	task := &rebaseOverlayDiskTask{
+		storage:    storage,
+		nbsFactory: nbsFactory,
+		zonePolicy: newZonePolicyWithUnavailable("zone"),
+		request: &protos.RebaseOverlayDiskRequest{
+			OverlayDisk:      &types.Disk{ZoneId: "zone", DiskId: "overlay"},
+			BaseDiskId:       "base",
+			TargetBaseDiskId: "target",
+		},
+		state: &protos.RebaseOverlayDiskTaskState{},
+	}
+
+	err := task.Run(ctx, execCtx)
+	require.True(
+		t,
+		task_errors.Is(err, task_errors.NewInterruptExecutionError()),
+		"%v",
+		err,
+	)
 	mock.AssertExpectationsForObjects(t, storage, nbsFactory, execCtx)
 }

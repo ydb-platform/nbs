@@ -219,6 +219,7 @@ func createServices(
 			Insecure: &insecure,
 		},
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

@@ -20,6 +20,7 @@ import (
 type factory struct {
 	config                 *nfs_config.ClientConfig
 	zonePolicy             *zones.Policy
+	deletionQueue          zones.DeletionQueue
 	clientCredentials      *nfs_client.ClientCredentials
 	metrics                client_metrics.Metrics
 	sessionMetricsRegistry metrics.Registry
@@ -47,8 +48,14 @@ func (f *factory) NewDeleter(
 	zoneID string,
 ) (Deleter, error) {
 
-	if f.zonePolicy.IsDisabled(zoneID) {
+	switch f.zonePolicy.State(zoneID) {
+	case zones.Disabled:
 		return &disabledZoneDeleter{zoneID: zoneID}, nil
+	case zones.Unavailable:
+		return &unavailableZoneDeleter{
+			zoneID: zoneID,
+			queue:  f.deletionQueue,
+		}, nil
 	}
 
 	client, err := f.newClient(ctx, zoneID)
@@ -66,7 +73,7 @@ func (f *factory) NewClientFromDefaultZone(
 	var zoneID string
 
 	for id := range f.config.GetZones() {
-		if f.zonePolicy.IsDisabled(id) {
+		if !f.zonePolicy.IsAvailable(id) {
 			continue
 		}
 
@@ -85,8 +92,9 @@ func (f *factory) newClient(
 	zoneID string,
 ) (*client, error) {
 
-	if f.zonePolicy.IsDisabled(zoneID) {
-		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+	state := f.zonePolicy.State(zoneID)
+	if state != zones.Available {
+		return nil, zones.NewZoneError(zoneID, state)
 	}
 
 	zone, ok := f.config.GetZones()[zoneID]
@@ -155,6 +163,7 @@ func NewFactoryWithCreds(
 	ctx context.Context,
 	config *nfs_config.ClientConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	credentials auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -186,6 +195,7 @@ func NewFactoryWithCreds(
 	return &factory{
 		config:                 config,
 		zonePolicy:             zonePolicy,
+		deletionQueue:          deletionQueue,
 		clientCredentials:      clientCredentials,
 		metrics:                clientMetrics,
 		sessionMetricsRegistry: sessionMetricsRegistry,
@@ -197,6 +207,7 @@ func NewFactory(
 	ctx context.Context,
 	config *nfs_config.ClientConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
@@ -206,6 +217,7 @@ func NewFactory(
 		ctx,
 		config,
 		zonePolicy,
+		deletionQueue,
 		nil,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,
