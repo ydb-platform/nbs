@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 
 SSH_PORT = 22
-SSH_READY_TIMEOUT_SECONDS = 360
+SSH_READY_TIMEOUT_SECONDS = 180
+MULTI_INSTANCE_SSH_READY_TIMEOUT_SECONDS = 360
 
 QEMU_NET = "10.0.2.0/24"
 QEMU_HOST = "10.0.2.2"
@@ -134,7 +135,7 @@ def start_instance(args, inst_index):
                      port=qemu.get_ssh_port(),
                      key=_get_ssh_key(args))
 
-    _wait_ssh(qemu, ssh)
+    _wait_ssh(qemu, ssh, _get_ssh_ready_timeout(args))
     # Teardown uses the published port to collect guest core dumps.
     recipe_set_env("QEMU_FORWARDING_PORT", str(ssh.port), inst_index)
     # Install coredump handling as soon as SSH is available. Any later setup
@@ -614,12 +615,24 @@ def _should_retry(exception):
     return not isinstance(exception, QemuKvmRecipeException)
 
 
-@retrying.retry(stop_max_delay=SSH_READY_TIMEOUT_SECONDS * 1000, wait_fixed=1000, retry_on_exception=_should_retry)
-def _wait_ssh(daemon, ssh):
+def _get_ssh_ready_timeout(args):
+    if args.instance_count > 1:
+        return MULTI_INSTANCE_SSH_READY_TIMEOUT_SECONDS
+    return SSH_READY_TIMEOUT_SECONDS
+
+
+def _check_ssh(daemon, ssh):
     if not daemon.qemu_bin.is_alive():
         raise QemuKvmRecipeException("qemu is dead")
 
     ssh("exit 0", timeout=15)
+
+
+def _wait_ssh(daemon, ssh, timeout_seconds):
+    retrying.Retrying(
+        stop_max_delay=timeout_seconds * 1000,
+        wait_fixed=1000,
+        retry_on_exception=_should_retry).call(_check_ssh, daemon, ssh)
 
 
 def recipe_set_env(key, val, guest_index=0):
