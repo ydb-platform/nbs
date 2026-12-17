@@ -128,7 +128,7 @@ echo "install esp6 /bin/false" > /etc/modprobe.d/disable-esp6.conf
 # CVE-2026-43500
 echo "install rxrpc /bin/false" > /etc/modprobe.d/disable-rxrpc.conf
 # CVE-2026-145930
-echo "install tls /bin/false" >  /etc/modprobe.d/disable-tls.conf
+echo "install tls /bin/false" > /etc/modprobe.d/disable-tls.conf
 
 pip3 install -r /tmp/packer/requirements.txt
 pip3 install -r /tmp/packer/requirements_dev.txt
