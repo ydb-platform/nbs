@@ -339,10 +339,7 @@ void TCompactionActor::CompressBlob(
     CompressionStats.CompressedBytesWritten +=
         keepCompressed ? compressed.Content.size() : blobContent.size();
     CompressionStats.CompressedBytesCalculated += calculatedSize;
-    // TODO(#8547): split measurements and real compression
-    if (Config->GetBlobCompressionRate() == 1) {
-        CompressionStats.ZeroBytes += Count(blobContent, '\0');
-    }
+    // TODO(#8547): add zero bytes measurements
 
     if (!keepCompressed) {
         return;
