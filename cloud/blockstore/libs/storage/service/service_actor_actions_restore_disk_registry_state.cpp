@@ -61,10 +61,13 @@ TRestoreDiskRegistryStateActor::TRestoreDiskRegistryStateActor(
 
 void TRestoreDiskRegistryStateActor::Bootstrap(const TActorContext& ctx)
 {
-    auto request = std::make_unique<
-        TEvDiskRegistry::TEvRestoreDiskRegistryStateRequest>();
+    auto request =
+        std::make_unique<TEvDiskRegistry::TEvRestoreDiskRegistryStateRequest>();
+    auto& record = request->Record;
 
-    auto status = JsonStringToMessage(Input, &request->Record);
+    JsonParseOptions options;
+    options.ignore_unknown_fields = true;
+    const auto status = JsonStringToMessage(Input, &record, options);
     if (!status.ok()) {
         Error = MakeError(
             E_ARGUMENT,
@@ -72,6 +75,19 @@ void TRestoreDiskRegistryStateActor::Bootstrap(const TActorContext& ctx)
         ReplyAndDie(ctx, {});
         return;
     }
+
+    if (record.GetLocalDBBackup().ByteSizeLong()) {
+        record.MutableBackup()->Swap(record.MutableLocalDBBackup());
+    } else if (record.GetMemoryBackup().ByteSizeLong()) {
+        record.MutableBackup()->Swap(record.MutableMemoryBackup());
+    } else if (!record.GetBackup().ByteSizeLong()) {
+        Error = MakeError(E_ARGUMENT, "Disk Registry backup is empty");
+        ReplyAndDie(ctx, {});
+        return;
+    }
+
+    record.ClearLocalDBBackup();
+    record.ClearMemoryBackup();
 
     Become(&TThis::StateWork);
 

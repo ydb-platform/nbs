@@ -1472,11 +1472,16 @@ message TRestoreDiskRegistryStateRequest
     // Optional request headers.
     THeaders Headers = 1;
 
-    // Disk Registry state backup.
+    // Legacy field for Disk Registry state backup.
     TDiskRegistryStateBackup Backup = 2;
 
     // Ignore validation check.
     bool Force = 3;
+
+    // Snapshots from BackupDiskRegistryState. The restore action prefers
+    // LocalDBBackup, then MemoryBackup, and falls back to Backup.
+    TDiskRegistryStateBackup LocalDBBackup = 4;
+    TDiskRegistryStateBackup MemoryBackup = 5;
 }
 
 message TRestoreDiskRegistryStateResponse
