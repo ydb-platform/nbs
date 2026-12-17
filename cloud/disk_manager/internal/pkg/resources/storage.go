@@ -44,7 +44,9 @@ type DiskMeta struct {
 	ScannedAt            time.Time `json:"scanned_at"`
 	ScanFoundBrokenBlobs bool      `json:"scan_found_broken_blobs"`
 
-	FillGeneration uint64 `json:"fill_generation"`
+	FillGeneration       uint64 `json:"fill_generation"`
+	BaseDiskID           string `json:"base_disk_id"`
+	BaseDiskCheckpointID string `json:"base_disk_checkpoint_id"`
 
 	// LockTaskID identifies the task holding exclusive disk access.
 	LockTaskID string `json:"lock_task_id"`
@@ -177,7 +179,19 @@ type SnapshotBackupQueueStats struct {
 	Scheduled uint64
 }
 
+// DiskRestoreFailure identifies a disk whose metadata could not be restored.
+type DiskRestoreFailure struct {
+	DiskID string
+	Error  error
+}
+
 type Storage interface {
+	// InsertMissingReadyDisks inserts ready records.
+	// Existing records are never overwritten.
+	InsertMissingReadyDisks(
+		ctx context.Context,
+		disks []DiskMeta,
+	) ([]DiskRestoreFailure, error)
 	// Returns disk if action has been accepted by storage and nil otherwise.
 	CreateDisk(ctx context.Context, disk DiskMeta) (*DiskMeta, error)
 
@@ -196,6 +210,9 @@ type Storage interface {
 	DiskDeleted(ctx context.Context, diskID string, deletedAt time.Time) error
 
 	ClearDeletedDisks(ctx context.Context, deletedBefore time.Time, limit int) error
+
+	// Lists all disk IDs, including records being created or deleted.
+	ListDiskIDs(ctx context.Context) ([]string, error)
 
 	// Lists all existing disk ids in specified |folderID|.
 	// Lists all existing disk ids if |folderID| is not set.
