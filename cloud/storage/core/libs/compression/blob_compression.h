@@ -707,7 +707,8 @@ NProto::TError ReadRangesFromChunks(
  * compressed chunk is decompressed once.
  *
  * @param layout - Chunk layout of the blob.
- * @param reads - Reads from PlanStoredReads in their original order.
+ * @param reads - Reads from PlanStoredReads in their original order. An empty
+ *  plan requires empty ranges and data.
  * @param data - Stored bytes concatenated in read order. Include gaps within
  *  each read and omit gaps between reads.
  * @param ranges - Exactly the uncompressed ranges validated by PlanStoredReads
@@ -727,6 +728,17 @@ NProto::TError DecodeStoredReads(
     TRanges&& ranges,
     TVisitor&& visitor)
 {
+    if (reads.empty()) {
+        if (!data.empty() ||
+            std::ranges::begin(ranges) != std::ranges::end(ranges))
+        {
+            return MakeError(
+                E_ARGUMENT,
+                "empty read plan requires empty ranges and data");
+        }
+        return {};
+    }
+
     return NDetail::ReadBlobRanges<false>(
         layout,
         reads,

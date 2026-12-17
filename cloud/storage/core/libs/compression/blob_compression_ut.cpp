@@ -1905,6 +1905,32 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             17);
     }
 
+    Y_UNIT_TEST(ShouldRejectRangesOrDataWithoutPlannedReads)
+    {
+        const auto data = RandomData(4_KB);
+        const auto blob = CompressOrFail(Lz4, 4_KB, 12, data, {4_KB});
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT(layout.IsRawChunk(0));
+
+        const auto checkInvalid =
+            [&](const TVector<TBlobRange>& ranges, TStringBuf stored)
+        {
+            const auto error = DecodeStoredReads(
+                layout,
+                {},
+                MakeRope(stored, 1),
+                ranges,
+                [](size_t, ui64, TStringBuf)
+                { UNIT_FAIL("unexpected piece"); });
+            UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+        };
+
+        const auto stored = data.substr(3, 2);
+        checkInvalid({{3, 2}}, stored);
+        checkInvalid({{3, 2}}, {});
+        checkInvalid({}, stored);
+    }
+
     Y_UNIT_TEST(ShouldRejectInvalidStoredData)
     {
         const auto data = CompressibleData(16_KB) + RandomData(16_KB);
