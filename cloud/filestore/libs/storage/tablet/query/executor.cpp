@@ -402,7 +402,7 @@ TResultOrError<TQueryResult> Execute(
     while (output.Rows.size() < limit) {
         const auto ready = iterator->Next(ENext::Data);
         if (ready == EReady::Page) {
-            return MakeError(E_TRY_AGAIN, "Query requires a page to be loaded");
+            return MakeError(E_REJECTED, "Query requires a page to be loaded");
         }
         if (ready == EReady::Gone) {
             break;
