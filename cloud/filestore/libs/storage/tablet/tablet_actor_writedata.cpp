@@ -240,7 +240,6 @@ bool TIndexTabletActor::PrepareTx_WriteData(
             return true;
         }
 
-        session->HandleStatsByNode.AcknowledgeGuestCacheInvalidation(*handle);
         args.NodeId = handle->GetNodeId();
     }
 

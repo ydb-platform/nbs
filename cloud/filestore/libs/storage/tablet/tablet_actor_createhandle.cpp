@@ -547,12 +547,15 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
 
         // A concurrent open can reach the guest before it processes this
         // invalidation, even if we send our reply first. Remember the version
-        // at open, but do not allow keep-cache until the guest uses the handle.
+        // at open, but do not allow keep-cache until the guest reads via the
+        // handle. Writes are not a proof: with the writeback cache the guest
+        // may flush dirty pages via a new handle while still invalidating.
         if (guestCaching && !args.Response.GetGuestKeepCache() &&
+            HasFlag(args.Flags, NProto::TCreateHandleRequest::E_READ) &&
             node->GetMTime())
         {
-            handle->PendingInvalidationCommitId = args.WriteCommitId;
-            handle->PendingInvalidationMTime = node->GetMTime();
+            handle->PendingInvalidation =
+                TGuestCacheInvalidation(args.WriteCommitId, node->GetMTime());
         }
     } else {
         args.Response.SetShardFileSystemId(args.ShardId);

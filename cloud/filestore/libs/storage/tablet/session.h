@@ -24,16 +24,36 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Version of a node for which the guest page cache was invalidated.
+struct TGuestCacheInvalidation
+{
+    ui64 CommitId = 0;
+    ui64 MTime = 0;
+
+    TGuestCacheInvalidation() = default;
+
+    TGuestCacheInvalidation(ui64 commitId, ui64 mtime)
+        : CommitId(commitId)
+        , MTime(mtime)
+    {}
+
+    explicit operator bool() const
+    {
+        return CommitId != 0;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TSessionHandle
     : public TIntrusiveListItem<TSessionHandle>
     , public NProto::TSessionHandle
 {
     TSession* const Session;
 
-    // Only the first I/O on this handle confirms that the guest processed
+    // Only the first read on this handle confirms that the guest processed
     // the invalidating open. After a reboot, require a fresh invalidation.
-    ui64 PendingInvalidationCommitId = 0;
-    ui64 PendingInvalidationMTime = 0;
+    TGuestCacheInvalidation PendingInvalidation;
 
     TSessionHandle(TSession* session, const NProto::TSessionHandle& proto)
         : NProto::TSessionHandle(proto)
@@ -49,8 +69,7 @@ struct TPerNodeHandleStats
 {
 private:
     i64 OpenHandles = 0;
-    ui64 MTimeAtLastCacheInvalidation = 0;
-    ui64 CommitIdAtLastCacheInvalidation = 0;
+    TGuestCacheInvalidation LastCacheInvalidation;
 
     void RegisterHandle()
     {
@@ -62,12 +81,11 @@ private:
         --OpenHandles;
     }
 
-    void OnGuestCacheInvalidated(ui64 mtime, ui64 commitId)
+    void OnGuestCacheInvalidated(const TGuestCacheInvalidation& invalidation)
     {
         // Concurrent opens may issue their first I/O in reverse order.
-        if (commitId > CommitIdAtLastCacheInvalidation) {
-            MTimeAtLastCacheInvalidation = mtime;
-            CommitIdAtLastCacheInvalidation = commitId;
+        if (invalidation.CommitId > LastCacheInvalidation.CommitId) {
+            LastCacheInvalidation = invalidation;
         }
     }
 
@@ -114,17 +132,15 @@ public:
 
     void AcknowledgeGuestCacheInvalidation(TSessionHandle& handle)
     {
-        if (!handle.PendingInvalidationCommitId) {
+        if (!handle.PendingInvalidation) {
             return;
         }
 
         auto it = Stats.find(handle.GetNodeId());
         if (it != Stats.end()) {
-            it->second.OnGuestCacheInvalidated(
-                handle.PendingInvalidationMTime,
-                handle.PendingInvalidationCommitId);
+            it->second.OnGuestCacheInvalidated(handle.PendingInvalidation);
         }
-        handle.PendingInvalidationCommitId = 0;
+        handle.PendingInvalidation = {};
     }
 
     // The cache can be kept if the node was not modified since the last time
@@ -136,8 +152,8 @@ public:
     {
         auto it = Stats.find(node.GetId());
         return it != Stats.end() &&
-               it->second.CommitIdAtLastCacheInvalidation >= nodeCommitId &&
-               it->second.MTimeAtLastCacheInvalidation >= node.GetMTime();
+               it->second.LastCacheInvalidation.CommitId >= nodeCommitId &&
+               it->second.LastCacheInvalidation.MTime >= node.GetMTime();
     }
 
     [[nodiscard]] size_t StatsSize() const

@@ -611,6 +611,48 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         UNIT_ASSERT(open()->Record.GetGuestKeepCache());
     }
 
+    Y_UNIT_TEST(ShouldNotAcknowledgeGuestInvalidationOnWrite)
+    {
+        constexpr ui64 maxBlocks = 256;
+
+        TTestEnv env({}, AsyncOpenConfig());
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TFileSystemConfig tabletConfig;
+        tabletConfig.BlockCount = maxBlocks;
+        TIndexTabletClient tablet(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            tabletConfig);
+        tablet.InitSession("client", "session");
+
+        auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto open = [&] {
+            return tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+        };
+
+        auto rw = tablet.CreateHandle(id, TCreateHandleArgs::RDWR);
+        UNIT_ASSERT(!rw->Record.GetGuestKeepCache());
+
+        // With the writeback cache, the guest may flush dirty pages via a
+        // new handle before it invalidates the cache. A write that does not
+        // modify the node must not confirm the invalidation.
+        auto response = tablet.AssertWriteDataFailed(
+            rw->Record.GetHandle(),
+            maxBlocks * tabletConfig.BlockSize,
+            tabletConfig.BlockSize,
+            'a');
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(NProto::E_FS_NOSPC),
+            STATUS_FROM_CODE(response->GetError().GetCode()));
+        UNIT_ASSERT(!open()->Record.GetGuestKeepCache());
+
+        tablet.ReadData(rw->Record.GetHandle(), 0, 1);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
+    }
+
     Y_UNIT_TEST(ShouldNotDelayAsyncCreateHandleForWriteWithinFileSize)
     {
         TAsyncOpenEnv env(AsyncOpenConfig(), 209);
