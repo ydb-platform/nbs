@@ -495,8 +495,7 @@ bool TBootstrap::InitKikimrService()
             StartupMonitoring->GetCounters());
         HasError(error))
     {
-        STORAGE_WARN(
-            "Can't update restarts count file: " << FormatError(error));
+        STORAGE_ERROR("Error updating restarts count: " << FormatError(error));
     }
 
     auto registrant =
