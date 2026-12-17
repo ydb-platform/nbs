@@ -36,6 +36,7 @@ func RegisterForExecution(
 	migrationDstStorage storage.Storage,
 	useS3InMigration bool,
 	backupS3 *backup.S3,
+	backupReader backup.ObjectReader,
 ) error {
 
 	err := taskRegistry.RegisterForExecution("dataplane.CreateSnapshotFromDisk", func() tasks.Task {
@@ -297,6 +298,26 @@ func RegisterForExecution(
 		return err
 	}
 
+	if backupReader != nil {
+		backupMetrics := storage_metrics.New(metricsRegistry, "backup")
+
+		err = taskRegistry.RegisterForExecution(
+			"dataplane.TransferFromBackupToDisk",
+			func() tasks.Task {
+				return &transferFromBackupToDiskTask{
+					config:            config,
+					performanceConfig: performanceConfig,
+					nbsFactory:        nbsFactory,
+					backupReader:      backupReader,
+					metrics:           backupMetrics,
+				}
+			},
+		)
+		if err != nil {
+			return err
+		}
+	}
+
 	if backupS3 != nil {
 		backupChunksTaskScheduleInterval, err := time.ParseDuration(
 			config.GetBackupChunksTaskScheduleInterval(),
@@ -373,24 +394,6 @@ func RegisterForExecution(
 				MaxTasksInflight: 1,
 			},
 		)
-
-		backupMetrics := storage_metrics.New(metricsRegistry, "backup")
-
-		err = taskRegistry.RegisterForExecution(
-			"dataplane.TransferFromBackupToDisk",
-			func() tasks.Task {
-				return &transferFromBackupToDiskTask{
-					config:            config,
-					performanceConfig: performanceConfig,
-					nbsFactory:        nbsFactory,
-					backupReader:      backupS3,
-					metrics:           backupMetrics,
-				}
-			},
-		)
-		if err != nil {
-			return err
-		}
 
 		err = taskRegistry.RegisterForExecution(
 			"dataplane.DeleteBackupSnapshotData",
