@@ -225,7 +225,9 @@ TResultOrError<TShardCount> ValidateCreateFileSystemRequest(
     return GetShardCount(config, request);
 }
 
-// Rejects a request that plans other shards than the existing ones.
+// Fails early on a create over an existing filesystem with
+// other shard configuration before anything is created or allocated.
+// Otherwise it doesn't prevent any races upon concurrent create requests.
 NProto::TError CheckExistingShards(
     const NProtoPrivate::TGetFileSystemTopologyResponse& topology,
     const TMultiShardCreateConfig& config)
