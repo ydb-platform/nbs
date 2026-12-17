@@ -39,7 +39,7 @@ public:
     TResultOrError<std::optional<ui64>> CalculateCpuWait();
 
 private:
-    [[nodiscard]] TResultOrError<TDuration> ReadCpuWaitTotal() const;
+    [[nodiscard]] TResultOrError<TMeasurement> ReadCpuWaitTotal() const;
 };
 
 }   // namespace NCloud::NStorage
