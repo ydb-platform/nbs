@@ -164,7 +164,6 @@ def storage_config_with_new_features_enabled():
     storage.IgnoringZeroedCompactionEnabled = True
 
     storage.MixedBlocksFilterEnabled = True
-    storage.WaitForFreshWritesBeforeFlushEnabled = True
 
     storage.MixedBlocksFilterRangesToLoadPerTx = 1
     storage.MixedBlocksFilterAllowedCpuTimePerSecond = 1000

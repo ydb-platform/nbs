@@ -608,18 +608,13 @@ void TPartitionActor::HandleFlush(
         State->GetGarbageQueue().AcquireBarrier(commitId);
     }
 
-    if (Config->GetWaitForFreshWritesBeforeFlushEnabled()) {
-        SharedState->WaitFreshWritesToComplete(
-            [partActorId = ctx.SelfID](const NActors::TActorSystem* actorSystem)
-            {
-                auto ev =
-                    std::make_unique<TEvPartitionPrivate::TEvResumeFlush>();
-                actorSystem->Send(partActorId, ev.release());
-            },
-            commitId);
-    } else {
-        StartFlush(ctx);
-    }
+    SharedState->WaitFreshWritesToComplete(
+        [partActorId = ctx.SelfID](const NActors::TActorSystem* actorSystem)
+        {
+            auto ev = std::make_unique<TEvPartitionPrivate::TEvResumeFlush>();
+            actorSystem->Send(partActorId, ev.release());
+        },
+        commitId);
 }
 
 void TPartitionActor::HandleResumeFlush(
@@ -628,17 +623,11 @@ void TPartitionActor::HandleResumeFlush(
 {
     Y_UNUSED(ev);
 
-    auto requestInfo = State->AccessFlushState().GetRequestInfo();
+    const auto& flushState = State->GetFlushState();
+    auto requestInfo = flushState.GetRequestInfo();
     TRequestScope timer(*requestInfo);
 
-    StartFlush(ctx);
-}
-
-void TPartitionActor::StartFlush(const TActorContext& ctx)
-{
-    ui64 commitId = State->AccessFlushState().GetFlushCommitId();
-    auto requestInfo = State->AccessFlushState().GetRequestInfo();
-
+    const ui64 commitId = flushState.GetFlushCommitId();
     auto unflushedFreshBlobCommitIds =
         State->GetUnflushedFreshBlobCommitIds(commitId);
 
