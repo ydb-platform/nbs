@@ -30,6 +30,7 @@ func RegisterForExecution(
 	cellSelector cells.CellSelector,
 	backupS3 *backup.S3,
 	backupMetricsRegistry metrics.Registry,
+	restorationBackpuS3s []*backup.S3,
 	exportConfigs ...*server_config.ExportConfig,
 ) error {
 
@@ -116,6 +117,29 @@ func RegisterForExecution(
 	})
 	if err != nil {
 		return err
+	}
+
+	readers := make([]backup.ImageMetadataReader, 0,
+		len(restorationBackpuS3s),
+	)
+	for _, reader := range restorationBackpuS3s {
+		readers = append(readers, reader)
+	}
+	if len(readers) != 0 {
+		err = taskRegistry.RegisterForExecution(
+			"images.RestoreImageMetadata",
+			func() tasks.Task {
+				return &restoreImageMetadataTask{
+					storage:     storage,
+					backupS3s:   readers,
+					workerCount: int(config.GetRestoreMetadataWorkerCount()),
+					batchSize:   int(config.GetRestoreMetadataBatchSize()),
+				}
+			},
+		)
+		if err != nil {
+			return err
+		}
 	}
 
 	if backupS3 != nil {

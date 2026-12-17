@@ -3,6 +3,7 @@ PROTO_LIBRARY()
 ONLY_TAGS(GO_PROTO)
 
 SRCS(
+    restore_image_metadata_task.proto
     backup_image_task.proto
     create_image_from_disk_task.proto
     create_image_from_image_task.proto

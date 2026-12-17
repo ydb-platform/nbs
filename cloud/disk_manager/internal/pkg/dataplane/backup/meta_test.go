@@ -96,3 +96,47 @@ func TestImageMetaJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &parsed))
 	require.Equal(t, meta, parsed)
 }
+
+func TestRestoredMetadataRoundTrip(t *testing.T) {
+	for _, mode := range []types.EncryptionMode{
+		types.EncryptionMode_NO_ENCRYPTION,
+		types.EncryptionMode_ENCRYPTION_AES_XTS,
+	} {
+		image := ImageMeta{
+			ID: "image", FolderID: "folder", SrcDiskID: "disk",
+			SrcImageID: "source-image", SrcSnapshotID: "source-snapshot",
+			CheckpointID: "checkpoint", CreateTaskID: "create",
+			CreatingAt: time.Unix(100, 0).UTC(), CreatedBy: "user",
+			Size: 123, StorageSize: 42, EncryptionMode: uint32(mode),
+		}
+		snapshot := SnapshotMeta{
+			BlockSize: 4096,
+			ID:        "snapshot", FolderID: "folder", ZoneID: "zone", DiskID: "disk",
+			CheckpointID: "checkpoint", CreateTaskID: "create",
+			CreatingAt: image.CreatingAt, CreatedBy: "user",
+			Size: 123, StorageSize: 42, EncryptionMode: uint32(mode),
+		}
+		if mode != types.EncryptionMode_NO_ENCRYPTION {
+			image.EncryptionKeyHash = []byte("hash")
+			snapshot.EncryptionKeyHash = []byte("hash")
+		}
+
+		restoredImage := image.ToImageMeta()
+		require.True(t, restoredImage.Ready)
+		require.True(t, restoredImage.BackupCompleted)
+		require.True(t, restoredImage.UseDataplaneTasks)
+		require.Nil(t, restoredImage.CreateRequest)
+		roundTripImage, err := NewImageMeta(restoredImage)
+		require.NoError(t, err)
+		require.Equal(t, image, roundTripImage)
+
+		restoredSnapshot := snapshot.ToSnapshotMeta()
+		require.True(t, restoredSnapshot.Ready)
+		require.True(t, restoredSnapshot.BackupCompleted)
+		require.True(t, restoredSnapshot.UseDataplaneTasks)
+		require.Nil(t, restoredSnapshot.CreateRequest)
+		roundTripSnapshot, err := NewSnapshotMeta(restoredSnapshot)
+		require.NoError(t, err)
+		require.Equal(t, snapshot, roundTripSnapshot)
+	}
+}

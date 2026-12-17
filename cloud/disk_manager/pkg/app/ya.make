@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    backup.go
     controlplane.go
     dataplane.go
     export.go

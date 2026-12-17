@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package snapshots;
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+message RestoreSnapshotMetadataRequest {
+}
