@@ -59,6 +59,8 @@ void TDiskRegistryActor::HandleDescribeDisk(
 
     response->Record.SetCloudId(diskInfo.CloudId);
     response->Record.SetFolderId(diskInfo.FolderId);
+    response->Record.SetExternalVolumeTabletId(
+        diskInfo.ExternalVolumeTabletId);
 
     auto onDevice = [&] (NProto::TDeviceConfig& d, ui32 blockSize) {
         if (ToLogicalBlocks(d, blockSize)) {

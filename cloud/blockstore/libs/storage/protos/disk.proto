@@ -961,6 +961,9 @@ message TDescribeDiskResponse
 
     // New devices used instead of recently replaced ones.
     repeated string DeviceReplacementUUIDs = 11;
+
+    // Tablet of the external volume that owns the disk.
+    uint64 ExternalVolumeTabletId = 12;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
