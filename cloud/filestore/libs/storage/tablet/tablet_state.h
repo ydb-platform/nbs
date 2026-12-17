@@ -1911,7 +1911,7 @@ public:
     // size served by the index, zero-filling the tail of a page that is not
     // zeros.
     // Writes within the file size are not tracked: block data is updated in
-    // Execute, so only mtime is stale.
+    // Execute, so only mtime and ctime are stale.
     void StartNodeSizeUpdate(ui64 nodeId);
     void EndNodeSizeUpdate(ui64 nodeId);
     bool HasPendingNodeSizeUpdate(ui64 nodeId) const;

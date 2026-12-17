@@ -176,7 +176,8 @@ void TOptions::Parse(int argc, char** argv)
     opts.AddLongOption(
             "overwrite-percentage",
             "the probability (in %) to overwrite each existing file in a round"
-            " without changing its size (i.e. to change only its MTime)")
+            " without changing its size (i.e. to change only its MTime and"
+            " CTime)")
         .RequiredArgument("NUM")
         .DefaultValue(20)
         .StoreResult(&OverwritePercentage);

@@ -451,11 +451,9 @@ private:
                 continue;
             }
 
-            // mtime is always updated, ctime - only if the file size changes
+            // each write updates both mtime and ctime, as POSIX requires
             const bool sizeGrows = it->Attrs.GetSize() < maxOffset;
-            auto attrs = CopyAttrs(
-                it->Attrs,
-                sizeGrows ? E_CM_CMTIME : E_CM_MTIME);
+            auto attrs = CopyAttrs(it->Attrs, E_CM_CMTIME);
             attrs.SetSize(Max<ui64>(attrs.GetSize(), maxOffset));
 
             Tablet.UpdateNode(
