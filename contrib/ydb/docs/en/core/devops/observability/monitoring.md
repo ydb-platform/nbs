@@ -84,7 +84,7 @@ To set up {{ ydb-short-name }} cluster monitoring using [Prometheus](https://pro
 
 1. [Start](https://prometheus.io/docs/prometheus/latest/getting_started/#starting-prometheus) Prometheus using the edited configuration file.
 
-1. [Install and start](https://grafana.com/docs/grafana/latest/getting-started/getting-started/) Grafana.
+1. [Install and start](https://grafana.com/docs/grafana/latest/fundamentals/getting-started/first-dashboards/) Grafana.
 
 1. [Create](https://prometheus.io/docs/visualization/grafana/#creating-a-prometheus-data-source) a data source with type `prometheus` in Grafana and connect it to the running Prometheus instance.
 
