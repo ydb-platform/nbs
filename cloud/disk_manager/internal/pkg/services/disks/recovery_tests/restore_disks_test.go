@@ -16,6 +16,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos"
+	pools_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
+	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -161,6 +163,7 @@ func TestRestoreDisksFromNBSIntegration(t *testing.T) {
 	for _, id := range []string{base, orphan, proxy, empty, overlay, overlay2} {
 		defer client.DeleteSync(recoveryContext(), id)
 	}
+
 	defer other.DeleteSync(recoveryContext(), otherID)
 	create := func(c nbs.Client, id string, baseID string) {
 		require.NoError(
@@ -235,9 +238,39 @@ func TestRestoreDisksFromNBSIntegration(t *testing.T) {
 		),
 	)
 
+	require.NoError(
+		t,
+		client.CreateCheckpoint(
+			ctx,
+			nbs.CheckpointParams{
+				DiskID:       orphan,
+				CheckpointID: "keep-orphan-checkpoint",
+			},
+		),
+	)
+
+	// Metadata may already have been recovered before pool tables are restored.
+	failed, err := storage.InsertMissingReadyDisks(
+		ctx,
+		[]resources.DiskMeta{
+			{
+				ID:                   overlay2,
+				ZoneID:               "cell-a",
+				SrcImageID:           image,
+				BaseDiskID:           base,
+				BaseDiskCheckpointID: image,
+				CreatedAt:            time.Now(),
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.Empty(t, failed)
+	pools := &recordedPoolWrites{Storage: recoveryPools(t, ctx, db)}
+
 	diskWrites := &recordedDiskWrites{Storage: storage}
 
 	task := &restoreDisksTask{
+		poolStorage:    pools,
 		storage:        diskWrites,
 		nbsFactory:     factory,
 		basePrefix:     "restore-base-",
@@ -277,6 +310,9 @@ func TestRestoreDisksFromNBSIntegration(t *testing.T) {
 		require.LessOrEqual(t, size, 1)
 	}
 
+	require.Empty(t, resumed.state.UnresolvedBaseDiskIds)
+	require.Equal(t, []int{2}, pools.batchSizes)
+	require.NoError(t, task.poolStorage.CheckConsistency(ctx))
 	for _, id := range []string{overlay, overlay2} {
 		meta, err = storage.GetDiskMeta(ctx, id)
 		require.NoError(t, err)
@@ -304,6 +340,10 @@ func TestRestoreDisksFromNBSIntegration(t *testing.T) {
 	checkpoints, err = client.GetCheckpoints(ctx, proxy)
 	require.NoError(t, err)
 	require.Contains(t, checkpoints, "keep-service-checkpoint")
+	checkpoints, err = client.GetCheckpoints(ctx, orphan)
+	require.NoError(t, err)
+	require.Contains(t, checkpoints, "keep-orphan-checkpoint")
+
 	// A fresh restoration run skips existing rows and preserves their
 	// checkpoints.
 	require.NoError(
@@ -321,6 +361,21 @@ func TestRestoreDisksFromNBSIntegration(t *testing.T) {
 	checkpoints, err = client.GetCheckpoints(ctx, empty)
 	require.NoError(t, err)
 	require.Contains(t, checkpoints, "created-after-recovery")
+	// Existing metadata still participates in slot reconstruction on replay.
+	require.NoError(t, task.poolStorage.CheckConsistency(ctx))
+	for _, id := range []string{overlay, overlay2} {
+		_, err = task.poolStorage.ReleaseBaseDiskSlot(
+			ctx,
+			&types.Disk{DiskId: id, ZoneId: "cell-a"},
+		)
+		require.NoError(t, err)
+	}
+
+	deleting, err := task.poolStorage.GetBaseDisksToDelete(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, deleting, 1)
+	require.Equal(t, base, deleting[0].ID)
+	require.NoError(t, task.poolStorage.CheckConsistency(ctx))
 	// New empty creation and alteration use normal task code after recovery.
 	newID := "new-empty-" + t.Name()
 	defer client.DeleteSync(recoveryContext(), newID)
@@ -388,6 +443,7 @@ func TestRestoreDisksBatchFailureIntegration(t *testing.T) {
 	recorded := &recordedRecoveryStorage{Storage: storage}
 
 	task := &restoreDisksTask{
+		poolStorage:    recoveryPools(t, ctx, db),
 		storage:        recorded,
 		requestTimeout: 30 * time.Second,
 		request: &protos.RestoreDisksRequest{
@@ -537,7 +593,8 @@ func TestRestoreDisksCheckpointFailureIntegration(t *testing.T) {
 		),
 	)
 	task := &restoreDisksTask{
-		storage: storage,
+		poolStorage: recoveryPools(t, ctx, db),
+		storage:     storage,
 		nbsFactory: &checkpointFailureFactory{
 			Factory: factory,
 			client: &checkpointFailureClient{
@@ -673,6 +730,7 @@ func TestRestoreDisksWithoutServicePrefixesIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, params.IsSystem)
 	task := &restoreDisksTask{
+		poolStorage:    recoveryPools(t, ctx, db),
 		storage:        storage,
 		nbsFactory:     factory,
 		basePrefix:     "base-",
@@ -704,6 +762,10 @@ func TestRestoreDisksWithoutServicePrefixesIntegration(t *testing.T) {
 	checkpoints, err := client.GetCheckpoints(ctx, base)
 	require.NoError(t, err)
 	require.Contains(t, checkpoints, "image")
+	require.Contains(t, task.state.UnresolvedBaseDiskIds, base)
+	// Unresolved dependencies must be reconciled before slot releases resume.
+	require.NoError(t, task.poolStorage.CheckConsistency(ctx))
+
 }
 
 type recoveryDescribeFailureClient struct {
@@ -778,7 +840,8 @@ func TestRecoveryPreservesUUIDBaseCheckpoints(t *testing.T) {
 				defer client.DeleteSync(recoveryContext(), userID)
 
 				task := &restoreDisksTask{
-					storage: storage,
+					poolStorage: recoveryPools(t, ctx, db),
+					storage:     storage,
 					nbsFactory: &checkpointFailureFactory{
 						Factory: factory,
 						client: &recoveryDescribeFailureClient{
@@ -840,4 +903,38 @@ func TestRecoveryListsAllDiskMetadata(t *testing.T) {
 	ids, err := storage.ListDiskIDs(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"ready", "future", "deleting"}, ids)
+}
+
+func recoveryPools(
+	t *testing.T,
+	ctx context.Context,
+	db *persistence.YDBClient,
+) pool_storage.Storage {
+
+	folder := t.Name() + "/pools"
+	config := &pools_config.PoolsConfig{StorageFolder: &folder}
+
+	require.NoError(t, pool_storage.CreateYDBTables(ctx, config, db, false))
+	storage, err := pool_storage.NewStorage(
+		config,
+		nil, // performanceConfig
+		db,
+		metrics.NewEmptyRegistry(),
+	)
+	require.NoError(t, err)
+	return storage
+}
+
+type recordedPoolWrites struct {
+	pool_storage.Storage
+	batchSizes []int
+}
+
+func (s *recordedPoolWrites) RestoreBaseDiskSlots(
+	ctx context.Context,
+	slots []pool_storage.RestoredBaseDiskSlot,
+) error {
+
+	s.batchSizes = append(s.batchSizes, len(slots))
+	return s.Storage.RestoreBaseDiskSlots(ctx, slots)
 }
