@@ -86,9 +86,25 @@ boundary frames could make the estimated ranges incomplete:
 
 ### DumpEvents
 
+Before writing, `dumpevents` estimates the dump size by multiplying the selected
+logs' compressed file sizes by `DumpSizeMultiplier`.
+The reserve is 10% of the estimated uncompressed dump size, capped at
+`MaxDumpSpaceReserve`. [Disk-space constants](lib/dump_events.h)
+
+The estimate counts the full size of each regular input file. Request filters
+apply during the dump and may produce much less output.
+
+The check uses free space on `/` for every output destination. It reports the
+estimate and free space on standard error, along with free space in the current
+directory when the reported value differs. The command aborts if the estimated
+dump would leave less than the reserve on `/` or if the dump size or available
+space cannot be determined. With no input bytes, the tool proceeds without a
+space check.
+
 | Command line parameter | Data type | Description |
 |:----------------------:|:---------:|-------------|
 | ```--request-type```   | ui32      | Request type id, used to output requests only specified requests |
+| ```--skip-disk-space-check``` | Flag | Skip the size estimate and free space check. Strongly discouraged because a large dump can fill the disk. |
 
 #### Possible event types
 

@@ -1,6 +1,7 @@
 #include "command.h"
 
 #include "common_filter_params.h"
+#include "dump_events.h"
 #include "factory.h"
 
 #include <cloud/filestore/libs/diagnostics/events/profile_events.ev.pb.h>
@@ -15,6 +16,26 @@
 namespace NCloud::NFileStore::NProfileTool {
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui64 SmallDumpEstimate = 10_KB;
+constexpr ui64 SmallDumpReserve = 1_KB;
+constexpr ui64 LargeDumpEstimate = 16_GB;
+
+static_assert(!HasSpaceForDump(SmallDumpReserve - 1, SmallDumpEstimate));
+static_assert(
+    !HasSpaceForDump(SmallDumpEstimate + SmallDumpReserve - 1, SmallDumpEstimate));
+static_assert(
+    HasSpaceForDump(SmallDumpEstimate + SmallDumpReserve, SmallDumpEstimate));
+static_assert(
+    !HasSpaceForDump(
+        LargeDumpEstimate + MaxDumpSpaceReserve - 1,
+        LargeDumpEstimate));
+static_assert(
+    HasSpaceForDump(LargeDumpEstimate + MaxDumpSpaceReserve, LargeDumpEstimate));
+static_assert(HasSpaceForDump(MaxDumpSpaceReserve, 0));
+static_assert(HasSpaceForDump(0, 0));
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -202,6 +223,8 @@ Y_UNIT_TEST_SUITE(TCommandTest)
                 "2000-01-01T00:41:40Z"};
             if (TStringBuf(name) == "findbytesaccess") {
                 args.insert(args.end(), {"--start", "0", "--count", "1"});
+            } else {
+                args.push_back("--skip-disk-space-check");
             }
             // Default pruning skips the old, truncated log.
             UNIT_ASSERT_VALUES_EQUAL(
@@ -213,6 +236,34 @@ Y_UNIT_TEST_SUITE(TCommandTest)
                 GetCommand(name)->Run(args.size(), args.data()),
                 1);
         }
+    }
+
+    Y_UNIT_TEST(ShouldFailDiskSpaceCheckWhenFreeSpaceIsUnknown)
+    {
+        TTempFileHandle input;
+        WriteProfileLog(input.Name());
+        TTempFileHandle empty;
+        TTempDir directory;
+        const TString missing = directory.Name() + "/missing";
+
+        UNIT_ASSERT(!CheckDiskSpace({{input.Name(), {}, {}}}, missing));
+        UNIT_ASSERT(CheckDiskSpace({{empty.Name(), {}, {}}}, missing));
+    }
+
+    Y_UNIT_TEST(ShouldEstimateDumpSizeFromRegularFilesOnly)
+    {
+        TTempFileHandle input;
+        WriteProfileLog(input.Name());
+        TTempDir directory;
+
+        const TVector<TProfileLogFile> files = {
+            {directory.Name(), {}, {}},
+            {input.Name(), {}, {}}};
+
+        UNIT_ASSERT(input.GetLength() > 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            EstimateDumpSize(files),
+            DumpSizeMultiplier * static_cast<ui64>(input.GetLength()));
     }
 
     Y_UNIT_TEST(ShouldProcessLogsWithoutCommonFilterParams)
