@@ -14,6 +14,7 @@ SRCS(
     service_actor_actions_change_storage_config.cpp
     service_actor_actions_configure_as_shard.cpp
     service_actor_actions_configure_shards.cpp
+    service_actor_actions_deallocate_fast_shard_devices.cpp
     service_actor_actions_describe_sessions.cpp
     service_actor_actions_drain_tablets.cpp
     service_actor_actions_get_storage_config.cpp

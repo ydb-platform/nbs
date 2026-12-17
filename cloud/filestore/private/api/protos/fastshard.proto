@@ -58,3 +58,16 @@ message TLayoutChangedResponse
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// DeallocateFastShardDevices request/response.
+
+message TDeallocateFastShardDevicesRequest
+{
+    string FileSystemId = 1;
+    uint64 TabletId = 2;
+}
+
+message TDeallocateFastShardDevicesResponse
+{
+}

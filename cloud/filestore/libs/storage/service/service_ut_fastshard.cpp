@@ -6,6 +6,7 @@
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
+#include <cloud/filestore/private/api/protos/fastshard.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
@@ -18,6 +19,7 @@
 #include <contrib/ydb/library/actors/core/actor.h>
 #include <contrib/ydb/library/actors/core/hfunc.h>
 
+#include <google/protobuf/util/json_util.h>
 #include <google/protobuf/util/message_differencer.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -298,6 +300,21 @@ auto DestroyFileStore(TFastShardTestEnv& env, const TString& id)
 {
     env.Service.SendDestroyFileStoreRequest(id);
     return env.Service.RecvDestroyFileStoreResponse()->GetStatus();
+}
+
+auto DeallocateFastShardDevices(
+    TFastShardTestEnv& env,
+    const TString& id,
+    ui64 tabletId)
+{
+    NProtoPrivate::TDeallocateFastShardDevicesRequest request;
+    request.SetFileSystemId(id);
+    request.SetTabletId(tabletId);
+
+    TString input;
+    google::protobuf::util::MessageToJsonString(request, &input);
+    env.Service.SendExecuteActionRequest("deallocatefastsharddevices", input);
+    return env.Service.RecvExecuteActionResponse()->GetStatus();
 }
 
 void RestartService(
@@ -1474,6 +1491,72 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // A retry deallocates them.
         UNIT_ASSERT_VALUES_EQUAL(S_OK, DestroyFileStore(env, "test"));
         UNIT_ASSERT_VALUES_EQUAL("", GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL("", GetDiskIds(env));
+    }
+
+    Y_UNIT_TEST(ShouldDeallocateFastShardDevicesByAction)
+    {
+        TFastShardTestEnv env(MakeFastShardConfig());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "test",
+                BlocksCount,
+                1,
+                2,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+
+        // A fast shard that exists keeps its devices.
+        const ui64 shardTabletId = env.DiskRegistry->Disks.at("test_s3").TabletId;
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            DeallocateFastShardDevices(env, "test_s3", shardTabletId));
+        UNIT_ASSERT_VALUES_EQUAL("test_s2,test_s3", GetDiskIds(env));
+
+        // Devices allocated for a filesystem that is not a fast shard are
+        // released.
+        const ui64 mainTabletId = env.Service.GetFileStoreInfo("test")
+            ->Record.GetFileStore().GetMainTabletId();
+        env.DiskRegistry->Disks.try_emplace(
+            "test",
+            "test",
+            mainTabletId,
+            "cloud",
+            "folder",
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+            0,   // replicaCount
+            BlocksCount,
+            "pool");
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            DeallocateFastShardDevices(env, "test", mainTabletId));
+        UNIT_ASSERT_VALUES_EQUAL("test_s2,test_s3", GetDiskIds(env));
+
+        // The destroy removes the last fast shard and fails to deallocate its
+        // devices.
+        {
+            const auto failure = FailRequest<
+                TEvDiskRegistryProxy::TEvDeallocateDevicesRequest,
+                TEvDiskRegistryProxy::TEvDeallocateDevicesResponse>(
+                env,
+                "test_s3");
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, DestroyFileStore(env, "test"));
+        }
+        UNIT_ASSERT_VALUES_EQUAL("test,test_s1", GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL("test_s3", GetDiskIds(env));
+
+        // The devices of a destroyed fast shard are released, only for its
+        // tablet.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            DeallocateFastShardDevices(env, "test_s3", shardTabletId + 1));
+        UNIT_ASSERT_VALUES_EQUAL("test_s3", GetDiskIds(env));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            DeallocateFastShardDevices(env, "test_s3", shardTabletId));
         UNIT_ASSERT_VALUES_EQUAL("", GetDiskIds(env));
     }
 }
