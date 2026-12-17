@@ -24,7 +24,7 @@ namespace {
 
 constexpr ui64 DefaultCpuThreshold = 70;
 constexpr ui64 CpuOverload = 80;
-constexpr ui64 CpuUnderload = 40;
+constexpr ui64 CpuUnderload = 10;
 constexpr TDuration InitialPullDelay = TDuration::Minutes(1);
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -732,9 +732,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 CreateVolumeStats({.DiskId = "vol0", .IsLocal = false}),
                 CreateVolumeStats({.DiskId = "vol1", .IsLocal = false})};
 
-            state.UpdateVolumeStats(vols, perfMap, 40, now);
+            state.UpdateVolumeStats(vols, perfMap, CpuUnderload, now);
             now += storageConfig->GetInitialPullDelay();
-            state.UpdateVolumeStats(vols, std::move(perfMap), 40, now);
+            state.UpdateVolumeStats(vols, perfMap, CpuUnderload, now);
 
             UNIT_ASSERT(!state.GetVolumeToPush());
             UNIT_ASSERT(!state.GetVolumeToPull());
@@ -1032,10 +1032,10 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldRespectCpuLackHysteresis)
+    static void TestCpuLackHysteresis(
+        NProto::TStorageServiceConfig config,
+        ui64 pullThreshold)
     {
-        NProto::TStorageServiceConfig config;
-        config.SetCpuLackThresholdDelta(5);
         TVolumeBalancerStateTestEnv env = {
             CreateStorageConfig(
                 NProto::PREEMPTION_MOVE_MOST_HEAVY,
@@ -1057,11 +1057,23 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             UNIT_ASSERT_VALUES_EQUAL_C(pull, env.GetVolumeToPull(), cpuLack);
         };
 
-        check(70, "local", "");
-        check(69, "", "");
-        check(65, "", "");
-        check(64, "", "remote");
-        check(65, "", "");
+        check(DefaultCpuThreshold, "local", "");
+        check(DefaultCpuThreshold - 1, "", "");
+        check(pullThreshold, "", "");
+        check(pullThreshold - 1, "", "remote");
+        check(pullThreshold, "", "");
+    }
+
+    Y_UNIT_TEST(ShouldRespectDefaultCpuLackHysteresis)
+    {
+        TestCpuLackHysteresis({}, /*pullThreshold=*/20);
+    }
+
+    Y_UNIT_TEST(ShouldRespectCpuLackHysteresis)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetCpuLackThresholdDelta(5);
+        TestCpuLackHysteresis(std::move(config), /*pullThreshold=*/65);
     }
 
     Y_UNIT_TEST(ShouldHandleDeltaExceedingCpuLackThreshold)
