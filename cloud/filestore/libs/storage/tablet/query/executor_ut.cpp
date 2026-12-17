@@ -188,6 +188,29 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
         UNIT_ASSERT_VALUES_EQUAL(0, *bound.Query.Limit);
     }
 
+    Y_UNIT_TEST(ShouldRecordColumnPositionsInPredicates)
+    {
+        auto result =
+            BindQuery("SELECT Name FROM NodeRefs WHERE ChildId = NodeId");
+        UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
+        const auto bound = result.ExtractResult();
+        UNIT_ASSERT(bound.Query.Where);
+
+        const auto& node =
+            std::get<TBinaryOperatorNode>(bound.Query.Where->Node);
+        const auto& equal = std::get<TEqualPredicate>(node.Operator);
+        UNIT_ASSERT_VALUES_EQUAL(
+            bound.Columns.at("ChildId").IndexInReadColumnIds,
+            equal.IndexInReadColumnIds);
+        UNIT_ASSERT_VALUES_EQUAL(1, equal.IndexInReadColumnIds);
+
+        const auto& other = std::get<TColumnRef>(equal.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            bound.Columns.at("NodeId").IndexInReadColumnIds,
+            other.IndexInReadColumnIds);
+        UNIT_ASSERT_VALUES_EQUAL(2, other.IndexInReadColumnIds);
+    }
+
     Y_UNIT_TEST(ShouldExpandStarInColumnIdOrder)
     {
         auto result = BindQuery("SELECT * FROM NodeRefs");

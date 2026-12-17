@@ -17,6 +17,7 @@ namespace NCloud::NFileStore::NStorage::NQuery {
 struct TColumnRef
 {
     TString Name;
+    size_t IndexInReadColumnIds = 0;
 };
 
 using TValue = std::variant<ui64, TString, TColumnRef>;
@@ -24,6 +25,7 @@ using TValue = std::variant<ui64, TString, TColumnRef>;
 struct TPredicateBase
 {
     TString Column;
+    size_t IndexInReadColumnIds = 0;
 };
 
 struct TSingleValuePredicate : TPredicateBase

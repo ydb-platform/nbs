@@ -103,7 +103,7 @@ public:
         return boundColumn;
     }
 
-    bool ValidateValue(NScheme::TTypeId type, const TValue& value)
+    bool ValidateValue(NScheme::TTypeId type, TValue& value)
     {
         if (!IsSupportedNumericType(type) && type != NScheme::NTypeIds::String)
         {
@@ -129,11 +129,13 @@ public:
             return true;
         }
 
-        const auto other = Resolve(std::get<TColumnRef>(value).Name);
+        auto& columnRef = std::get<TColumnRef>(value);
+        const auto other = Resolve(columnRef.Name);
         if (HasError(other.GetError())) {
             Error = other.GetError();
             return false;
         }
+        columnRef.IndexInReadColumnIds = other.GetResult().IndexInReadColumnIds;
         const auto otherType = other.GetResult().Type.GetTypeId();
         if (type != otherType && !(IsSupportedNumericType(type) &&
                                    IsSupportedNumericType(otherType)))
@@ -144,13 +146,15 @@ public:
     }
 
     template <typename TPredicate>
-    bool ValidatePredicate(const TPredicate& predicate)
+    bool ValidatePredicate(TPredicate& predicate)
     {
         const auto column = Resolve(predicate.Column);
         if (HasError(column.GetError())) {
             Error = column.GetError();
             return false;
         }
+        predicate.IndexInReadColumnIds =
+            column.GetResult().IndexInReadColumnIds;
         const auto type = column.GetResult().Type.GetTypeId();
         if constexpr (std::is_same_v<TPredicate, TSubstrPredicate>) {
             if (type != NScheme::NTypeIds::String) {
@@ -160,18 +164,20 @@ public:
         return ValidateValue(type, predicate.Value);
     }
 
-    bool ValidatePredicate(const TInPredicate& predicate)
+    bool ValidatePredicate(TInPredicate& predicate)
     {
         const auto column = Resolve(predicate.Column);
         if (HasError(column.GetError())) {
             Error = column.GetError();
             return false;
         }
+        predicate.IndexInReadColumnIds =
+            column.GetResult().IndexInReadColumnIds;
         const auto type = column.GetResult().Type.GetTypeId();
         if (predicate.Values.empty()) {
             return Fail("IN requires at least one value");
         }
-        for (const auto& value: predicate.Values) {
+        for (auto& value: predicate.Values) {
             if (!ValidateValue(type, value)) {
                 return false;
             }
@@ -179,7 +185,7 @@ public:
         return true;
     }
 
-    bool ValidatePredicate(const TLogicalExpression& logical)
+    bool ValidatePredicate(TLogicalExpression& logical)
     {
         if (!logical.Left || !logical.Right) {
             return Fail("Logical expression requires two operands");
@@ -187,26 +193,28 @@ public:
         return Validate(*logical.Left) && Validate(*logical.Right);
     }
 
-    bool ValidateNode(const TBinaryOperatorNode& binary)
+    bool ValidateNode(TBinaryOperatorNode& binary)
     {
         return std::visit(
-            [this](const auto& predicate)
+            [this](auto& predicate)
             { return ValidatePredicate(predicate); },
             binary.Operator);
     }
 
-    bool ValidateNode(const TMultiOperatorNode& multi)
+    bool ValidateNode(TMultiOperatorNode& multi)
     {
         return std::visit(
-            [this](const auto& predicate)
+            [this](auto& predicate)
             { return ValidatePredicate(predicate); },
             multi.Operator);
     }
 
-    bool Validate(const TExpression& expression)
+    // Checks the expression and records the row position of every column it
+    // references, so that the evaluator does not look columns up by name.
+    bool Validate(TExpression& expression)
     {
         return std::visit(
-            [this](const auto& node) { return ValidateNode(node); },
+            [this](auto& node) { return ValidateNode(node); },
             expression.Node);
     }
 };
@@ -238,19 +246,12 @@ TQueryValue ReadValue(const TCell& cell, NScheme::TTypeInfo type)
 class TEvaluator
 {
 private:
-    const TBoundSelect& Bound;
     const TVector<TQueryValue>& Row;
 
 public:
-    TEvaluator(const TBoundSelect& bound, const TVector<TQueryValue>& row)
-        : Bound(bound)
-        , Row(row)
+    explicit TEvaluator(const TVector<TQueryValue>& row)
+        : Row(row)
     {}
-
-    const TQueryValue& GetColumnValue(const TString& name) const
-    {
-        return Row[Bound.Columns.at(name).IndexInReadColumnIds];
-    }
 
     TQueryValue ResolveValue(ui64 value) const
     {
@@ -264,7 +265,7 @@ public:
 
     TQueryValue ResolveValue(const TColumnRef& column) const
     {
-        return GetColumnValue(column.Name);
+        return Row[column.IndexInReadColumnIds];
     }
 
     TQueryValue EvaluateValue(const TValue& value) const
@@ -277,7 +278,7 @@ public:
     template <typename TPredicate>
     bool EvaluatePredicate(const TPredicate& predicate) const
     {
-        const auto& left = GetColumnValue(predicate.Column);
+        const auto& left = Row[predicate.IndexInReadColumnIds];
         const auto right = EvaluateValue(predicate.Value);
 
         // Currently we don't support IS NULL comparisons
@@ -311,7 +312,7 @@ public:
 
     bool EvaluatePredicate(const TInPredicate& predicate) const
     {
-        const auto& left = GetColumnValue(predicate.Column);
+        const auto& left = Row[predicate.IndexInReadColumnIds];
         if (std::holds_alternative<std::monostate>(left)) {
             return false;
         }
@@ -396,7 +397,7 @@ TResultOrError<TQueryResult> Execute(
     auto iterator = db.IterateRange(query.TableId, {}, query.ReadColumnIds);
     TVector<TQueryValue> row;
     row.reserve(query.ReadColumnIds.size());
-    TEvaluator evaluator(query, row);
+    TEvaluator evaluator(row);
 
     while (output.Rows.size() < limit) {
         const auto ready = iterator->Next(ENext::Data);
