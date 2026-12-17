@@ -20,7 +20,7 @@ struct TBlobCompressionStats
 {
     ui64 UncompressedBytes = 0;
     // bytes which are stored for UncompressedBytes
-    ui64 CompressedBytes = 0;
+    ui64 CompressedBytesWritten = 0;
     // the same if every chunk which shrinks was stored compressed
     ui64 CompressedBytesCalculated = 0;
     ui64 ZeroBytes = 0;

@@ -91,10 +91,10 @@ TEST(TCompressedBlobWriteTest, ShouldMeasureBlobCompression)
     const auto error = MeasureBlobCompression(config, data, stats);
     EXPECT_FALSE(HasError(error)) << FormatError(error);
     EXPECT_EQ(320_KB, stats.UncompressedBytes);
-    EXPECT_GT(stats.CompressedBytes, 0u);
-    EXPECT_LT(stats.CompressedBytes, 160_KB);
+    EXPECT_GT(stats.CompressedBytesWritten, 0u);
+    EXPECT_LT(stats.CompressedBytesWritten, 160_KB);
     EXPECT_EQ(64_KB, stats.ZeroBytes);
-    EXPECT_EQ(stats.CompressedBytes, stats.CompressedBytesCalculated);
+    EXPECT_EQ(stats.CompressedBytesWritten, stats.CompressedBytesCalculated);
 }
 
 TEST(TCompressedBlobWriteTest, ShouldFailToMeasureWithUnknownCodec)
@@ -106,7 +106,7 @@ TEST(TCompressedBlobWriteTest, ShouldFailToMeasureWithUnknownCodec)
         MeasureBlobCompression(TBlobCompressionConfig(), data, stats);
     EXPECT_EQ(E_ARGUMENT, error.GetCode());
     EXPECT_EQ(0u, stats.UncompressedBytes);
-    EXPECT_EQ(0u, stats.CompressedBytes);
+    EXPECT_EQ(0u, stats.CompressedBytesWritten);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

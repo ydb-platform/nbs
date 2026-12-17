@@ -49,7 +49,7 @@ NProto::TError MeasureBlobCompression(
         EstimateCompressedSize(*codec.GetResult(), data, config.ChunkSize);
 
     stats.UncompressedBytes += data.size();
-    stats.CompressedBytes += compressedSize;
+    stats.CompressedBytesWritten += compressedSize;
     stats.CompressedBytesCalculated += compressedSize;
     stats.ZeroBytes += Count(data, '\0');
 

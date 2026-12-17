@@ -280,7 +280,7 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
             } else if (blob.BlobId.GetHash()
                     % Config->GetBlobCompressionRate() == 0)
             {
-                // TODO (#8547) split measurements and real compression
+                // TODO(#8547): split measurements and real compression
                 MeasureCompression(ctx, blobContent);
             }
         }
@@ -336,10 +336,10 @@ void TCompactionActor::CompressBlob(
         config.MinSavingsPercent);
 
     CompressionStats.UncompressedBytes += blobContent.size();
-    CompressionStats.CompressedBytes +=
+    CompressionStats.CompressedBytesWritten +=
         keepCompressed ? compressed.Content.size() : blobContent.size();
     CompressionStats.CompressedBytesCalculated += calculatedSize;
-    // TODO (#8547) split measurements and real compression
+    // TODO(#8547): split measurements and real compression
     if (Config->GetBlobCompressionRate() == 1) {
         CompressionStats.ZeroBytes += Count(blobContent, '\0');
     }
@@ -1031,7 +1031,7 @@ void TIndexTabletActor::HandleCompactionCompleted(
         compressionStats.UncompressedBytes,
         std::memory_order_relaxed);
     Metrics->CompressedBytesWritten.fetch_add(
-        compressionStats.CompressedBytes,
+        compressionStats.CompressedBytesWritten,
         std::memory_order_relaxed);
     Metrics->CompressedBytesCalculated.fetch_add(
         compressionStats.CompressedBytesCalculated,
