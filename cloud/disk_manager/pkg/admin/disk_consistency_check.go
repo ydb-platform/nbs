@@ -37,7 +37,7 @@ const (
 
 type diskConsistencyNBSClient interface {
 	List(context.Context) ([]string, error)
-	DescribeExact(context.Context, string) (nbs.DiskParams, error)
+	DescribeWithoutCopyFallback(context.Context, string) (nbs.DiskParams, error)
 }
 
 type diskConsistencyDisk struct {
@@ -279,7 +279,7 @@ func describeDisksForConsistency(
 				if ctx.Err() != nil {
 					return
 				}
-				_, err := nbsClient.DescribeExact(ctx, id)
+				_, err := nbsClient.DescribeWithoutCopyFallback(ctx, id)
 				// Drain completed calls even after cancellation to preserve their results.
 				results <- description{id: id, err: err}
 			}

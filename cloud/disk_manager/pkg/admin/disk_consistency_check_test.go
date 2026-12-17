@@ -32,7 +32,7 @@ func (s diskConsistencyNBSStub) List(ctx context.Context) ([]string, error) {
 	return s.list(ctx)
 }
 
-func (s diskConsistencyNBSStub) DescribeExact(
+func (s diskConsistencyNBSStub) DescribeWithoutCopyFallback(
 	ctx context.Context,
 	diskID string,
 ) (nbs.DiskParams, error) {
