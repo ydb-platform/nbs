@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    recovery.go
     disk_service.go
     image_service.go
     interceptor.go
@@ -37,6 +38,7 @@ RECURSE_FOR_TESTS(
     with_broken_checkpoints_test
     with_broken_checkpoints_nemesis_test
     without_shadow_disks_test
+    recovery_test
     snapshot_service_nemesis_test
     snapshot_service_test
     testcommon

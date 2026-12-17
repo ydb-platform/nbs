@@ -23,6 +23,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    register_recovery_test.go
     acquire_base_disk_task_test.go
     configure_pool_task_test.go
     delete_base_disks_task_test.go

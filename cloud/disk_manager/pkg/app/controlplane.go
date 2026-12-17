@@ -87,6 +87,7 @@ func newGrpcServer(
 			logging.GetLogger(ctx),
 			facadeMetricsRegistry,
 			authorizer,
+			config.GetRecoveryConfig(),
 		)),
 	)
 
@@ -173,6 +174,7 @@ func registerControlplaneTasks(
 		nbsFactory,
 		disabledZones,
 		resourceStorage,
+		config.GetRecoveryConfig(),
 	)
 	if err != nil {
 		logging.Error(ctx, "Failed to register pool tasks: %v", err)
