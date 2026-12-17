@@ -162,7 +162,7 @@ struct TEvPartitionCommonPrivate
         ui32 BytesCount = 0;
         TDuration RequestTime;
         ui32 GroupId = 0;
-        bool DeadlineSeen = false;
+        std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
         std::optional<EErrorSource> ErrorSource = std::nullopt;
         ui64 BSGroupOperationId = 0;
         bool IsBackgroundRequest = false;
@@ -336,6 +336,7 @@ struct TEvPartitionCommonPrivate
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
         std::optional<EErrorSource> ErrorSource;
+        std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
 
         TWriteBlobCompleted() = default;
 
@@ -402,6 +403,7 @@ struct TEvPartitionCommonPrivate
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
         std::optional<EErrorSource> ErrorSource = std::nullopt;
+        std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
 
         TPatchBlobCompleted() = default;
 
