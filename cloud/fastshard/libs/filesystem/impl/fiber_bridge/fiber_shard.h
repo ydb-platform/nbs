@@ -188,10 +188,16 @@ private:
         TFileSystemShardStats* stats,
         bool basic) const
     {
+        auto* fiberFuture = InflightFibers.Acquire();
+        if (TearingDown.load()) {
+            InflightFibers.Remove(fiberFuture);
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
+
         auto promise = NThreading::NewPromise<NProto::TError>();
         auto future = promise.GetFuture();
 
-        auto* fiberFuture = InflightFibers.Acquire();
         int r = silk::FiberScheduler::run(
             CollectStatsFiberMain,
             TFiberShardCollectStatsParams{
@@ -311,10 +317,16 @@ public:
 
     [[nodiscard]] NThreading::TFuture<NProto::TError> Format() override
     {
+        auto* fiberFuture = InflightFibers.Acquire();
+        if (TearingDown.load()) {
+            InflightFibers.Remove(fiberFuture);
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
+
         auto promise = NThreading::NewPromise<NProto::TError>();
         auto future = promise.GetFuture();
 
-        auto* fiberFuture = InflightFibers.Acquire();
         const int r = silk::FiberScheduler::run(
             FormatFiberMain,
             TFiberShardFormatParams{.Impl = Impl, .Promise = promise},
@@ -376,10 +388,17 @@ public:
     NThreading::TFuture<ns::T##name##Response> name(                           \
         ns::T##name##Request request) override                                 \
     {                                                                          \
+        auto* fiberFuture = InflightFibers.Acquire();                          \
+        if (TearingDown.load()) {                                              \
+            InflightFibers.Remove(fiberFuture);                                \
+            ns::T##name##Response response;                                    \
+            *response.MutableError() = MakeError(E_REJECTED, "shutting down"); \
+            return NThreading::MakeFuture(response);                           \
+        }                                                                      \
+                                                                               \
         auto promise = NThreading::NewPromise<ns::T##name##Response>();        \
         auto future = promise.GetFuture();                                     \
                                                                                \
-        auto* fiberFuture = InflightFibers.Acquire();                          \
         int r = silk::FiberScheduler::run(                                     \
             name##FiberMain,                                                   \
             TFiberShard##name##Params{                                         \
