@@ -1,11 +1,21 @@
-import base64
-import time
-import json
-import subprocess as sp
-import optparse
-import re
+#!/usr/bin/env python3
 
-BLOCKSTORE_CLIENT = './blockstore-client.sh'
+import base64
+import json
+import optparse
+import os
+import re
+import subprocess as sp
+import time
+from functools import lru_cache
+from pathlib import Path
+
+EXAMPLE_DIR = Path(__file__).resolve().parent
+CELLS_CONFIG = Path('nbs/nbs-cells.txt')
+CLIENTS = {
+    'cell-1': './blockstore-client.sh',
+    'cell-2': './blockstore-client_cell2.sh',
+}
 NO_ENCRYPTION = 0
 ENCRYPTION_AES_XTS = 1
 E_NOT_FOUND = 0x80000006
@@ -37,28 +47,58 @@ MEDIA_KIND_IDS = {
 
 def parse_args():
     parser = optparse.OptionParser()
-    parser.add_option('--disk-id')
+    parser.add_option('--disk-id', help='Logical ID of the source disk')
+    parser.add_option(
+        '--target-cell-id', type='choice', choices=list(CLIENTS),
+        help='Destination cell (cell-1 or cell-2). Defaults to the source cell',
+    )
     parser.add_option('--new-type')
     parser.add_option(
         '--full-copy', default=False, action='store_true',
         help='Copy all blocks into a target without a base disk',
     )
-    parser.add_option('--apply', default=False, action='store_true')
-    return parser.parse_args()
+    parser.add_option(
+        '--apply', default=False, action='store_true',
+        help='Start the transfer. NBS deletes the source after handover.',
+    )
+    opts, args = parser.parse_args()
+    if not opts.disk_id:
+        parser.error('--disk-id is required')
+    if opts.target_cell_id and not CELLS_CONFIG.is_file():
+        parser.error(f'Missing {CELLS_CONFIG}. Run prepare_cells.py from example/')
+    return opts, args
+
+
+@lru_cache(maxsize=1)
+def local_cell_id():
+    # A standalone example can still copy locally without a cells config.
+    if not CELLS_CONFIG.is_file():
+        return os.environ.get('NBS_CELL', 'cell-1')
+
+    # prepare_cells.py indents the peer's CellId inside the Cells block.
+    match = re.search(r'^CellId:\s*"([^"]+)"', CELLS_CONFIG.read_text(), re.MULTILINE)
+    if not match or match[1] not in CLIENTS:
+        raise RuntimeError(f'Cannot determine the local cell from {CELLS_CONFIG}')
+    return match[1]
 
 
 def exec(cmd, request=None):
+    # run-cell2.sh sets a port override that belongs only to its own cell.
+    env = os.environ.copy()
+    if cmd[0] != CLIENTS[local_cell_id()]:
+        env.pop('NBS_CLIENT_PORT', None)
     result = sp.run(
-        cmd, input=request, stdout=sp.PIPE, stderr=sp.STDOUT, encoding='utf-8')
+        cmd, cwd=EXAMPLE_DIR, env=env, input=request,
+        stdout=sp.PIPE, stderr=sp.STDOUT, encoding='utf-8')
     if result.returncode != 0:
         raise RuntimeError(
             f'Command failed with exit code {result.returncode}: {result.stdout}')
     return result.stdout
 
 
-def execAction(action, input):
+def execAction(cell_id, action, input):
     cmd = [
-        BLOCKSTORE_CLIENT,
+        CLIENTS[cell_id],
         'ExecuteAction',
         '--action={}'.format(action),
         '--input-bytes={}'.format(json.dumps(input))
@@ -79,9 +119,9 @@ def translate_media_kind(media_kind):
     return MEDIA_KINDS[media_kind]
 
 
-def describe_disk(opts):
-    input = {"DiskId": opts.disk_id, "ExactDiskIdMatch": False}
-    return execAction('DescribeVolume', input)
+def describe_disk(cell_id, disk_id):
+    input = {"DiskId": disk_id, "ExactDiskIdMatch": False}
+    return execAction(cell_id, 'DescribeVolume', input)
 
 
 def get_disk_info(described_disk):
@@ -117,8 +157,12 @@ def get_disk_info(described_disk):
 def make_copy_info(volume, opts):
     copy = volume.copy()
 
+    copy["cellId"] = opts.target_cell_id or volume["cellId"]
     diskId = volume["diskId"]
-    if diskId.endswith("-copy"):
+    if copy["cellId"] != volume["cellId"]:
+        # Describe may resolve a logical ID to its physical -copy volume.
+        diskId = opts.disk_id
+    elif diskId.endswith("-copy"):
         diskId = volume["diskId"][:-5]
     else:
         diskId += "-copy"
@@ -139,21 +183,21 @@ def read_proto_response_code(response):
     return int(match.group(1)) if match else 0
 
 
-def require_fresh_target(disk_id):
-    # CreateVolume may reuse an existing disk and report success.
-    request = (
-        'Headers { ExactDiskIdMatch: true }\n'
-        f'DiskId: {json.dumps(disk_id)}\n'
-    )
+def require_fresh_target(dst, cross_cell):
+    disk_id = dst["diskId"]
+    # In another cell both L and L-copy must be free. In the same cell
+    # looking up L by alias could find our own source L-copy.
+    headers = '' if cross_cell else 'Headers { ExactDiskIdMatch: true }\n'
+    request = headers + f'DiskId: {json.dumps(disk_id)}\n'
     response = exec(
-        [BLOCKSTORE_CLIENT, 'DescribeVolume', '--proto', '--verbose', 'error'],
+        [CLIENTS[dst["cellId"]], 'DescribeVolume', '--proto', '--verbose', 'error'],
         request,
     )
     code = read_proto_response_code(response)
     if code in (E_NOT_FOUND, SCHEME_PATH_DOES_NOT_EXIST):
         return
     if code == 0:
-        raise RuntimeError(f'Destination disk {disk_id} already exists')
+        raise RuntimeError(f'Destination disk {dst["cellId"]}/{disk_id} already exists')
     raise RuntimeError(f'Could not verify destination disk {disk_id}: {response}')
 
 
@@ -196,7 +240,7 @@ def create_disk(dst, tags, apply, source_encryption):
             int(dst["placementPartitionIndex"]),
         ))
 
-    cmd = [BLOCKSTORE_CLIENT, 'CreateVolume']
+    cmd = [CLIENTS[dst["cellId"]], 'CreateVolume']
     if mode == NO_ENCRYPTION:
         cmd.extend(f'--{flag}={value}' for _, flag, value in fields)
         print(cmd)
@@ -229,7 +273,7 @@ def create_disk(dst, tags, apply, source_encryption):
         raise RuntimeError(f'CreateVolume failed for {dst["diskId"]}: {response}')
 
     # CreateVolume may reuse an existing disk without comparing encryption.
-    actual = execAction('DescribeVolume', {
+    actual = execAction(dst["cellId"], 'DescribeVolume', {
         "DiskId": dst["diskId"], "ExactDiskIdMatch": True,
     })["VolumeConfig"].get("EncryptionDesc", {})
     if actual.get("Mode") != ENCRYPTION_AES_XTS:
@@ -239,15 +283,28 @@ def create_disk(dst, tags, apply, source_encryption):
 
 
 def copy_disk(src, dst, opts, source_encryption):
-    tags = "source-disk-id={}".format(src["diskId"])
-    create_disk(dst, tags, opts.apply, source_encryption)
-
+    source_id = src["diskId"]
     link_cmd = [
-        BLOCKSTORE_CLIENT,
+        CLIENTS[src["cellId"]],
         'CreateVolumeLink',
         '--leader-disk-id={}'.format(src["diskId"]),
-        '--follower-disk-id={}'.format(dst["diskId"])
+        '--follower-disk-id={}'.format(dst["diskId"]),
     ]
+    cross_cell = src["cellId"] != dst["cellId"]
+    if cross_cell:
+        source_id = f'{src["cellId"]}/{source_id}'
+        link_cmd.append(f'--follower-cell-id={dst["cellId"]}')
+
+    if opts.apply:
+        # Older clients cannot link a remote target. Check before creating it.
+        if cross_cell:
+            help_text = exec([CLIENTS[src["cellId"]], 'CreateVolumeLink', '--help'])
+            if '--follower-cell-id' not in help_text:
+                raise RuntimeError('CreateVolumeLink requires --follower-cell-id support')
+        if cross_cell or "baseDiskId" in dst:
+            require_fresh_target(dst, cross_cell)
+
+    create_disk(dst, f'source-disk-id={source_id}', opts.apply, source_encryption)
     print(link_cmd)
     if opts.apply:
         exec(link_cmd)
@@ -255,8 +312,10 @@ def copy_disk(src, dst, opts, source_encryption):
 
 def get_link_status(src, dst):
     input = {"LeaderDiskId": src["diskId"], "FollowerDiskId": dst["diskId"]}
+    if src["cellId"] != dst["cellId"]:
+        input.update(LeaderCellId=src["cellId"], FollowerCellId=dst["cellId"])
     while True:
-        status = execAction('GetLinkStatus', input)
+        status = execAction(src["cellId"], 'GetLinkStatus', input)
         print(status)
 
         if status["Status"] == "LINK_STATUS_COMPLETED" \
@@ -267,9 +326,11 @@ def get_link_status(src, dst):
 
 
 def main(opts):
-    described_disk = describe_disk(opts)
+    cell_id = local_cell_id()
+    described_disk = describe_disk(cell_id, opts.disk_id)
     config = described_disk["VolumeConfig"]
     src = get_disk_info(described_disk)
+    src["cellId"] = cell_id
     dst = make_copy_info(src, opts)
 
     base_disk_id = config.get("BaseDiskId")
@@ -284,8 +345,6 @@ def main(opts):
             raise ValueError('Overlay copying requires SSD, HDD or Hybrid volumes')
 
         dst.update(baseDiskId=base_disk_id, baseDiskCheckpointId=base_checkpoint_id)
-        if opts.apply:
-            require_fresh_target(dst["diskId"])
 
     print(src)
     print(dst)
