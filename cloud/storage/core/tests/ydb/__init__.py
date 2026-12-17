@@ -178,6 +178,7 @@ class Ydb:
                 {})
             ic_config["enable_external_data_channel"] = enable_external_data_channel
             ic_config["use_rdma"] = use_ic_rdma
+            ic_config["rdma_interface"] = "eth0"
 
         cluster = kikimr_cluster_factory(configurator=configurator)
         cluster.start()

@@ -352,6 +352,7 @@ class FilestoreDaemonConfigGenerator:
                 ic_config = TInterconnectConfig()
                 ic_config.EnableExternalDataChannel = self.__enable_external_data_channel
                 ic_config.UseRdma = self.__use_ic_rdma
+                ic_config.RdmaInterface = "eth0"
                 self.__proto_configs["ic.txt"] = ic_config
             if self.__bs_failure_probability:
                 self.__proto_configs["bs.txt"] = self.__generate_bs_txt(self.__bs_failure_probability)
