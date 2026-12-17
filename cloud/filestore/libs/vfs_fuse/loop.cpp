@@ -1094,12 +1094,15 @@ private:
 
             SessionId = response.GetSession().GetSessionId();
 
+            const bool hasPersistentStatePath =
+                !Config->GetPersistentStateDirectoryPath().empty();
+
             // The state files are kept under the filesystem id returned by
             // CreateSession rather than the requested one: the latter may be
             // an alias, which the storage service resolves upon session
             // creation.
             THandleOpsQueuePtr handleOpsQueue;
-            if (Config->GetHandleOpsQueuePath()) {
+            if (hasPersistentStatePath) {
                 auto hasState = PersistentState->HasHandleOpsQueueState(
                     FileSystemConfig->GetFileSystemId(),
                     SessionId);
@@ -1153,12 +1156,12 @@ private:
             } else if (ShouldCreateHandleOpsQueue(*FileSystemConfig)) {
                 ReportHandleOpsQueueCreatingOrDeletingError(Sprintf(
                     "[f:%s][c:%s] Error initializing HandleOpsQueue: "
-                    "HandleOpsQueuePath is not set",
+                    "PersistentStateDirectoryPath is not set",
                     Config->GetFileSystemId().Quote().c_str(),
                     Config->GetClientId().Quote().c_str()));
             }
 
-            if (Config->GetWriteBackCachePath()) {
+            if (hasPersistentStatePath) {
                 auto hasState = PersistentState->HasWriteBackCacheState(
                     FileSystemConfig->GetFileSystemId(),
                     SessionId);
@@ -1207,7 +1210,7 @@ private:
             } else if (FileSystemConfig->GetServerWriteBackCacheEnabled()) {
                 ReportWriteBackCacheCreatingOrDeletingError(Sprintf(
                     "[f:%s][c:%s] Error initializing WriteBackCache: "
-                    "WriteBackCachePath is not set",
+                    "PersistentStateDirectoryPath is not set",
                     Config->GetFileSystemId().Quote().c_str(),
                     Config->GetClientId().Quote().c_str()));
             }
@@ -1264,7 +1267,7 @@ private:
 
             IDirectoryHandleStorageStatsPtr directoryHandleStorageStats;
             TDirectoryHandleStoragePtr directoryHandleStorage;
-            if (Config->GetDirectoryHandlesStoragePath()) {
+            if (hasPersistentStatePath) {
                 if (FileSystemConfig->GetDirectoryHandlesStorageEnabled()) {
                     auto result =
                         PersistentState->AcquireDirectoryHandleStorageStateFile(
@@ -1329,7 +1332,7 @@ private:
             } else if (FileSystemConfig->GetDirectoryHandlesStorageEnabled()) {
                 STORAGE_ERROR(
                     "[f:%s][c:%s] Error initializing "
-                    "DirectoryHandleStorage: DirectoryHandlesStoragePath "
+                    "DirectoryHandleStorage: PersistentStateDirectoryPath "
                     "is not set",
                     Config->GetFileSystemId().Quote().c_str(),
                     Config->GetClientId().Quote().c_str());

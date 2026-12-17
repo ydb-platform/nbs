@@ -75,6 +75,7 @@
 #include <util/generic/map.h>
 #include <util/generic/overloaded.h>
 #include <util/generic/strbuf.h>
+#include <util/generic/yexception.h>
 #include <util/stream/file.h>
 #include <util/string/builder.h>
 #include <util/system/fs.h>
@@ -338,6 +339,41 @@ IFileIOServicePtr CreateFileIOService(const TLocalFileStoreConfig& config)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TString ResolvePersistentStateDirectoryPath(const TVhostServiceConfig& config)
+{
+    const TString persistentStateDirectoryPath =
+        config.GetPersistentStateDirectoryPath();
+    const TString handleOpsQueuePath = config.GetHandleOpsQueuePath();
+    const TString writeBackCachePath = config.GetWriteBackCachePath();
+    const TString directoryHandlesStoragePath =
+        config.GetDirectoryHandlesStoragePath();
+
+    TString result = persistentStateDirectoryPath;
+    for (const auto* path:
+         {&handleOpsQueuePath,
+          &writeBackCachePath,
+          &directoryHandlesStoragePath})
+    {
+        if (path->empty()) {
+            continue;
+        }
+        if (!result.empty() && result != *path) {
+            ythrow yexception()
+                << "Persistent state paths differ: "
+                   "PersistentStateDirectoryPath="
+                << persistentStateDirectoryPath.Quote()
+                << ", HandleOpsQueuePath=" << handleOpsQueuePath.Quote()
+                << ", WriteBackCachePath=" << writeBackCachePath.Quote()
+                << ", DirectoryHandlesStoragePath="
+                << directoryHandlesStoragePath.Quote();
+        }
+        result = *path;
+    }
+    return result;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TBootstrapVhost::TBootstrapVhost(
         std::shared_ptr<NKikimr::TModuleFactories> kikimrFactories,
         TVhostModuleFactoriesPtr vhostFactories)
@@ -598,17 +634,16 @@ void TBootstrapVhost::InitEndpoints()
     // The per-session sizes of the components are what their state files
     // are created with and what a new file is assumed to add to the total
     const auto& vhostConfig = *Configs->VhostServiceConfig;
+    const TString persistentStateDirectoryPath =
+        ResolvePersistentStateDirectoryPath(vhostConfig);
     auto persistentState = NFuse::CreatePersistentStateManager({
-        .HandleOpsQueueBasePath = vhostConfig.GetHandleOpsQueuePath(),
+        .PersistentStateDirectoryPath = persistentStateDirectoryPath,
         .HandleOpsQueueTotalSizeLimit =
             vhostConfig.GetHandleOpsQueueTotalSizeLimit(),
-        .WriteBackCacheBasePath = vhostConfig.GetWriteBackCachePath(),
         .WriteBackCacheMinStateFileSize =
             vhostConfig.GetWriteBackCacheMinStateFileSize(),
         .WriteBackCacheTotalSizeLimit =
             vhostConfig.GetWriteBackCacheTotalSizeLimit(),
-        .DirectoryHandlesStorageBasePath =
-            vhostConfig.GetDirectoryHandlesStoragePath(),
     });
 
     EndpointListener = NVhost::CreateEndpointListener(
@@ -626,13 +661,12 @@ void TBootstrapVhost::InitEndpoints()
             ProfileLog,
             std::move(persistentState),
             MultiFileSystemEventHandler),
+        persistentStateDirectoryPath,
         THandleOpsQueueConfig{
-            .PathPrefix = Configs->VhostServiceConfig->GetHandleOpsQueuePath(),
             .StateFileSize =
                 Configs->VhostServiceConfig->GetHandleOpsQueueSize(),
         },
         TWriteBackCacheConfig{
-            .PathPrefix = Configs->VhostServiceConfig->GetWriteBackCachePath(),
             .AutomaticFlushPeriod =
                 Configs->VhostServiceConfig
                     ->GetWriteBackCacheAutomaticFlushPeriod(),
@@ -654,8 +688,6 @@ void TBootstrapVhost::InitEndpoints()
                 Configs->VhostServiceConfig->GetWriteBackCacheLockMethod(),
         },
         TDirectoryHandleStorageConfig{
-            .PathPrefix =
-                Configs->VhostServiceConfig->GetDirectoryHandlesStoragePath(),
             .InitialDataSize = Configs->VhostServiceConfig
                                    ->GetDirectoryHandlesInitialDataSize(),
             .MaxDataAreaStepSize =

@@ -79,7 +79,7 @@ struct TBootstrap
 
     NThreading::TPromise<void> StopTriggered = NThreading::NewPromise<void>();
 
-    TString DirectoryHandleStoragePath;
+    TString PersistentStateDirectoryPath;
 
     TBootstrap(
         ITimerPtr timer = CreateWallClockTimer(),
@@ -184,14 +184,12 @@ struct TBootstrap
         proto.SetDebug(true);
         proto.SetSocketPath(SocketPath);
         proto.SetFileSystemId(FileSystemId);
-        // Keep the path configured to allow restoring
-        // an existing HandleOpsQueue.
-        proto.SetHandleOpsQueuePath(TempDir.Path() / "HandleOpsQueue");
+        // Keep the path configured to allow restoring the existing state
+        // files, even of the components which are disabled
+        proto.SetPersistentStateDirectoryPath(
+            TempDir.Path() / "PersistentState");
         proto.SetHandleOpsQueueSize(handleOpsQueueStateFileSize);
 
-        proto.SetDirectoryHandlesStoragePath(
-            TempDir.Path() / "DirectoryHandles");
-        DirectoryHandleStoragePath = proto.GetDirectoryHandlesStoragePath();
         if (featuresConfig.GetDirectoryHandlesStorageEnabled()) {
             if (directoryHandlesInitialDataSize) {
                 proto.SetDirectoryHandlesInitialDataSize(
@@ -203,18 +201,14 @@ struct TBootstrap
             }
         }
 
-        // WriteBackCache should be configured even if it is disabled
-        proto.SetWriteBackCachePath(TempDir.Path() / "WriteBackCache");
         proto.SetWriteBackCacheAutomaticFlushPeriod(
             writeBackCacheAutomaticFlushPeriodMs);
 
         auto config = std::make_shared<NVFS::TVFSConfig>(std::move(proto));
+        PersistentStateDirectoryPath = config->GetPersistentStateDirectoryPath();
         if (!persistentStateManager) {
             persistentStateManager = CreatePersistentStateManager({
-                .HandleOpsQueueBasePath = config->GetHandleOpsQueuePath(),
-                .WriteBackCacheBasePath = config->GetWriteBackCachePath(),
-                .DirectoryHandlesStorageBasePath =
-                    config->GetDirectoryHandlesStoragePath(),
+                .PersistentStateDirectoryPath = PersistentStateDirectoryPath,
             });
         }
 

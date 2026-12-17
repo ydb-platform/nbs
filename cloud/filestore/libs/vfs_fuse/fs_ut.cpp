@@ -1326,7 +1326,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 bootstrap.Stop();
             };
 
-            pathToCache = TFsPath(bootstrap.DirectoryHandleStoragePath) /
+            pathToCache = TFsPath(bootstrap.PersistentStateDirectoryPath) /
                           FileSystemId / sessionId /
                           "directory_handles_storage";
 
@@ -1463,7 +1463,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             handleId = handle.GetValue();
 
             storagePath =
-                (TFsPath(bootstrap.DirectoryHandleStoragePath) / FileSystemId /
+                (TFsPath(bootstrap.PersistentStateDirectoryPath) / FileSystemId /
                  sessionId / "directory_handles_storage")
                     .GetPath();
 
@@ -1570,7 +1570,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             UNIT_ASSERT(read.Wait(WaitTimeout));
 
             storageFilePath =
-                (TFsPath(bootstrap.DirectoryHandleStoragePath) / FileSystemId /
+                (TFsPath(bootstrap.PersistentStateDirectoryPath) / FileSystemId /
                  sessionId / "directory_handles_storage")
                     .GetPath();
             UNIT_ASSERT(TFsPath(storageFilePath).Exists());
@@ -2026,7 +2026,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         };
 
         const TString pathToCache =
-            (TFsPath(bootstrap.DirectoryHandleStoragePath) / FileSystemId /
+            (TFsPath(bootstrap.PersistentStateDirectoryPath) / FileSystemId /
              sessionId / "directory_handles_storage")
                 .GetPath();
 
@@ -2152,7 +2152,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 bootstrap.Stop();
             };
 
-            pathToCache = TFsPath(bootstrap.DirectoryHandleStoragePath) /
+            pathToCache = TFsPath(bootstrap.PersistentStateDirectoryPath) /
                           FileSystemId / sessionId /
                           "directory_handles_storage";
 
@@ -2249,7 +2249,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 bootstrap.Stop();
             };
 
-            pathToCache = TFsPath(bootstrap.DirectoryHandleStoragePath) /
+            pathToCache = TFsPath(bootstrap.PersistentStateDirectoryPath) /
                           FileSystemId / sessionId /
                           "directory_handles_storage";
 
@@ -6524,10 +6524,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // state file at all
         const TString statePath = TempDir.Path() / "LimitedState";
         auto persistentStateManager = CreatePersistentStateManager({
-            .HandleOpsQueueBasePath = statePath,
-            .WriteBackCacheBasePath = statePath,
+            .PersistentStateDirectoryPath = statePath,
             .WriteBackCacheTotalSizeLimit = WriteBackCacheStateFileSize - 1,
-            .DirectoryHandlesStorageBasePath = statePath,
         });
 
         NProto::TFileStoreFeatures features;
@@ -6582,9 +6580,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // share one base path, as in production
         const TString statePath = TempDir.Path() / "SharedState";
         auto persistentStateManager = CreatePersistentStateManager({
-            .HandleOpsQueueBasePath = statePath,
-            .WriteBackCacheBasePath = statePath,
-            .DirectoryHandlesStorageBasePath = statePath,
+            .PersistentStateDirectoryPath = statePath,
         });
 
         NProto::TFileStoreFeatures features;
@@ -6637,6 +6633,10 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             persistentStateManager);
         auto error = bootstrap.Start();
         UNIT_ASSERT_C(!HasError(error), error.GetMessage());
+        UNIT_ASSERT(directoryHandleStoragePath.Exists());
+        const auto writeBackCachePath =
+            TFsPath(statePath) / FileSystemId / SessionId / "write_back_cache";
+        UNIT_ASSERT(writeBackCachePath.Exists());
         bootstrap.Stop();
     }
 
@@ -6808,7 +6808,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         constexpr ui64 ExistingStateFileSize = 4_MB;
         const TString statePath = TempDir.Path() / "MinimumWriteBackCacheState";
         auto persistentStateManager = CreatePersistentStateManager({
-            .WriteBackCacheBasePath = statePath,
+            .PersistentStateDirectoryPath = statePath,
             .WriteBackCacheMinStateFileSize = MinStateFileSize,
         });
 
@@ -6871,8 +6871,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 bootstrap.Stop();
             };
 
-            const auto path = TempDir.Path() / "WriteBackCache" /
-                              FileSystemId / SessionId / "write_back_cache";
+            const auto path = TempDir.Path() / "PersistentState" /
+                               FileSystemId / SessionId / "write_back_cache";
             UNIT_ASSERT_VALUES_EQUAL(
                 stateFileSize,
                 TFile(path, RdOnly).GetLength());
@@ -6907,8 +6907,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             bootstrap.Stop();
         };
 
-        const auto path = TFsPath(TempDir.Path()) / "WriteBackCache" /
-                          FileSystemId / SessionId / "write_back_cache";
+        const auto path = TFsPath(TempDir.Path()) / "PersistentState" /
+                           FileSystemId / SessionId / "write_back_cache";
 
         UNIT_ASSERT_VALUES_EQUAL(256_MB, TFile(path, RdOnly).GetLength());
     }
@@ -7082,7 +7082,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 }));
         }
 
-        auto path = TempDir.Path() / "WriteBackCache" / FileSystemId /
+        auto path = TempDir.Path() / "PersistentState" / FileSystemId /
                     SessionId / "write_back_cache";
 
         UNIT_ASSERT(path.Exists());
@@ -7386,12 +7386,12 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             return bootstrap;
         };
 
-        const auto resolvedPath = TempDir.Path() / "WriteBackCache" /
-                                  resolvedFileSystemId / sessionId /
-                                  "write_back_cache";
-        const auto requestedPath = TempDir.Path() / "WriteBackCache" /
-                                   FileSystemId / sessionId /
+        const auto resolvedPath = TempDir.Path() / "PersistentState" /
+                                   resolvedFileSystemId / sessionId /
                                    "write_back_cache";
+        const auto requestedPath = TempDir.Path() / "PersistentState" /
+                                    FileSystemId / sessionId /
+                                    "write_back_cache";
 
         {
             auto bootstrap = createBootstrap(true, writeDataCalled);
@@ -7516,7 +7516,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // and the request is stored in the persistent queue
         UNIT_ASSERT_VALUES_EQUAL(0, writeDataCalled.load());
 
-        auto path = TempDir.Path() / "WriteBackCache" / FileSystemId /
+        auto path = TempDir.Path() / "PersistentState" / FileSystemId /
                     sessionId / "write_back_cache";
 
         {

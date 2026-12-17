@@ -126,26 +126,26 @@ struct IPersistentStateManager
 
 struct TPersistentStateManagerConfig
 {
-    TString HandleOpsQueueBasePath;
+    // Directory where the state files of all the components are kept. Empty
+    // means that no component is configured.
+    TString PersistentStateDirectoryPath;
+
     // Limit of the total size of the HandleOpsQueue state files of all the
     // filesystems and sessions. 0 disables the limiting.
     ui64 HandleOpsQueueTotalSizeLimit = 0;
 
-    TString WriteBackCacheBasePath;
     ui64 WriteBackCacheMinStateFileSize = 0;
     ui64 WriteBackCacheTotalSizeLimit = 0;
-
-    TString DirectoryHandlesStorageBasePath;
 };
 
-// Creates the manager which keeps the state files under the configured base
-// paths, following the layout:
-// <basePath>/<fileSystemId>/<sessionId>/<stateFileName>
+// Creates the manager which keeps the state files under the configured
+// directory, following the layout:
+// <PersistentStateDirectoryPath>/<fileSystemId>/<sessionId>/<stateFileName>
+// The components share the session directory, telling their state files
+// apart by name.
 //
-// A component whose base path is empty is not
-// configured: acquiring its state file fails with an error and Has*State()
-// returns false for it. Different components may be configured with the same
-// base path and thus share a session directory.
+// If the directory is not set, no component is configured: acquiring a state
+// file fails with an error and Has*State() returns false.
 //
 // For HandleOpsQueue and WriteBackCache, quota accounting reserves the larger
 // of each file's known size and effective target size. The limit applies only

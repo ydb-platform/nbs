@@ -29,10 +29,8 @@ const TString SessionId = "session";
 constexpr ui64 HandleOpsQueueStateFileSize = 4_KB;
 constexpr ui64 WriteBackCacheStateFileSize = 4_KB;
 
-// In production all the components are configured with the same base path,
-// so their state files of one session live in one directory. The fixture
-// mirrors that: every manager it creates shares StatePath between the
-// components.
+// All the components keep their state files of one session in one directory
+// under StatePath.
 struct TFixture: public NUnitTest::TBaseFixture
 {
     TTempDir TempDir;
@@ -58,8 +56,6 @@ struct TFixture: public NUnitTest::TBaseFixture
             true);
     }
 
-    // In production all the components share one base path, so does every
-    // manager created here.
     // Has*State() of the interface, whose answer must not be an error
     template <typename TQuery>
     static bool HasState(TQuery query)
@@ -104,11 +100,9 @@ struct TFixture: public NUnitTest::TBaseFixture
     IPersistentStateManagerPtr CreateManager(ui64 totalSizeLimit = 0)
     {
         return CreatePersistentStateManager({
-            .HandleOpsQueueBasePath = StatePath,
+            .PersistentStateDirectoryPath = StatePath,
             .HandleOpsQueueTotalSizeLimit = totalSizeLimit,
-            .WriteBackCacheBasePath = StatePath,
             .WriteBackCacheTotalSizeLimit = totalSizeLimit,
-            .DirectoryHandlesStorageBasePath = StatePath,
         });
     }
 
@@ -489,28 +483,19 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
 
     Y_UNIT_TEST_F(ShouldReportSessionDirNotEmptyForUnknownStateFiles, TFixture)
     {
-        // A state file of a component which is not configured anymore is left
-        // in the session directory: it is not listed, so the registry knows
-        // nothing of it. Deleting the last known state file finds the
-        // directory not empty, which is worth reporting since nobody is going
-        // to clean that file up. It is not touched though.
-        TFsPath unknown;
-        {
-            auto previous = CreateManager();
-            auto result = previous->AcquireWriteBackCacheStateFile(
-                FileSystemId,
-                SessionId,
-                WriteBackCacheStateFileSize);
-            UNIT_ASSERT_C(!HasError(result), result.GetError().GetMessage());
-            unknown = result.ExtractResult().GetFilePath();
-        }
+        // A file which is not a state file of any component (e.g. one left by
+        // a newer version) is left in the session directory: it is not
+        // listed, so the registry knows nothing of it. Deleting the last known
+        // state file finds the directory not empty, which is worth reporting
+        // since nobody is going to clean that file up. It is not touched
+        // though.
+        const auto unknown =
+            SessionDir(FileSystemId, SessionId) / "unknown_state_file";
+        SessionDir(FileSystemId, SessionId).MkDirs();
+        TFile(unknown, CreateAlways | WrOnly);
         UNIT_ASSERT(unknown.Exists());
 
-        auto manager = CreatePersistentStateManager({
-            .HandleOpsQueueBasePath = StatePath,
-            // WriteBackCacheBasePath is left empty on purpose
-            .DirectoryHandlesStorageBasePath = StatePath,
-        });
+        auto manager = CreateManager();
         auto result = manager->AcquireDirectoryHandleStorageStateFile(
             FileSystemId,
             SessionId);
@@ -642,15 +627,14 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
             TFileStat(filePath.GetPath()).Size);
     }
 
-    Y_UNIT_TEST_F(ShouldFailToAcquireUnconfiguredComponent, TFixture)
+    Y_UNIT_TEST_F(ShouldFailToAcquireIfDirectoryIsNotSet, TFixture)
     {
-        auto manager = CreatePersistentStateManager({
-            .HandleOpsQueueBasePath = StatePath,
-            // WriteBackCacheBasePath is left empty on purpose
-            .DirectoryHandlesStorageBasePath = StatePath,
-        });
+        auto manager = CreatePersistentStateManager({});
 
+        UNIT_ASSERT(!HasHandleOpsQueueState(manager, FileSystemId, SessionId));
         UNIT_ASSERT(!HasWriteBackCacheState(manager, FileSystemId, SessionId));
+        UNIT_ASSERT(
+            !HasDirectoryHandleStorageState(manager, FileSystemId, SessionId));
 
         auto result = manager->AcquireWriteBackCacheStateFile(
             FileSystemId,
@@ -658,14 +642,6 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
             WriteBackCacheStateFileSize);
         UNIT_ASSERT(HasError(result));
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, result.GetError().GetCode());
-
-        // The configured components of the same manager still work.
-        auto ok =
-            manager->AcquireHandleOpsQueueStateFile(
-                FileSystemId,
-                SessionId,
-                HandleOpsQueueStateFileSize);
-        UNIT_ASSERT_C(!HasError(ok), ok.GetError().GetMessage());
     }
 
     Y_UNIT_TEST_F(ShouldFailToAcquireStateFileLockedByAnotherOwner, TFixture)
@@ -799,13 +775,13 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         auto manager = CreateManager();
         UNIT_ASSERT(HasWriteBackCacheState(manager, FileSystemId, SessionId));
 
-        // One report per component listing sharing the base path.
-        UNIT_ASSERT_VALUES_EQUAL(3, UnstatableEntryCounter->Val());
+        // One listing for all the components, hence one report.
+        UNIT_ASSERT_VALUES_EQUAL(1, UnstatableEntryCounter->Val());
 
         // The registry is initialized in one go: no relisting and no
         // repeated reports on further queries.
         UNIT_ASSERT(HasWriteBackCacheState(manager, FileSystemId, SessionId));
-        UNIT_ASSERT_VALUES_EQUAL(3, UnstatableEntryCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, UnstatableEntryCounter->Val());
     }
 
     Y_UNIT_TEST_F(ShouldReportUnlistableDirAndCarryOn, TFixture)
@@ -852,8 +828,8 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         if (enforced) {
             UNIT_ASSERT(
                 !HasWriteBackCacheState(manager, FileSystemId, "unlistable"));
-            // One report per component listing sharing the base path.
-            UNIT_ASSERT_VALUES_EQUAL(3, UnlistableDirCounter->Val());
+            // One listing for all the components, hence one report.
+            UNIT_ASSERT_VALUES_EQUAL(1, UnlistableDirCounter->Val());
         } else {
             UNIT_ASSERT(
                 HasWriteBackCacheState(manager, FileSystemId, "unlistable"));
@@ -1032,7 +1008,7 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
     Y_UNIT_TEST_F(ShouldAccountExplicitWriteBackCacheStateFileSize, TFixture)
     {
         auto manager = CreatePersistentStateManager({
-            .WriteBackCacheBasePath = StatePath,
+            .PersistentStateDirectoryPath = StatePath,
             .WriteBackCacheMinStateFileSize = 4_KB,
             .WriteBackCacheTotalSizeLimit = 12_KB,
         });
@@ -1082,7 +1058,7 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         }
 
         auto manager = CreatePersistentStateManager({
-            .WriteBackCacheBasePath = StatePath,
+            .PersistentStateDirectoryPath = StatePath,
             .WriteBackCacheMinStateFileSize = 2 * WriteBackCacheStateFileSize,
         });
         auto counter = Counters->GetCounter(
@@ -1145,7 +1121,7 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         }
 
         manager = CreatePersistentStateManager({
-            .WriteBackCacheBasePath = StatePath,
+            .PersistentStateDirectoryPath = StatePath,
             .WriteBackCacheMinStateFileSize = MinStateFileSize,
             .WriteBackCacheTotalSizeLimit = 3 * MinStateFileSize,
         });

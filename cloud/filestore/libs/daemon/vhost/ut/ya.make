@@ -5,6 +5,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/small.inc)
 SRCS(
     bootstrap_ut.cpp
     config_initializer_ut.cpp
+    persistent_state_config_ut.cpp
 )
 
 PEERDIR(
