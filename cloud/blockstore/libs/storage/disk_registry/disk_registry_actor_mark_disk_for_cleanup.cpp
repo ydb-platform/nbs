@@ -26,9 +26,10 @@ void TDiskRegistryActor::HandleMarkDiskForCleanup(
     LOG_INFO(
         ctx,
         TBlockStoreComponents::DISK_REGISTRY,
-        "%s mark disk %s for cleanup",
+        "%s mark disk %s for cleanup, external volume tablet %lu",
         LogTitle.GetWithTime().c_str(),
-        diskId.Quote().data());
+        diskId.Quote().data(),
+        msg->Record.GetExternalVolumeTabletId());
 
     ExecuteTx<TMarkDiskForCleanup>(
         ctx,

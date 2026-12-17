@@ -380,6 +380,15 @@ void DumpDiskLink(IOutputStream& out, const ui64 tabletId, const TString& diskId
         << "</a>";
 }
 
+void DumpTabletLink(IOutputStream& out, const ui64 tabletId)
+{
+    out << "<a href='../tablets?TabletID="
+        << tabletId
+        << "'>"
+        << tabletId
+        << "</a>";
+}
+
 void DumpDeviceLink(IOutputStream& out, ui64 tabletId, TStringBuf uuid)
 {
     out << "<a href='?action=dev&TabletID="
@@ -965,12 +974,19 @@ void TDiskRegistryActor::RenderDiskHtmlInfo(
             }
         }
 
-        DIV() {
-            out << "<a href='../blockstore/service?action=search&Volume="
-                << (info.MasterDiskId ? info.MasterDiskId : id)
-                << "'>"
-                << "Search this volume"
-                << "</a>";
+        if (info.ExternalVolumeTabletId) {
+            DIV() {
+                out << "External volume tablet: ";
+                DumpTabletLink(out, info.ExternalVolumeTabletId);
+            }
+        } else {
+            DIV() {
+                out << "<a href='../blockstore/service?action=search&Volume="
+                    << (info.MasterDiskId ? info.MasterDiskId : id)
+                    << "'>"
+                    << "Search this volume"
+                    << "</a>";
+            }
         }
         DIV() {
             out << "Volume kind: "
@@ -1310,6 +1326,7 @@ void TDiskRegistryActor::RenderDiskList(IOutputStream& out) const
                     TABLEH() { out << "Disk"; }
                     TABLEH() { out << "State"; }
                     TABLEH() { out << "State Timestamp"; }
+                    TABLEH() { out << "External volume tablet"; }
                 }
             }
 
@@ -1321,6 +1338,13 @@ void TDiskRegistryActor::RenderDiskList(IOutputStream& out) const
                     TABLED() { DumpDiskLink(out, TabletID(), id); }
                     TABLED() { DumpDiskState(out, diskInfo.State); }
                     TABLED() { out << diskInfo.StateTs; }
+                    TABLED() {
+                        if (diskInfo.ExternalVolumeTabletId) {
+                            DumpTabletLink(
+                                out,
+                                diskInfo.ExternalVolumeTabletId);
+                        }
+                    }
                 }
             }
         }

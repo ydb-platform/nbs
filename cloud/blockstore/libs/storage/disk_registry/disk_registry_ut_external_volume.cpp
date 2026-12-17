@@ -175,6 +175,33 @@ Y_UNIT_TEST_SUITE(TDiskRegistryExternalVolumeTest)
         UNIT_ASSERT(diskRegistry.Exists("fs"));
     }
 
+    Y_UNIT_TEST(ShouldDescribeExternalVolumeTablet)
+    {
+        auto runtime = CreateRuntime(CreateAgentConfig("agent-1", {
+            Device("dev-1", "uuid-1", "rack-1", 10_GB),
+            Device("dev-2", "uuid-2", "rack-1", 10_GB),
+        }));
+        TDiskRegistryClient diskRegistry(*runtime);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AllocateDisk(
+                diskRegistry,
+                "fs",
+                ExternalVolumeTabletId)->GetStatus());
+        diskRegistry.AllocateDisk("nbs", 10_GB);
+
+        // The disk of an external volume is described with its owner.
+        UNIT_ASSERT_VALUES_EQUAL(
+            ExternalVolumeTabletId,
+            diskRegistry.DescribeDisk("fs")->Record.GetExternalVolumeTabletId());
+
+        // The disk of an NBS volume has no owner tablet.
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            diskRegistry.DescribeDisk("nbs")->Record.GetExternalVolumeTabletId());
+    }
+
     Y_UNIT_TEST(ShouldDeallocateDiskOnlyForExternalOwner)
     {
         auto runtime = CreateRuntime(CreateAgentConfig("agent-1", {
