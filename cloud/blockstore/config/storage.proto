@@ -139,6 +139,14 @@ message TPoolKindToMediaKindMapping
     optional NCloud.NProto.EStorageMediaKind MediaKind = 2;
 }
 
+message TPoolKindToErasureSpeciesMapping
+{
+    optional string PoolKind = 1;
+
+    // YDB erasure name, e.g. "block-4-2" or "mirror-3of4".
+    optional string ErasureSpecies = 2;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 message TShapingThrottlerQuota
@@ -1543,7 +1551,9 @@ message TStorageServiceConfig
     optional EOverlappingRequestsPolicy OverlappingRequestsPolicy = 486;
 
     // Pool kind to storage media kind mapping.
-    // Used for cluster capacity estimation (getclustercapacity private api).
+    // Used for cluster capacity estimation and merged blob compression.
+    // Compression requires STORAGE_MEDIA_SSD or STORAGE_MEDIA_HDD for every
+    // channel. A nonempty list replaces the default media mapping.
     repeated TPoolKindToMediaKindMapping PoolKindToMediaKindMapping = 487;
 
     // Maximum number of inflight attach/detach path requests.
@@ -1895,4 +1905,10 @@ message TStorageServiceConfig
     // I/O from both locally bound and Hive-managed volumes on this node.
     // At the threshold or with zero total load, the usual push rules apply.
     optional uint32 VolumeBalancerMinLoadPercentage = 580 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Override the erasure used to estimate part sizes for merged blob compression.
+    // Defaults are block-4-2 for ssd and rot, and mirror-3of4 for ssdmirror
+    // and rotmirror. A missing or invalid erasure for any channel
+    // disables compression for the partition and raises a critical event.
+    repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 581;
 }

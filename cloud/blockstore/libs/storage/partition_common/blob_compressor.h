@@ -4,6 +4,7 @@
 #include "part_counters_wrapper.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
+#include <cloud/blockstore/libs/storage/core/public.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/sglist.h>
@@ -210,13 +211,19 @@ struct TReadPlan
 /** Compresses write payloads according to the configured storage policy. */
 class TBlobCompressor
 {
-public:
-    using TCompressionConfig = TBlobCompressionConfig;
-
 private:
-    const TCompressionConfig CompressionConfig;
+    struct TChannel
+    {
+        bool IsSsd;
+        NKikimr::TBlobStorageGroupType GroupType;
+    };
 
-    explicit TBlobCompressor(TCompressionConfig compressionConfig);
+    const TBlobCompressionConfig CompressionConfig;
+    const TVector<TChannel> Channels;
+
+    TBlobCompressor(
+        TBlobCompressionConfig compressionConfig,
+        TVector<TChannel> channels);
 
 public:
     /**
@@ -228,7 +235,7 @@ public:
      * @param blobPayload - Nonempty list of blocks in blob order, each exactly
      *  BlockSize bytes. Null data represents a zero block.
      * @param isSsd - Selects the SSD or HDD huge blob threshold.
-     * @param groupType - Target channel's TTabletChannelInfo::Type.
+     * @param groupType - Erasure scheme of the destination pool.
      * @param crcMode - CRC mode used for the encoded blob parts.
      * @param calculateChecksums - Include checksums of the copied
      *  uncompressed blocks in blob order.
@@ -244,10 +251,14 @@ public:
         bool calculateChecksums) const;
 
     /**
-     * Validates the codec and settings and normalizes chunk and slot sizes.
+     * Validates the codec, normalizes chunk and slot sizes, and resolves
+     * the erasure scheme and media kind for every channel.
      *
-     * @param codec - Compression codec used for write payloads.
-     * @param compressionConfig - Compression settings and storage policy.
+     * @param codec - Codec used to compress write payloads.
+     * @param storageConfig - Compression policy and pool mappings.
+     * @param partitionConfig - Partition block size and channel profiles
+     *  indexed by channel number.
+     * @param hugeBlobHeaderSize - On-disk header size in bytes per part.
      *
      * @return - A compressor or an error. Creation failures do not report
      *  critical events.
@@ -255,7 +266,9 @@ public:
     [[nodiscard]] static TResultOrError<std::shared_ptr<TBlobCompressor>>
     Create(
         NCloud::NProto::ECompressionCodec codec,
-        TCompressionConfig compressionConfig);
+        const TStorageConfig& storageConfig,
+        const NProto::TPartitionConfig& partitionConfig,
+        ui32 hugeBlobHeaderSize);
 
     /**
      * Classifies blobs by the original largest encoded part size, accounting
@@ -268,21 +281,20 @@ public:
      *
      * @param blobPayload - Uncompressed blocks in blob order, with one buffer
      *  per block.
-     * @param isSsd - Selects MinHugeBlobPartSizeSSD when true and
-     *  MinHugeBlobPartSizeHDD when false.
-     * @param groupType - Target channel's TTabletChannelInfo::Type.
+     * @param channel - Destination channel whose media kind and erasure
+     *  scheme determine the encoded part size and huge blob threshold.
      * @param crcMode - CRC mode used for the encoded blob parts.
      * @param calculateChecksums - Include checksums of the copied
      *  uncompressed blocks in blob order.
      *
-     * @return - A compressed blob or an error. Returns S_ALREADY with no
-     *  payload when the applicable policy rejects compression. Check for
-     *  S_ALREADY before extracting the result: it is a success status.
+     * @return - A compressed blob or an error. An unknown channel returns
+     *  @c E_ARGUMENT. If the policy rejects compression, the result is
+     *  @c S_ALREADY without a payload. Check for this success status before
+     *  extracting the blob.
      */
     [[nodiscard]] TResultOrError<TCompressedBlob> CompressBlobIfNeeded(
         std::span<const TBlockDataRef> blobPayload,
-        bool isSsd,
-        const NKikimr::TBlobStorageGroupType& groupType,
+        ui32 channel,
         NKikimr::TErasureType::ECrcMode crcMode,
         bool calculateChecksums) const;
 };
