@@ -53,7 +53,7 @@ public:
                 column.GetResult().IndexInReadColumnIds);
         }
 
-        if (Bound.Query.Where && !Validate(*Bound.Query.Where)) {
+        if (Bound.Query.Where && !BindExpression(*Bound.Query.Where)) {
             return Error;
         }
 
@@ -103,7 +103,7 @@ public:
         return boundColumn;
     }
 
-    bool ValidateValue(NScheme::TTypeId type, TValue& value)
+    bool BindValue(NScheme::TTypeId type, TValue& value)
     {
         if (!IsSupportedNumericType(type) && type != NScheme::NTypeIds::String)
         {
@@ -146,7 +146,7 @@ public:
     }
 
     template <typename TPredicate>
-    bool ValidatePredicate(TPredicate& predicate)
+    bool BindPredicate(TPredicate& predicate)
     {
         const auto column = Resolve(predicate.Column);
         if (HasError(column.GetError())) {
@@ -161,10 +161,10 @@ public:
                 return Fail("SUBSTR requires a String column");
             }
         }
-        return ValidateValue(type, predicate.Value);
+        return BindValue(type, predicate.Value);
     }
 
-    bool ValidatePredicate(TInPredicate& predicate)
+    bool BindPredicate(TInPredicate& predicate)
     {
         const auto column = Resolve(predicate.Column);
         if (HasError(column.GetError())) {
@@ -178,43 +178,43 @@ public:
             return Fail("IN requires at least one value");
         }
         for (auto& value: predicate.Values) {
-            if (!ValidateValue(type, value)) {
+            if (!BindValue(type, value)) {
                 return false;
             }
         }
         return true;
     }
 
-    bool ValidatePredicate(TLogicalExpression& logical)
+    bool BindPredicate(TLogicalExpression& logical)
     {
         if (!logical.Left || !logical.Right) {
             return Fail("Logical expression requires two operands");
         }
-        return Validate(*logical.Left) && Validate(*logical.Right);
+        return BindExpression(*logical.Left) && BindExpression(*logical.Right);
     }
 
-    bool ValidateNode(TBinaryOperatorNode& binary)
+    bool BindNode(TBinaryOperatorNode& binary)
     {
         return std::visit(
             [this](auto& predicate)
-            { return ValidatePredicate(predicate); },
+            { return BindPredicate(predicate); },
             binary.Operator);
     }
 
-    bool ValidateNode(TMultiOperatorNode& multi)
+    bool BindNode(TMultiOperatorNode& multi)
     {
         return std::visit(
             [this](auto& predicate)
-            { return ValidatePredicate(predicate); },
+            { return BindPredicate(predicate); },
             multi.Operator);
     }
 
     // Checks the expression and records the row position of every column it
     // references, so that the evaluator does not look columns up by name.
-    bool Validate(TExpression& expression)
+    bool BindExpression(TExpression& expression)
     {
         return std::visit(
-            [this](auto& node) { return ValidateNode(node); },
+            [this](auto& node) { return BindNode(node); },
             expression.Node);
     }
 };
@@ -242,6 +242,8 @@ TQueryValue ReadValue(const TCell& cell, NScheme::TTypeInfo type)
         }
     }
 }
+
+////////////////////////////////////////////////////////////////////////////////
 
 class TEvaluator
 {
