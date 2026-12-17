@@ -134,18 +134,18 @@ class TVolumeProxyActor final
         TLogTitle LogTitle;
 
         TVolumeInfo(
-            ui64 id,
-            TString diskId,
-            EVolumeInfoKind kind,
-            bool temporaryServer)
+                ui64 id,
+                TString diskId,
+                EVolumeInfoKind kind,
+                bool temporaryServer)
             : Id(id)
             , DiskId(std::move(diskId))
             , Kind(kind)
             , LogTitle(
-                  GetCycleCount(),
-                  TLogTitle::TVolumeProxy{
-                      .DiskId = DiskId,
-                      .TemporaryServer = temporaryServer})
+                GetCycleCount(),
+                TLogTitle::TVolumeProxy{
+                    .DiskId = DiskId,
+                    .TemporaryServer = temporaryServer})
         {}
     };
 
@@ -219,9 +219,7 @@ public:
         bool temporaryServer);
 
 private:
-    EVolumeInfoKind GetVolumeInfoKind(
-        const TString& diskId,
-        bool exactDiskIdMatch) const;
+    EVolumeInfoKind GetVolumeInfoKindByDiskId(const TString& diskId) const;
     TVolumeInfo* FindVolumeInfo(const TString& diskId, EVolumeInfoKind kind);
     TVolumeInfo& CreateVolumeInfo(const TString& diskId, EVolumeInfoKind kind);
     void EraseVolumeInfo(TVolumeInfo* volumeInfo);
@@ -320,9 +318,9 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 TVolumeProxyActor::TVolumeProxyActor(
-    TStorageConfigPtr config,
-    ITraceSerializerPtr traceSerializer,
-    bool temporaryServer)
+        TStorageConfigPtr config,
+        ITraceSerializerPtr traceSerializer,
+        bool temporaryServer)
     : TActor(&TThis::StateWork)
     , Config(std::move(config))
     , TraceSerializer(std::move(traceSerializer))
@@ -330,14 +328,9 @@ TVolumeProxyActor::TVolumeProxyActor(
 {
 }
 
-TVolumeProxyActor::EVolumeInfoKind TVolumeProxyActor::GetVolumeInfoKind(
-    const TString& diskId,
-    bool exactDiskIdMatch) const
+TVolumeProxyActor::EVolumeInfoKind TVolumeProxyActor::GetVolumeInfoKindByDiskId(
+    const TString& diskId) const
 {
-    // An exact match is confirmed by describe only.
-    if (exactDiskIdMatch) {
-        return EVolumeInfoKind::EXACT;
-    }
     if (BaseDiskIdToTabletId.contains(diskId)) {
         return EVolumeInfoKind::BASE_DISK;
     }
@@ -348,12 +341,7 @@ TVolumeProxyActor::TVolumeInfo* TVolumeProxyActor::FindVolumeInfo(
     const TString& diskId,
     EVolumeInfoKind kind)
 {
-    const TVolumeInfoKey key(diskId, kind);
-    TVolumeInfo** volumeInfo = VolumeInfoByKey.FindPtr(key);
-    if (!volumeInfo) {
-        return nullptr;
-    }
-    return *volumeInfo;
+    return VolumeInfoByKey.Value(TVolumeInfoKey(diskId, kind), nullptr);
 }
 
 TVolumeProxyActor::TVolumeInfo& TVolumeProxyActor::CreateVolumeInfo(
@@ -759,9 +747,11 @@ void TVolumeProxyActor::HandleRequest(
         return;
     }
 
-    const bool exactDiskIdMatch =
-        msg->Record.GetHeaders().GetExactDiskIdMatch();
-    const EVolumeInfoKind kind = GetVolumeInfoKind(diskId, exactDiskIdMatch);
+    EVolumeInfoKind kind = GetVolumeInfoKindByDiskId(diskId);
+    // An exact match is confirmed by describe only.
+    if (msg->Record.GetHeaders().GetExactDiskIdMatch()) {
+        kind = EVolumeInfoKind::EXACT;
+    }
     TVolumeInfo* volumeInfo = FindVolumeInfo(diskId, kind);
     if (!volumeInfo) {
         volumeInfo = &CreateVolumeInfo(diskId, kind);
@@ -921,7 +911,7 @@ void TVolumeProxyActor::HandlePingRequest(
     // the volume info resolved for an earlier request.
     ui64 tabletId = 0;
     ui64 volumeInfoId = 0;
-    const EVolumeInfoKind kind = GetVolumeInfoKind(msg->DiskId, false);
+    const EVolumeInfoKind kind = GetVolumeInfoKindByDiskId(msg->DiskId);
     if (TVolumeInfo* volumeInfo = FindVolumeInfo(msg->DiskId, kind)) {
         if (volumeInfo->State == RESOLVED) {
             tabletId = volumeInfo->TabletId;
@@ -988,27 +978,25 @@ void TVolumeProxyActor::HandlePoisonPill(
 {
     Y_UNUSED(ev);
 
-    const auto error = MakeError(E_REJECTED, "Volume proxy is stopping");
     TVector<IEventHandlePtr> requests;
     for (auto& [id, volumeInfo]: VolumeInfoById) {
-        volumeInfo.State = FAILED;
-        volumeInfo.Error = error;
         for (auto& request: volumeInfo.Requests) {
             requests.push_back(std::move(request));
         }
         volumeInfo.Requests.clear();
     }
+    for (auto& [requestId, request]: std::exchange(ActiveRequests, {})) {
+        requests.push_back(std::move(request.Request));
+    }
 
+    // A request without its message is rejected whatever its volume info is.
     for (auto& request: requests) {
+        request->ReleaseBase();
         TAutoPtr<IEventHandle> handle(request.release());
         Receive(handle);
     }
 
-    for (auto& [requestId, request]: std::exchange(ActiveRequests, {})) {
-        TAutoPtr<IEventHandle> handle(request.Request.release());
-        Receive(handle);
-    }
-
+    const auto error = MakeError(E_REJECTED, "Volume proxy is stopping");
     auto pingRequests = std::exchange(BaseDiskPingRequestsByRequestId, {});
     for (auto& [requestId, request]: pingRequests) {
         NCloud::Reply(

@@ -1556,6 +1556,63 @@ Y_UNIT_TEST_SUITE(TVolumeProxyTest)
         UNIT_ASSERT_VALUES_EQUAL(1, forwardCount);
     }
 
+    Y_UNIT_TEST(ShouldAnswerPendingRequestOnPoisonPillAfterBaseDiskMapping)
+    {
+        TTestEnv env;
+        const ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+
+        IEventHandlePtr describeResponse;
+        runtime.SetEventFilter(
+            [&](auto&, auto& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvSSProxy::EvDescribeVolumeResponse)
+                {
+                    describeResponse.reset(event.Release());
+                    return true;
+                }
+                return false;
+            });
+
+        auto send = [&](IEventBase* request, ui64 cookie)
+        {
+            runtime.Send(
+                new IEventHandle(
+                    MakeVolumeProxyServiceId(),
+                    service.GetSender(),
+                    request,
+                    0,
+                    cookie),
+                nodeIdx);
+        };
+
+        // A request waits for the describe of the disk resolved by its name.
+        send(service.CreateStatVolumeRequest("Disk-1").release(), 1);
+        UNIT_ASSERT(runtime.DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&]
+                {
+                    return static_cast<bool>(describeResponse);
+                }},
+            TDuration::Seconds(5)));
+
+        // The disk gets a base disk mapping, then the proxy is stopped.
+        send(new TEvVolume::TEvMapBaseDiskIdToTabletId("Disk-1", 1), 0);
+        send(new TEvents::TEvPoisonPill(), 0);
+
+        // The request is rejected, not resolved again through the mapping.
+        auto response =
+            runtime.GrabEdgeEvent<TEvService::TEvStatVolumeResponse>(
+                service.GetSender(),
+                TDuration::Seconds(5));
+        UNIT_ASSERT(response);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->Get()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Cookie);
+    }
+
     Y_UNIT_TEST(ShouldKeepBaseDiskPipeAlive)
     {
         TTestEnv env;
