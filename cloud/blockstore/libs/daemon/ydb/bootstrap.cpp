@@ -72,6 +72,7 @@
 #include <cloud/storage/core/libs/common/thread_pool.h>
 #include <cloud/storage/core/libs/config/config_preparation_diagnostics.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/diagnostics/restart_count.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
 #include <cloud/storage/core/libs/grpc/tls_certificate_provider.h>
@@ -595,6 +596,17 @@ void TBootstrapYdb::InitKikimrService()
         Log,
         ConfigInitializer->KikimrConfig->GetMonitoringConfig(),
         "blockstore");
+
+    // Publish RestartsCount here, EnableRestartsCountPublisher is off in the
+    // actor system.
+    if (auto error = PublishRestartsCount(
+            ConfigInitializer->Options->RestartsCountFile,
+            StartupMonitoring->GetCounters());
+        HasError(error))
+    {
+        STORAGE_WARN(
+            "Can't update restarts count file: " << FormatError(error));
+    }
 
     // Defer YAML-dependent file loading until the startup snapshot is ready.
     NStorage::TManuallyPreemptedVolumesPtr preemptedVolumes;

@@ -9,7 +9,6 @@
 #include <cloud/filestore/libs/diagnostics/metrics/service.h>
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
-#include <cloud/storage/core/libs/diagnostics/restart_count.h>
 #include <cloud/filestore/libs/diagnostics/trace_serializer.h>
 #include <cloud/filestore/libs/server/probes.h>
 #include <cloud/filestore/libs/server/server.h>
@@ -28,6 +27,7 @@
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
+#include <cloud/storage/core/libs/diagnostics/restart_count.h>
 #include <cloud/storage/core/libs/diagnostics/stats_updater.h>
 #include <cloud/storage/core/libs/diagnostics/trace_processor_mon.h>
 #include <cloud/storage/core/libs/diagnostics/trace_processor.h>
@@ -346,10 +346,13 @@ void TBootstrapCommon::InitDiagnostics()
         Metrics->SetupCounters(Monitoring->GetCounters());
     }
 
-    if (Configs->Options->RestartsCountFile) {
-        PublishRestartsCount(
+    if (auto error = PublishRestartsCount(
             Configs->Options->RestartsCountFile,
             Monitoring->GetCounters());
+        HasError(error))
+    {
+        STORAGE_WARN(
+            "Can't update restarts count file: " << FormatError(error));
     }
 
     ProfileLog->RegisterCounters(*Monitoring->GetCounters());
