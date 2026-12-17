@@ -527,7 +527,9 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
         auto* node = args.Response.MutableNodeAttr();
         ConvertNodeFromAttrs(*node, args.TargetNodeId, args.TargetNode->Attrs);
 
-        if (Config->GetGuestCachingType() != NProto::GCT_NONE &&
+        const bool guestCaching =
+            Config->GetGuestCachingType() != NProto::GCT_NONE;
+        if (guestCaching &&
             !HasFlag(args.Flags, NProto::TCreateHandleRequest::E_WRITE))
         {
             // We set the GuestKeepCache to tell the client not to bother
@@ -541,6 +543,19 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
             Metrics->CreateHandleExtra.GuestKeepCacheSet.fetch_add(
                 keepCache,
                 std::memory_order_relaxed);
+        }
+
+        // A concurrent open can reach the guest before it processes this
+        // invalidation, even if we send our reply first. Remember the version
+        // at open, but do not allow keep-cache until the guest reads via the
+        // handle. Writes are not a proof: with the writeback cache the guest
+        // may flush dirty pages via a new handle while still invalidating.
+        if (guestCaching && !args.Response.GetGuestKeepCache() &&
+            HasFlag(args.Flags, NProto::TCreateHandleRequest::E_READ) &&
+            node->GetMTime())
+        {
+            handle->PendingInvalidation =
+                TGuestCacheInvalidation(args.WriteCommitId, node->GetMTime());
         }
     } else {
         args.Response.SetShardFileSystemId(args.ShardId);
@@ -685,21 +700,6 @@ void TIndexTabletActor::CompleteCreateHandle(
         std::make_unique<TEvService::TEvCreateHandleResponse>(args.Error);
 
     if (!HasError(args.Error)) {
-        // We can remember the last time that the cache was invalidated by a
-        // user of a given session in order not to invalidate the cache the next
-        // time if the file was not modified
-        //
-        // This is done upon reply and not in Execute: the reply may be
-        // deferred until the commit (see HasPendingNodeSizeUpdate), and a
-        // subsequent open replied from Execute must not get keep-cache before
-        // the guest receives this invalidation
-        if (args.Response.GetHandle() && !args.Response.GetGuestKeepCache()) {
-            if (auto* session = FindSession(args.SessionId)) {
-                session->HandleStatsByNode.OnGuestCacheInvalidated(
-                    args.Response.GetNodeAttr(),
-                    args.WriteCommitId);
-            }
-        }
         CommitDupCacheEntry(args.SessionId, args.RequestId);
         response->Record = std::move(args.Response);
     }
