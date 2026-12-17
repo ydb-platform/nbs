@@ -3,6 +3,7 @@ package common
 import (
 	"fmt"
 	"net/url"
+	"strings"
 
 	grpc_codes "google.golang.org/grpc/codes"
 	grpc_status "google.golang.org/grpc/status"
@@ -14,51 +15,27 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// DetailedError reports the gRPC status of the error it wraps. statusError
-// gives err a status; err keeps deciding whether the error is retried.
-type statusError struct {
-	err    error
-	status *grpc_status.Status
-}
-
-func (e *statusError) Error() string {
-	return e.err.Error()
-}
-
-// ErrorForTracing does not unwrap errors, so it needs the method here to omit
-// the stack trace of err.
-func (e *statusError) ErrorForTracing() string {
-	return errors.ErrorForTracing(e.err)
-}
-
-func (e *statusError) Unwrap() error {
-	return e.err
-}
-
-func (e *statusError) GRPCStatus() *grpc_status.Status {
-	return e.status
-}
-
 // Compute reads ErrorDetails from the gRPC status, and DetailedError does not
 // put its details there, so the status gets them here.
-func newExportInvalidArgumentError(
-	err error,
-	message string,
-	internal bool,
-) error {
-
-	status := grpc_status.New(grpc_codes.InvalidArgument, message)
-	statusWithDetails, detailsErr := status.WithDetails(&api.ErrorDetails{
+func newExportInvalidArgumentError(message string, internal bool) error {
+	status, err := grpc_status.New(
+		grpc_codes.InvalidArgument,
+		message,
+	).WithDetails(&api.ErrorDetails{
 		Code:     codes.InvalidArgument,
 		Message:  message,
 		Internal: internal,
 	})
-	if detailsErr == nil {
-		status = statusWithDetails
+	if err != nil {
+		return fmt.Errorf(
+			"failed to add details to error %q: %w",
+			message,
+			err,
+		)
 	}
 
 	return errors.NewDetailedError(
-		&statusError{err: err, status: status},
+		status.Err(),
 		&errors.ErrorDetails{
 			Code:     codes.InvalidArgument,
 			Message:  message,
@@ -74,10 +51,8 @@ func NewExportInvalidArgumentError(
 	args ...interface{},
 ) error {
 
-	message := fmt.Sprintf(format, args...)
 	return newExportInvalidArgumentError(
-		errors.NewNonRetriableErrorf("%s", message),
-		message,
+		fmt.Sprintf(format, args...),
 		true, // internal
 	)
 }
@@ -89,15 +64,25 @@ func NewExportPublicInvalidArgumentError(
 	args ...interface{},
 ) error {
 
-	message := fmt.Sprintf(format, args...)
 	return newExportInvalidArgumentError(
-		errors.NewSilentNonRetriableErrorf("%s", message),
-		message,
+		fmt.Sprintf(format, args...),
 		false, // internal
 	)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+func hasHTTPScheme(value string) bool {
+	for _, prefix := range []string{"https://", "http://"} {
+		if len(value) >= len(prefix) &&
+			strings.EqualFold(value[:len(prefix)], prefix) {
+
+			return true
+		}
+	}
+
+	return false
+}
 
 // The message never repeats the endpoint, which may contain credentials.
 func parseExportEndpoint(value string) (*url.URL, error) {
@@ -107,22 +92,19 @@ func parseExportEndpoint(value string) (*url.URL, error) {
 	switch {
 	case value == "":
 		reason = "it is empty"
-	case err != nil:
-		reason = "it is not a URL"
-	// "host:9000" parses as the scheme "host" with an opaque part.
-	case endpoint.Scheme == "" || endpoint.Opaque != "":
+	// url.Parse reads "host:9000" as the scheme "host", and fails on
+	// "10.0.0.1:9000", so the prefix is checked first.
+	case !hasHTTPScheme(value):
 		reason = "it must start with https:// or http://"
-	case endpoint.Scheme != "https" && endpoint.Scheme != "http":
-		reason = fmt.Sprintf(
-			"scheme %q is not supported, expected https or http",
-			endpoint.Scheme,
-		)
+	case err != nil:
+		reason = "it is not a valid URL"
 	// "https://:9000" has the host ":9000" but no host name.
 	case endpoint.Hostname() == "":
 		reason = "it has no host"
 	case endpoint.User != nil:
 		reason = "it must not contain credentials"
-	case endpoint.RawQuery != "":
+	// "https://host?" has an empty query.
+	case endpoint.RawQuery != "" || endpoint.ForceQuery:
 		reason = "it must not contain a query"
 	case endpoint.Fragment != "":
 		reason = "it must not contain a fragment"
@@ -138,12 +120,17 @@ func parseExportEndpoint(value string) (*url.URL, error) {
 
 // Checks the destination and the decryption info of an export request and
 // returns the parsed endpoint. Each error names what is wrong. Errors in the
-// destination are public, since the user gives it. Errors in the decryption
-// info are internal, since Compute fills it.
+// bucket and the endpoint are public, since the user gives them. A missing
+// destination and errors in the decryption info are internal, since Compute
+// fills them.
 func ParseExportDestination(
 	dst *api.ExportDestination,
 	info *api.DecryptionInfo,
 ) (*url.URL, error) {
+
+	if dst == nil {
+		return nil, NewExportInvalidArgumentError("dst is required")
+	}
 
 	if dst.GetBucket() == "" {
 		return nil, NewExportPublicInvalidArgumentError(

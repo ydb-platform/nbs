@@ -67,14 +67,15 @@ func TestExportInvalidArgumentErrorHasGRPCCodeAndDetails(t *testing.T) {
 			err := tc.newError("invalid %v", "S3 endpoint")
 			requireExportError(t, err, "invalid S3 endpoint", tc.internal)
 
-			// Neither the facade nor the task runner retries it.
-			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+			// The facade does not turn it into Unavailable.
 			require.False(t, errors.CanRetry(err))
 
 			require.Equal(t, !tc.internal, errors.IsPublic(err))
 			require.Equal(t, !tc.internal, errors.IsSilent(err))
 
-			// Tracing gets the message without the stack trace.
+			// The log and the trace get the message without a stack trace.
+			require.Contains(t, err.Error(), "invalid S3 endpoint")
+			require.NotContains(t, err.Error(), "goroutine")
 			tracing := errors.ErrorForTracing(err)
 			require.Contains(t, tracing, "invalid S3 endpoint")
 			require.NotContains(t, tracing, "goroutine")
@@ -115,11 +116,17 @@ func TestParseExportDestinationAcceptsHTTPEndpoints(t *testing.T) {
 func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 	for _, tc := range []struct {
 		endpoint string
+		noDst    bool
 		noBucket bool
 		info     *api.DecryptionInfo
 		message  string
 		internal bool
 	}{
+		{
+			noDst:    true,
+			message:  "dst is required",
+			internal: true,
+		},
 		{
 			endpoint: "https://storage.example.com",
 			noBucket: true,
@@ -131,7 +138,7 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 		},
 		{
 			endpoint: "http://[::1",
-			message:  "invalid S3 endpoint: it is not a URL",
+			message:  "invalid S3 endpoint: it is not a valid URL",
 		},
 		{
 			endpoint: "storage.example.com",
@@ -142,8 +149,24 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 			message:  "invalid S3 endpoint: it must start with https:// or http://",
 		},
 		{
+			endpoint: "10.0.0.1:9000",
+			message:  "invalid S3 endpoint: it must start with https:// or http://",
+		},
+		{
+			endpoint: "[::1]:9000",
+			message:  "invalid S3 endpoint: it must start with https:// or http://",
+		},
+		{
+			endpoint: " https://storage.example.com",
+			message:  "invalid S3 endpoint: it must start with https:// or http://",
+		},
+		{
 			endpoint: "s3://bucket",
-			message:  `invalid S3 endpoint: scheme "s3" is not supported, expected https or http`,
+			message:  "invalid S3 endpoint: it must start with https:// or http://",
+		},
+		{
+			endpoint: "KEYID:/secret/path@storage.example.com",
+			message:  "invalid S3 endpoint: it must start with https:// or http://",
 		},
 		{
 			endpoint: "https://",
@@ -159,6 +182,10 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 		},
 		{
 			endpoint: "https://storage.example.com?key=value",
+			message:  "invalid S3 endpoint: it must not contain a query",
+		},
+		{
+			endpoint: "https://storage.example.com?",
 			message:  "invalid S3 endpoint: it must not contain a query",
 		},
 		{
@@ -179,17 +206,21 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 		},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
-			bucket := "bucket"
+			dst := &api.ExportDestination{
+				Endpoint: tc.endpoint,
+				Bucket:   "bucket",
+			}
+			if tc.noDst {
+				dst = nil
+			}
 			if tc.noBucket {
-				bucket = ""
+				dst.Bucket = ""
 			}
 
-			_, err := ParseExportDestination(
-				&api.ExportDestination{Endpoint: tc.endpoint, Bucket: bucket},
-				tc.info,
-			)
+			_, err := ParseExportDestination(dst, tc.info)
 			requireExportError(t, err, tc.message, tc.internal)
 			require.NotContains(t, err.Error(), "secret")
+			require.NotContains(t, err.Error(), "KEYID")
 		})
 	}
 }

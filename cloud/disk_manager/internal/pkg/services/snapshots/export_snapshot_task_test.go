@@ -148,6 +148,65 @@ func TestExportSnapshotRejectsInvalidEndpoint(t *testing.T) {
 	require.False(t, details[0].(*api.ErrorDetails).Internal)
 }
 
+// Compute fills these fields, so it gets an internal error when one is missing.
+func TestExportSnapshotRejectsMissingComputeField(t *testing.T) {
+	dst := &api.ExportDestination{
+		Endpoint: "https://storage.example.com",
+		Bucket:   "bucket",
+	}
+	for _, tc := range []struct {
+		message  string
+		noTaskID bool
+		request  *api.ExportSnapshotRequest
+	}{
+		{
+			message: "snapshot_id is required",
+			request: &api.ExportSnapshotRequest{FolderId: "folder", Dst: dst},
+		},
+		{
+			message: "folder_id is required",
+			request: &api.ExportSnapshotRequest{SnapshotId: "snapshot", Dst: dst},
+		},
+		{
+			message:  "x-task-id must contain the Compute export task ID",
+			noTaskID: true,
+			request: &api.ExportSnapshotRequest{
+				SnapshotId: "snapshot",
+				FolderId:   "folder",
+				Dst:        dst,
+			},
+		},
+		{
+			message: "dst is required",
+			request: &api.ExportSnapshotRequest{
+				SnapshotId: "snapshot",
+				FolderId:   "folder",
+			},
+		},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			ctx := context.Background()
+			if !tc.noTaskID {
+				ctx = headers.Append(ctx, map[string]string{
+					"x-task-id": "compute-export-task",
+				})
+			}
+			s := &service{exportConfig: &server_config.ExportConfig{}}
+			taskID, err := s.ExportSnapshot(ctx, tc.request)
+			require.Empty(t, taskID)
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
+			require.Equal(t, tc.message, status.Convert(err).Message())
+			require.False(t, errors.CanRetry(err))
+
+			// Compute does not show the message to the user.
+			details := status.Convert(err).Details()
+			require.Len(t, details, 1)
+			require.IsType(t, &api.ErrorDetails{}, details[0])
+			require.True(t, details[0].(*api.ErrorDetails).Internal)
+		})
+	}
+}
+
 func TestSnapshotExportRegistrationRequiresConfig(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		registry := tasks.NewRegistry()
