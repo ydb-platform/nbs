@@ -2,17 +2,12 @@ syntax = "proto3";
 
 package dataplane;
 
+import "cloud/disk_manager/internal/pkg/dataplane/protos/backup_source_kind.proto";
 import "cloud/disk_manager/internal/pkg/types/types.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
 
 ////////////////////////////////////////////////////////////////////////////////
-
-enum BackupSourceKind {
-    BACKUP_SOURCE_KIND_UNSPECIFIED = 0;
-    BACKUP_SOURCE_KIND_SNAPSHOT = 1;
-    BACKUP_SOURCE_KIND_IMAGE = 2;
-}
 
 message TransferFromBackupToDiskRequest {
     BackupSourceKind SrcKind = 1;
@@ -23,6 +18,10 @@ message TransferFromBackupToDiskRequest {
     types.EncryptionDesc DstEncryption = 5;
     // If set, the backup should belong to this folder.
     string ExpectedFolderId = 6;
+    // Overrides the ignore-zero-chunks configuration for automatic fallback.
+    bool WriteZeroChunks = 7;
+    // When known, verify that the snapshot belongs to this source disk.
+    string SrcDiskId = 8;
 }
 
 message TransferFromBackupToDiskTaskState {

@@ -34,6 +34,13 @@ type commandWithScheduler struct {
 }
 
 func (t *commandWithScheduler) init() error {
+	return t.initWithRegistry(tasks.NewRegistry())
+}
+
+func (t *commandWithScheduler) initWithRegistry(
+	taskRegistry *tasks.Registry,
+) error {
+
 	t.ctx = newContext(t.clientConfig)
 	taskStorage, db, err := newTaskStorage(t.ctx, t.serverConfig)
 	if err != nil {
@@ -41,7 +48,6 @@ func (t *commandWithScheduler) init() error {
 	}
 
 	t.db = db
-	taskRegistry := tasks.NewRegistry()
 
 	regularTasksEnabled := false
 	t.serverConfig.TasksConfig.RegularSystemTasksEnabled = &regularTasksEnabled
@@ -649,6 +655,7 @@ func newSnapshotsCmd(
 		newGetSnapshotCmd(clientConfig, serverConfig),
 		newListSnapshotsCmd(clientConfig, serverConfig),
 		newBackupSnapshotCmd(clientConfig, serverConfig),
+		newRestoreSnapshotMetadataCmd(clientConfig, serverConfig),
 		newCreateSnapshotCmd(clientConfig),
 		newDeleteSnapshotCmd(clientConfig),
 		newExportSnapshotCmd(clientConfig, serverConfig),

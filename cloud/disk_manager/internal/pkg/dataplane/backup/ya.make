@@ -4,8 +4,13 @@ SRCS(
     bandwidth_limiter.go
     encrypt.go
     keys.go
+    list.go
     load.go
     meta.go
+    metadata_sources.go
+    object_reader.go
+    read_meta.go
+    restore_metadata.go
     s3.go
     source.go
 )
@@ -13,8 +18,13 @@ SRCS(
 GO_TEST_SRCS(
     bandwidth_limiter_test.go
     keys_test.go
+    list_test.go
     load_test.go
     meta_test.go
+    metadata_sources_test.go
+    object_reader_test.go
+    read_meta_test.go
+    restore_metadata_test.go
     s3_test.go
     source_test.go
 )

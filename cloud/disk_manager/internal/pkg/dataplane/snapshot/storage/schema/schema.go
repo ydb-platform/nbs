@@ -46,6 +46,29 @@ func Create(
 	}
 	logging.Info(ctx, "Created snapshots table")
 
+	// The singleton has id = 0. A missing row disables backup fallback.
+	err = db.CreateOrAlterTable(
+		ctx,
+		config.GetStorageFolder(),
+		"config",
+		persistence.NewCreateTableDescription(
+			persistence.WithColumn("id", persistence.Optional(persistence.TypeUint64)),
+			persistence.WithColumn(
+				"use_backup_s3_fallback",
+				persistence.Optional(
+					persistence.TypeBool,
+				),
+			),
+			persistence.WithPrimaryKeyColumn("id"),
+		),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+
+	logging.Info(ctx, "Created config table")
+
 	err = db.CreateOrAlterTable(
 		ctx,
 		config.GetStorageFolder(),
@@ -61,6 +84,33 @@ func Create(
 		return err
 	}
 	logging.Info(ctx, "Created deleting table")
+
+	err = db.CreateOrAlterTable(
+		ctx,
+		config.GetStorageFolder(),
+		"postponed_deleting",
+		persistence.NewCreateTableDescription(
+			persistence.WithColumn(
+				"snapshot_id",
+				persistence.Optional(
+					persistence.TypeUTF8,
+				),
+			),
+			persistence.WithColumn(
+				"deleting_at",
+				persistence.Optional(
+					persistence.TypeTimestamp,
+				),
+			),
+			persistence.WithPrimaryKeyColumn("snapshot_id"),
+		),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+
+	logging.Info(ctx, "Created postponed_deleting table")
 
 	err = db.CreateOrAlterTable(
 		ctx,
@@ -96,6 +146,7 @@ func Create(
 	if err != nil {
 		return err
 	}
+
 	logging.Info(ctx, "Created %v table", config.GetChunkBlobsTableName())
 
 	shadowTableName := config.GetChunkBlobsShadowTableName()
@@ -104,12 +155,16 @@ func Create(
 			ctx,
 			config.GetStorageFolder(),
 			shadowTableName,
-			chunkBlobsTableDescription(config, config.GetChunkBlobsShadowStoreExternalBlobs()),
+			chunkBlobsTableDescription(
+				config,
+				config.GetChunkBlobsShadowStoreExternalBlobs(),
+			),
 			dropUnusedColumns,
 		)
 		if err != nil {
 			return err
 		}
+
 		logging.Info(ctx, "Created %v table", shadowTableName)
 	}
 
@@ -117,15 +172,7 @@ func Create(
 		ctx,
 		config.GetStorageFolder(),
 		"chunk_map",
-		persistence.NewCreateTableDescription(
-			persistence.WithColumn("shard_id", persistence.Optional(persistence.TypeUint64)),
-			persistence.WithColumn("snapshot_id", persistence.Optional(persistence.TypeUTF8)),
-			persistence.WithColumn("chunk_index", persistence.Optional(persistence.TypeUint32)),
-			persistence.WithColumn("chunk_id", persistence.Optional(persistence.TypeUTF8)),
-			persistence.WithColumn("stored_in_s3", persistence.Optional(persistence.TypeBool)),
-			persistence.WithPrimaryKeyColumn("shard_id", "snapshot_id", "chunk_index"),
-			persistence.WithUniformPartitions(config.GetChunkMapTableShardCount()),
-		),
+		chunkMapTableDescription(config),
 		dropUnusedColumns,
 	)
 	if err != nil {
@@ -145,6 +192,7 @@ func Create(
 		if err != nil {
 			return err
 		}
+
 		// It is useful to create S3 buckets externally and assign permissions
 		// per-bucket. Bucket creation permissions can't be assigned per-bucket,
 		// since per-bucket permissions require the bucket to exist.
@@ -180,11 +228,25 @@ func Drop(
 	}
 	logging.Info(ctx, "Dropped snapshots table")
 
+	err = db.DropTable(ctx, config.GetStorageFolder(), "config")
+	if err != nil {
+		return err
+	}
+
+	logging.Info(ctx, "Dropped config table")
+
 	err = db.DropTable(ctx, config.GetStorageFolder(), "deleting")
 	if err != nil {
 		return err
 	}
 	logging.Info(ctx, "Dropped deleting table")
+
+	err = db.DropTable(ctx, config.GetStorageFolder(), "postponed_deleting")
+	if err != nil {
+		return err
+	}
+
+	logging.Info(ctx, "Dropped postponed_deleting table")
 
 	err = db.DropTable(ctx, config.GetStorageFolder(), "incremental")
 	if err != nil {
@@ -192,10 +254,15 @@ func Drop(
 	}
 	logging.Info(ctx, "Dropped incremental table")
 
-	err = db.DropTable(ctx, config.GetStorageFolder(), config.GetChunkBlobsTableName())
+	err = db.DropTable(
+		ctx,
+		config.GetStorageFolder(),
+		config.GetChunkBlobsTableName(),
+	)
 	if err != nil {
 		return err
 	}
+
 	logging.Info(ctx, "Dropped %v table", config.GetChunkBlobsTableName())
 
 	shadowTableName := config.GetChunkBlobsShadowTableName()
@@ -204,6 +271,7 @@ func Drop(
 		if err != nil {
 			return err
 		}
+
 		logging.Info(ctx, "Dropped %v table", shadowTableName)
 	}
 
@@ -231,16 +299,42 @@ func chunkBlobsTableDescription(
 ) persistence.CreateTableDescription {
 
 	options := []persistence.CreateTableOption{
-		persistence.WithColumn("shard_id", persistence.Optional(persistence.TypeUint64)),
-		persistence.WithColumn("chunk_id", persistence.Optional(persistence.TypeUTF8)),
+		persistence.WithColumn(
+			"shard_id",
+			persistence.Optional(
+				persistence.TypeUint64,
+			),
+		),
+		persistence.WithColumn(
+			"chunk_id",
+			persistence.Optional(
+				persistence.TypeUTF8,
+			),
+		),
 		persistence.WithColumn("referer", persistence.Optional(persistence.TypeUTF8)),
 		persistence.WithColumn("data", persistence.Optional(persistence.TypeString)),
-		persistence.WithColumn("refcnt", persistence.Optional(persistence.TypeUint32)),
-		persistence.WithColumn("checksum", persistence.Optional(persistence.TypeUint32)),
-		persistence.WithColumn("compression", persistence.Optional(persistence.TypeUTF8)),
+		persistence.WithColumn(
+			"refcnt",
+			persistence.Optional(
+				persistence.TypeUint32,
+			),
+		),
+		persistence.WithColumn(
+			"checksum",
+			persistence.Optional(
+				persistence.TypeUint32,
+			),
+		),
+		persistence.WithColumn(
+			"compression",
+			persistence.Optional(
+				persistence.TypeUTF8,
+			),
+		),
 		persistence.WithPrimaryKeyColumn("shard_id", "chunk_id", "referer"),
 		persistence.WithUniformPartitions(config.GetChunkBlobsTableShardCount()),
 	}
+
 	if storeExternalBlobs {
 		options = append(
 			options,
@@ -271,7 +365,12 @@ func snapshotStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn("chunk_count", persistence.Optional(persistence.TypeUint32)),
 		persistence.WithColumn("lock_task_id", persistence.Optional(persistence.TypeUTF8)),
 		// The backup copy that holds the snapshot; deletion waits for it.
-		persistence.WithColumn("backup_task_id", persistence.Optional(persistence.TypeUTF8)),
+		persistence.WithColumn(
+			"backup_task_id",
+			persistence.Optional(
+				persistence.TypeUTF8,
+			),
+		),
 		persistence.WithColumn("encryption_mode", persistence.Optional(persistence.TypeUint32)),
 		persistence.WithColumn("encryption_keyhash", persistence.Optional(persistence.TypeString)),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
@@ -441,4 +540,34 @@ func dropBackupTables(
 	logging.Info(ctx, "Dropped backup_chunk_failures table")
 
 	return nil
+}
+
+func chunkMapTableDescription(
+	config *snapshot_config.SnapshotConfig,
+) persistence.CreateTableDescription {
+
+	return persistence.NewCreateTableDescription(
+		persistence.WithColumn(
+			"shard_id",
+			persistence.Optional(persistence.TypeUint64),
+		),
+		persistence.WithColumn(
+			"snapshot_id",
+			persistence.Optional(persistence.TypeUTF8),
+		),
+		persistence.WithColumn(
+			"chunk_index",
+			persistence.Optional(persistence.TypeUint32),
+		),
+		persistence.WithColumn(
+			"chunk_id",
+			persistence.Optional(persistence.TypeUTF8),
+		),
+		persistence.WithColumn(
+			"stored_in_s3",
+			persistence.Optional(persistence.TypeBool),
+		),
+		persistence.WithPrimaryKeyColumn("shard_id", "snapshot_id", "chunk_index"),
+		persistence.WithUniformPartitions(config.GetChunkMapTableShardCount()),
+	)
 }

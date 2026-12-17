@@ -113,6 +113,14 @@ message ExportConfig {
     optional uint32 PartsCleanupBatchSize = 21 [default = 1000];
 }
 
+// Recovery stages are advanced by updating config and restarting Disk Manager.
+// Defaults preserve normal operation when recovery configuration is omitted.
+message RecoveryConfig {
+    optional bool ImagesAndSnapshotsMetadataRestored = 1 [default = true];
+    // Includes recovered disk, base disk, and base disk slot metadata.
+    optional bool DisksAndSlotsMetadataRestored = 2 [default = true];
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 message ServerConfig {
@@ -143,4 +151,6 @@ message ServerConfig {
     optional string ProxyOverlayDiskIdPrefix = 23 [default = "proxy-"];
     optional DisabledZonesConfig DisabledZonesConfig = 25;
     optional ExportConfig ExportConfig = 24;
+    repeated backup.ReadOnlySnapshotStorageBackupConfig ReadOnlySnapshotStorageBackupConfigs = 26;
+    optional RecoveryConfig RecoveryConfig = 27;
 }

@@ -158,15 +158,27 @@ func (t *createDiskFromSnapshotTask) Run(
 		return err
 	}
 
+	srcDiskID := ""
+	srcFolderID := ""
+	if snapshotMeta != nil {
+		srcDiskID = snapshotMeta.Disk.GetDiskId()
+		srcFolderID = snapshotMeta.FolderID
+	}
+
+	srcKind := dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT
+
 	taskID, err := t.scheduler.ScheduleZonalTask(
 		headers.SetIncomingIdempotencyKey(ctx, selfTaskID),
 		"dataplane.TransferFromSnapshotToDisk",
 		"",
 		disk.ZoneId,
 		&dataplane_protos.TransferFromSnapshotToDiskRequest{
-			SrcSnapshotId: t.request.SrcSnapshotId,
-			DstDisk:       disk,
-			DstEncryption: encryption,
+			SrcSnapshotId:    t.request.SrcSnapshotId,
+			SrcKind:          srcKind,
+			SrcDiskId:        srcDiskID,
+			ExpectedFolderId: srcFolderID,
+			DstDisk:          disk,
+			DstEncryption:    encryption,
 		},
 	)
 	if err != nil {

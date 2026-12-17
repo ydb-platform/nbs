@@ -37,4 +37,15 @@ message DisksConfig {
     // Captured in newly scheduled task requests; workers use the saved value
     // regardless of their local configuration.
     optional bool PreventConcurrentDiskModifications = 18 [default = false];
+    optional DisksRestoreConfig DisksRestoreConfig = 19;
+}
+
+message DisksRestoreConfig {
+    // Maximum base disks written in one recovery batch.
+    optional uint32 BatchSize = 1 [default = 100];
+    // Maximum number of concurrent NBS Describe requests during recovery.
+    optional uint32 Concurrency = 2 [default = 8];
+    // Maximum IDs retained per diagnostic list in task state.
+    // Full diagnostics go to logs.
+    optional uint32 MaxReportedIDs = 3 [default = 1000];
 }

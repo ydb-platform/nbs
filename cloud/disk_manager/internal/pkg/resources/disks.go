@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/golang/protobuf/proto"
+
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
@@ -115,6 +116,9 @@ func (s *diskState) toDiskMeta() *DiskMeta {
 
 		FillGeneration: s.fillGeneration,
 		LockTaskID:     s.lockTaskID,
+
+		BaseDiskID:           s.baseDiskID,
+		BaseDiskCheckpointID: s.baseDiskCheckpointID,
 	}
 }
 

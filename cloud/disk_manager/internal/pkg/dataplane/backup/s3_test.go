@@ -2,11 +2,16 @@ package backup
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	tasks_metrics "github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
@@ -167,4 +172,77 @@ func TestCheckEncryptedDEK(t *testing.T) {
 
 	err = backupS3.CheckEncryptedDEK([]byte("bad"))
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+}
+
+func TestGetBackupChunkMetadataUsesHead(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		checksum    string
+		compression string
+		status      int
+		fails       bool
+	}{
+		{name: "compressed", checksum: "123", compression: "lz4"},
+		{name: "uncompressed", checksum: "0"},
+		{name: "missing checksum", fails: true},
+		{name: "invalid checksum", checksum: "invalid", fails: true},
+		{name: "checksum overflow", checksum: "4294967296", fails: true},
+		{name: "missing object", status: http.StatusNotFound, fails: true},
+		{name: "server error", status: http.StatusInternalServerError,
+			fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(
+				w http.ResponseWriter, r *http.Request,
+			) {
+
+				require.Equal(t, http.MethodHead, r.Method)
+				require.Equal(t, "/bucket/backup/chunks/chunk", r.URL.Path)
+				if tc.checksum != "" {
+					w.Header().Set("X-Amz-Meta-Checksum", tc.checksum)
+				}
+
+				if tc.compression != "" {
+					w.Header().Set("X-Amz-Meta-Compression", tc.compression)
+				}
+
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+			}))
+			defer server.Close()
+
+			client, err := persistence.NewS3Client(
+				server.URL, "region",
+				persistence.NewS3Credentials("id", "secret"),
+				time.Second,
+				tasks_metrics.NewIgnoreUnknownCallsRegistryMock(),
+				0, nil, nil, 0,
+			)
+			require.NoError(t, err)
+			store, err := NewS3(
+				client, "bucket", "backup", "", nil, 0,
+				metrics.NewEmptyRegistry(),
+			)
+			require.NoError(t, err)
+			ctx := logging.SetLogger(
+				context.Background(),
+				logging.NewStderrLogger(logging.InfoLevel),
+			)
+			metadata, err := store.GetChunkMetadata(ctx, "chunk")
+			if tc.fails {
+				require.Error(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Empty(t, metadata.Data)
+			require.Equal(t, tc.compression, metadata.Compression)
+			if tc.checksum == "123" {
+				require.EqualValues(t, 123, metadata.Checksum)
+			} else {
+				require.Zero(t, metadata.Checksum)
+			}
+		})
+	}
 }

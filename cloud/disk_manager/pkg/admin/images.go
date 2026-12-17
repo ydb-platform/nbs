@@ -359,6 +359,7 @@ func newImagesCmd(
 		newListImagesCmd(clientConfig, serverConfig),
 		newBackupImageCmd(clientConfig, serverConfig),
 		newExportImageCmd(clientConfig, serverConfig),
+		newRestoreImageMetadataCmd(clientConfig, serverConfig),
 		newCreateImageCmd(clientConfig),
 		newDeleteImageCmd(clientConfig),
 	)

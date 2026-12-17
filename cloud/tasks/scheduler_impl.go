@@ -332,6 +332,47 @@ func (s *scheduler) WaitAnyTasks(
 	}
 }
 
+func (s *scheduler) WaitAnyTasksEnded(
+	ctx context.Context,
+	taskIDs []string,
+) ([]string, error) {
+
+	if len(taskIDs) == 0 {
+		return nil, errors.NewNonRetriableErrorf("cannot wait for no tasks")
+	}
+
+	ctx = withComponentLoggingField(ctx)
+	timeout := time.NewTimer(s.taskWaitingTimeout)
+	defer timeout.Stop()
+
+	ticker := time.NewTicker(s.pollForTaskUpdatesPeriod)
+	defer ticker.Stop()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		ended, err := s.GetEndedTasks(ctx, taskIDs)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(ended) != 0 {
+			return ended, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timeout.C:
+			logging.Warn(ctx, "waiting timed out, taskIDs %v", taskIDs)
+			return nil, errors.NewInterruptExecutionError()
+		case <-ticker.C:
+		}
+	}
+}
+
 func (s *scheduler) WaitTaskEnded(
 	ctx context.Context,
 	taskID string,

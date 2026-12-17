@@ -10,6 +10,7 @@ SRCS(
     create_image_from_url_task.proto
     delete_image_task.proto
     export_image_task.proto
+    restore_image_metadata_task.proto
 )
 
 PEERDIR(

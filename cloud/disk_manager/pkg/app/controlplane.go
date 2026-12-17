@@ -87,6 +87,7 @@ func newGrpcServer(
 			logging.GetLogger(ctx),
 			facadeMetricsRegistry,
 			authorizer,
+			config.GetRecoveryConfig(),
 		)),
 	)
 
@@ -161,6 +162,7 @@ func registerControlplaneTasks(
 	cellSelector cells.CellSelector,
 	filestoreCellsSelector cells.CellSelector,
 	backupS3 *backup.S3,
+	restorationBackpuS3s []*backup.S3,
 ) error {
 
 	logging.Info(ctx, "Registering pool tasks")
@@ -173,6 +175,7 @@ func registerControlplaneTasks(
 		nbsFactory,
 		disabledZones,
 		resourceStorage,
+		config.GetRecoveryConfig(),
 	)
 	if err != nil {
 		logging.Error(ctx, "Failed to register pool tasks: %v", err)
@@ -204,6 +207,22 @@ func registerControlplaneTasks(
 		return err
 	}
 
+	err = disks.RegisterRestoreForExecution(
+		taskRegistry,
+		config.GetDisksConfig(),
+		disabledZones,
+		nbsFactory,
+		resourceStorage,
+		poolStorage,
+		config.GetPoolsConfig().GetBaseDiskIdPrefix(),
+		config.GetProxyOverlayDiskIdPrefix(),
+		config.GetPersistenceConfig().GetCallTimeout(),
+		config.GetCellsConfig(),
+	)
+	if err != nil {
+		return err
+	}
+
 	logging.Info(ctx, "Registering image tasks")
 	// Snapshot and image backups report their queues side by side.
 	var backupQueueMetricsRegistry metrics.Registry
@@ -223,6 +242,7 @@ func registerControlplaneTasks(
 		cellSelector,
 		backupS3,
 		backupQueueMetricsRegistry,
+		restorationBackpuS3s,
 		config.GetExportConfig(),
 	)
 	if err != nil {
@@ -243,6 +263,7 @@ func registerControlplaneTasks(
 		backupS3,
 		config.GetSnapshotStorageBackupConfig().GetSnapshotsWithoutDiskKeyPrefix(),
 		backupQueueMetricsRegistry,
+		restorationBackpuS3s,
 		config.GetExportConfig(),
 	)
 	if err != nil {
@@ -337,6 +358,7 @@ func initControlplane(
 	nfsClientMetricsRegistry metrics.Registry,
 	nfsTlsProvider nfs.TlsConfigProvider,
 	backupS3 *backup.S3,
+	restorationBackpuS3s []*backup.S3,
 ) (serve func() error, err error) {
 
 	logging.Info(ctx, "Initializing pool storage")
@@ -451,6 +473,7 @@ func initControlplane(
 		cellSelector,
 		filestoreCellsSelector,
 		backupS3,
+		restorationBackpuS3s,
 	)
 	if err != nil {
 		return nil, err
