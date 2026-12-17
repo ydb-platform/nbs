@@ -19,6 +19,7 @@
 #include <util/folder/path.h>
 #include <util/random/random.h>
 
+#include <memory>
 #include <random>
 
 namespace NCloud::NFileStore {
@@ -328,6 +329,8 @@ struct TTestBootstrap
     {
         NProto::TLocalServiceConfig config;
         config.SetRootPath(Cwd->GetName());
+        // The node table is preallocated on disk, the default limit takes ~270MB.
+        config.SetMaxNodeCount(1000);
 
         return std::make_shared<TLocalFileStoreConfig>(config);
     }
@@ -650,7 +653,9 @@ struct TTestBootstrap
 struct TEnvironment
     : public NUnitTest::TBaseFixture
 {
-    TTestBootstrap Bootstrap = TTestBootstrap("fs");
+    // Fixtures are constructed even when the test binary only lists its tests, so
+    // the filestore (and its on-disk state) must be created in SetUp.
+    std::unique_ptr<TTestBootstrap> Bootstrap;
 
     ILoggingServicePtr Logging = CreateLoggingService("console", { TLOG_DEBUG });
     TLog Log;
@@ -671,6 +676,8 @@ struct TEnvironment
 
     void SetUp(NUnitTest::TTestContext& /*context*/) override
     {
+        Bootstrap = std::make_unique<TTestBootstrap>("fs");
+
         {
             std::random_device rd;
             const auto seedValue = rd();
@@ -680,9 +687,9 @@ struct TEnvironment
         MaxBlocks = Engine() % 64 + 1;
         STORAGE_DEBUG("Max blocks: " << MaxBlocks);
 
-        Id = Bootstrap.CreateNode(
+        Id = Bootstrap->CreateNode(
             TCreateNodeArgs::File(RootNodeId, "file")).GetNode().GetId();
-        Handle = Bootstrap.CreateHandle(
+        Handle = Bootstrap->CreateHandle(
             RootNodeId,
             "file",
             ProtoFlag(NProto::TCreateHandleRequest::E_READ)
@@ -691,8 +698,12 @@ struct TEnvironment
 
     void TearDown(NUnitTest::TTestContext& /*context*/) override
     {
-        Bootstrap.DestroyHandle(Handle);
-        Bootstrap.UnlinkNode(RootNodeId, "file", false);
+        if (!Bootstrap) {
+            return;
+        }
+
+        Bootstrap->DestroyHandle(Handle);
+        Bootstrap->UnlinkNode(RootNodeId, "file", false);
     }
 
     char Next(char letter)
@@ -712,30 +723,30 @@ struct TEnvironment
 
     void WriteData(ui64 offset, ui64 length)
     {
-        Bootstrap.WriteData(Handle, offset, TString(Fill, length));
+        Bootstrap->WriteData(Handle, offset, TString(Fill, length));
         Fill = Next(Fill);
     }
 
     TString ReadData(ui64 size, ui64 offset = 0)
     {
-        return Bootstrap.ReadData(Handle, offset, size).GetBuffer();
+        return Bootstrap->ReadData(Handle, offset, size).GetBuffer();
     }
 
     void AllocateData(ui64 offset, ui64 length, ui32 flags)
     {
-        Bootstrap.AllocateData(Handle, offset, length, flags);
+        Bootstrap->AllocateData(Handle, offset, length, flags);
     }
 
     NProto::TNodeAttr GetNodeAttrs()
     {
-        return Bootstrap.GetNodeAttr(Id).GetNode();
+        return Bootstrap->GetNodeAttr(Id).GetNode();
     }
 
     void Resize(ui64 targetSize)
     {
         TSetNodeAttrArgs args(Id);
         args.SetSize(targetSize);
-        Bootstrap.SetNodeAttr(std::move(args));
+        Bootstrap->SetNodeAttr(std::move(args));
     }
 
     TString ReadFullData()
