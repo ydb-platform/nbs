@@ -10162,8 +10162,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().DispatchEvents(
             TDispatchOptions{
                 .FinalEvents = {TDispatchOptions::TFinalEventCondition(
-                    TEvIndexTablet::EvGetStorageStatsResponse,
-                    2)}});
+                    TEvIndexTabletPrivate::EvAggregateStatsCompleted,
+                    fsConfig.ShardIds().size() + 1)}});
 
         {
             using TRequest = TEvIndexTabletPrivate::TEvUpdateCounters;
@@ -11801,7 +11801,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 ->GetAtomic() / shardCount;
 
         // Linear complexity by shardCount.
-        UNIT_ASSERT_LE(storageStatsRequestsPerShard, 4);
+        UNIT_ASSERT_LE(storageStatsRequestsPerShard, 5);
 
         auto mainFsCounters = GetFileSystemCounters(env, fsId);
         UNIT_ASSERT_VALUES_EQUAL(

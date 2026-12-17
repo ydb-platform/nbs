@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
+#include <cloud/storage/core/libs/diagnostics/public.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/random/fast.h>
@@ -1392,6 +1394,44 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
         tablet.DestroyHandle(handle2);
         checkHandlesCounters(0, 0);
+    }
+
+    Y_UNIT_TEST(ShouldReportAggregateUsedCountersRightAfterRestart)
+    {
+        TTestEnv env;
+        auto registry = env.GetRegistry();
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        const auto handle = CreateHandle(tablet, nodeId);
+        tablet.WriteData(handle, 0, 2 * DefaultBlockSize, 'a');
+
+        const auto restartTs = env.GetRuntime().GetCurrentTime();
+        tablet.RebootTablet();
+        tablet.RecoverSession();
+
+        // The restarted tablet schedules its first TEvUpdateCounters
+        // UpdateCountersInterval after the load, and the test runtime delivers
+        // a scheduled event only by moving the time to its deadline. So the
+        // counters checked below can't have been set by that event.
+        UNIT_ASSERT_LT(
+            env.GetRuntime().GetCurrentTime() - restartTs,
+            UpdateCountersInterval);
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"sensor", "AggregateUsedBytesCount"}, {"filesystem", "test"}},
+             2 * DefaultBlockSize},
+            {{{"sensor", "AggregateUsedNodesCount"}, {"filesystem", "test"}},
+             1},
+        });
     }
 
     Y_UNIT_TEST(ShouldReportWriteBackCacheConfig)
