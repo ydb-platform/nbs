@@ -19,6 +19,8 @@ class TFileSystemShardFactory final: public IFileSystemShardFactory
 private:
     const bool RuntimeEnabled;
 
+    TVector<std::weak_ptr<IFileSystemShard>> Registry;
+
 public:
     explicit TFileSystemShardFactory(bool runtimeEnabled)
         : RuntimeEnabled(runtimeEnabled)
@@ -46,12 +48,30 @@ public:
             return storageGroup.GetError();
         }
 
-        return CreateHashTableIndexFileSystemShard(
+        auto shard = CreateHashTableIndexFileSystemShard(
             fileSystemId,
             shardNo,
             generation,
             storageGroup.ExtractResult(),
             config.GetPersistentConfig());
+        Registry.push_back(shard);
+        return shard;
+    }
+
+    void Start() override
+    {
+    }
+
+    void Stop() override
+    {
+        for (auto& x: Registry) {
+            auto shard = x.lock();
+            if (!shard) {
+                continue;
+            }
+
+            shard->TearDown();
+        }
     }
 };
 

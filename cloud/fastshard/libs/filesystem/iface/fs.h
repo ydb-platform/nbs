@@ -10,6 +10,7 @@
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/startable.h>
 
 #include <library/cpp/threading/future/future.h>
 
@@ -158,7 +159,7 @@ struct IFileSystemShard
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct IFileSystemShardFactory
+struct IFileSystemShardFactory: IStartable
 {
     virtual ~IFileSystemShardFactory() = default;
 

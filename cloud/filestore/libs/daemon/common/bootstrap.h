@@ -89,6 +89,7 @@ protected:
     IProfileLogPtr ProfileLog;
     IActorSystemPtr ActorSystem;
     NFastShard::IFileSystemServerPtr FastShardServer;
+    NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
     NStorage::TRdmaTabletRegistryPtr RdmaTabletRegistry;
     NCloud::NStorage::NRdma::IClientPtr RdmaClient;
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;

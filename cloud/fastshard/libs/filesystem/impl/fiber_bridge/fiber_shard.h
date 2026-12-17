@@ -115,23 +115,17 @@ private:
     //
 
     mutable TInflightFiberRegistry InflightFibers;
+    std::atomic_bool TearingDown = false;
+    bool TornDown = false;
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
         : Impl(std::move(impl))
     {}
 
-    /**
-     * Joins every fiber this shard has spawned, including the detached
-     * TearDown fiber. Without the join a fiber tail could outlive the
-     * shard and, in tests, the FiberScheduler itself - the environment
-     * teardown then catches the fiber in the scheduler lists and aborts.
-     */
     ~TFiberShard() override
     {
-        Impl->StopCleanup();
-
-        InflightFibers.WaitAll();
+        TearDown();
     }
 
 private:
@@ -338,17 +332,44 @@ public:
 
     void TearDown() override
     {
-        auto* fiberFuture = InflightFibers.Acquire();
+        //
+        // Stop accepting new requests.
+        //
+
+        TearingDown.store(true);
+
+        //
+        // Stop background work.
+        //
+
+        Impl->StopCleanup();
+
+        //
+        // Perform shard-specific teardown.
+        //
+
         const int r = silk::FiberScheduler::run(
             TearDownFiberMain,
-            TFiberShardTearDownParams{.Impl = Impl},
-            fiberFuture);
+            TFiberShardTearDownParams{.Impl = Impl});
         if (r) {
-            InflightFibers.Remove(fiberFuture);
             SILK_ERROR(
                 "failed to spawn tear-down fiber: %s",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
         }
+
+        //
+        // Drain currently processing requests.
+        //
+
+        InflightFibers.WaitAll();
+
+        //
+        // Prevent teardown replay. Non-atomic flag - TearDown() is not expected
+        // to be called from multiple threads concurrently so it's better to let
+        // thread sanitizer find such issues.
+        //
+
+        TornDown = true;
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \
