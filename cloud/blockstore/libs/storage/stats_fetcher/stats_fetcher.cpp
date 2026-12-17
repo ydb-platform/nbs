@@ -29,7 +29,8 @@ TStatsFetcherActor::TStatsFetcherActor(
 
 void TStatsFetcherActor::Bootstrap(const TActorContext& ctx)
 {
-    const auto error = CpuWaitCalculator.Init(ctx.Monotonic());
+    const auto error =
+        CpuWaitCalculator.Init(AppData(ctx)->MonotonicTimeProvider);
     if (HasError(error)) {
         LOG_WARN_S(
             ctx,
@@ -58,7 +59,7 @@ void TStatsFetcherActor::HandleWakeup(
 {
     Y_UNUSED(ev);
 
-    auto [cpuLack, error] = CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
+    auto [cpuLack, error] = CpuWaitCalculator.CalculateCpuWait();
     if (HasError(error)) {
         *CpuWaitCounter = 0;
         LOG_WARN_S(

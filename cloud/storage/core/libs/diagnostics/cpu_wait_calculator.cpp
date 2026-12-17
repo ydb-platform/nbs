@@ -18,6 +18,9 @@ TResultOrError<TDuration> TCpuWaitCalculator::ReadCpuWaitTotal() const
     if (!StatsFetcher) {
         return MakeError(E_INVALID_STATE, "CPU wait stats fetcher is missing");
     }
+    if (!TimeProvider) {
+        return MakeError(E_INVALID_STATE, "Time provider is missing");
+    }
 
     auto result = StatsFetcher->ReadCpuWaitTotal();
     if (HasError(result)) {
@@ -26,29 +29,32 @@ TResultOrError<TDuration> TCpuWaitCalculator::ReadCpuWaitTotal() const
     return result;
 }
 
-NProto::TError TCpuWaitCalculator::Init(TMonotonic now)
+NProto::TError TCpuWaitCalculator::Init(
+    TIntrusivePtr<IMonotonicTimeProvider> timeProvider)
 {
     Initialized = true;
+    TimeProvider = std::move(timeProvider);
+
     auto [value, error] = ReadCpuWaitTotal();
     if (HasError(error)) {
         return error;
     }
-    Last = TMeasurement{.Value = value, .Timestamp = now};
+    Last = TMeasurement{.Value = value, .Timestamp = TimeProvider->Now()};
     return {};
 }
 
-TResultOrError<std::optional<ui64>> TCpuWaitCalculator::CalculateCpuWait(
-    TMonotonic now)
+TResultOrError<std::optional<ui64>> TCpuWaitCalculator::CalculateCpuWait()
 {
     Y_DEBUG_ABORT_UNLESS(Initialized, "Call Init() before CalculateCpuWait()");
-
-    if (Last && now <= Last->Timestamp) {
-        return std::optional<ui64>{};
-    }
 
     auto [value, error] = ReadCpuWaitTotal();
     if (HasError(error)) {
         return error;
+    }
+
+    const auto now = TimeProvider->Now();
+    if (Last && now <= Last->Timestamp) {
+        return std::optional<ui64>{};
     }
 
     const auto previous =

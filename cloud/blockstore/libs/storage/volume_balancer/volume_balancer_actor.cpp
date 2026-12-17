@@ -58,7 +58,8 @@ TVolumeBalancerActor::TVolumeBalancerActor(
 
 void TVolumeBalancerActor::Bootstrap(const TActorContext& ctx)
 {
-    const auto error = CpuWaitCalculator.Init(ctx.Monotonic());
+    const auto error =
+        CpuWaitCalculator.Init(AppData(ctx)->MonotonicTimeProvider);
     if (HasError(error)) {
         LOG_WARN_S(
             ctx,
@@ -164,8 +165,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
     if (State) {
         auto *msg = ev->Get();
 
-        auto [cpuLack, error] =
-            CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
+        auto [cpuLack, error] = CpuWaitCalculator.CalculateCpuWait();
         if (HasError(error)) {
             *CpuWaitCounter = 0;
             LOG_WARN_S(
