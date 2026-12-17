@@ -113,15 +113,10 @@ TPartitionActor::TPartitionActor(
     if (IsMergedBlobsCompressionEnabled()) {
         auto compressor = TBlobCompressor::Create(
             codec.GetResult(),
-            TBlobCompressor::TCompressionConfig{
-                PartitionConfig.GetBlockSize(),
-                Config->GetMergedBlobsCompressionChunkSize(),
-                Config->GetHugeBlobSlotSizes(),
-                static_cast<ui32>(NKikimr::TDiskBlob::GetBlobHeaderSize(
-                    NKikimr::EBlobHeaderMode::OLD_HEADER)),
-                Config->GetMinHugeBlobPartSizeHDD(),
-                Config->GetMinHugeBlobPartSizeSSD(),
-                Config->GetMergedBlobsCompressionMinSavingsPercent()});
+            *Config,
+            PartitionConfig,
+            NKikimr::TDiskBlob::GetBlobHeaderSize(
+                NKikimr::EBlobHeaderMode::OLD_HEADER));
         if (HasError(compressor.GetError())) {
             ReportInvalidBlobCompressionSettings(
                 FormatError(compressor.GetError()),

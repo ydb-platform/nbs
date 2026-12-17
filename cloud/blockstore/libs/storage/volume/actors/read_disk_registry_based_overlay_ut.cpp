@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 
 #include <cloud/storage/core/libs/common/sglist_test.h>
+#include <cloud/storage/core/libs/compression/blob_compression.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
 #include <contrib/ydb/core/testlib/tablet_helpers.h>
@@ -321,30 +322,15 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         TBlobPiece1.MutableNotCompressedMarker();
         TBlobPiece1.MutableRanges()->Add(std::move(RangeInBlob1));
 
-        const TVector<TString> blobBlocks{
-            TString(blockSize, 6),
-            TString(blockSize, 7),
-            TString(blockSize, 5)};
-        TSgList blobSglist;
-        for (const auto& block: blobBlocks) {
-            blobSglist.emplace_back(block.data(), block.size());
-        }
-        auto compressor = TBlobCompressor::Create(
+        const TString payload = TString(blockSize, 6) + TString(blockSize, 7) +
+                                TString(blockSize, 5);
+        auto compressedOrError = CompressChunks(
             NCloud::NProto::COMPRESSION_CODEC_ZSTD_3,
-            {blockSize,
-             2 * blockSize,
-             {} /* hugeBlobSlotSizes */,
-             0 /* hugeBlobHeaderSize */,
-             0 /* minHugeBlobPartSizeHDD */,
-             0 /* minHugeBlobPartSizeSSD */,
-             0 /* minSavingsPercent */});
-        UNIT_ASSERT(!HasError(compressor.GetError()));
-        auto compressedOrError = compressor.GetResult()->CompressBlob(
-            blobSglist,
-            false /* isSsd */,
-            NKikimr::TBlobStorageGroupType(),
-            NKikimr::TErasureType::CrcModeNone,
-            false /* calculateChecksums */);
+            blockSize,
+            2 * blockSize,
+            0,   // minSavedPercent
+            payload,
+            {2 * blockSize, blockSize});
         UNIT_ASSERT(!HasError(compressedOrError.GetError()));
         const auto compressed = compressedOrError.ExtractResult();
         NKikimr::TLogoBlobID

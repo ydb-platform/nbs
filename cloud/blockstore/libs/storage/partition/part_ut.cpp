@@ -984,10 +984,12 @@ void InitTestActorRuntime(
         partConfig.SetMaxBlocksInBlob(*partitionInfo.MaxBlocksInBlob);
     }
 
-    auto* cps = partConfig.MutableExplicitChannelProfiles();
-    cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::System));
-    cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Log));
-    cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Index));
+    auto addChannel = [&](EChannelDataKind kind, const TString& poolKind)
+    {
+        auto* profile = partConfig.AddExplicitChannelProfiles();
+        profile->SetDataKind(static_cast<ui32>(kind));
+        profile->SetPoolKind(poolKind);
+    };
 
     const ui32 freshChannelCount = partitionInfo.HasFreshChannel ? 1 : 0;
     const auto poolKinds = GetPoolKinds(
@@ -996,20 +998,21 @@ void InitTestActorRuntime(
         partConfig.GetCloudId(),
         partConfig.GetFolderId(),
         partConfig.GetDiskId());
+    addChannel(EChannelDataKind::System, poolKinds.System);
+    addChannel(EChannelDataKind::Log, poolKinds.Log);
+    addChannel(EChannelDataKind::Index, poolKinds.Index);
     for (ui32 i = 0; i < channelCount - DataChannelOffset - freshChannelCount;
          ++i)
     {
-        auto* profile = cps->Add();
-        profile->SetDataKind(static_cast<ui32>(
-            i < partitionInfo.MixedChannelCount ? EChannelDataKind::Mixed
-                                                : EChannelDataKind::Merged));
-        profile->SetPoolKind(
-            i < partitionInfo.MixedChannelCount ? poolKinds.Mixed
-                                                : poolKinds.Merged);
+        if (i < partitionInfo.MixedChannelCount) {
+            addChannel(EChannelDataKind::Mixed, poolKinds.Mixed);
+        } else {
+            addChannel(EChannelDataKind::Merged, poolKinds.Merged);
+        }
     }
 
     if (partitionInfo.HasFreshChannel) {
-        cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Fresh));
+        addChannel(EChannelDataKind::Fresh, poolKinds.Fresh);
     }
 
     auto diagConfig = CreateTestDiagnosticsConfig(std::move(diagnosticsConfig));

@@ -14,7 +14,7 @@ import "cloud/storage/core/protos/media.proto";
 message TChannelProfile
 {
     uint32 DataKind = 1;
-    string PoolKind = 2;    // needed only for mon pages
+    string PoolKind = 2;    // used for compression settings and monitoring
 }
 
 ////////////////////////////////////////////////////////////////////////////////

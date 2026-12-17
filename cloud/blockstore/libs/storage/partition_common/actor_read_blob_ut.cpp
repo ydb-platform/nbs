@@ -6,6 +6,7 @@
 #include <cloud/blockstore/libs/storage/api/public.h>
 
 #include <cloud/storage/core/libs/common/sglist_test.h>
+#include <cloud/storage/core/libs/compression/blob_compression.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
 #include <contrib/ydb/library/actors/testlib/test_runtime.h>
@@ -70,7 +71,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
 
         TVector<ui16> BlobOffsets = {4, 5, 6, 8, 16};
         bool IncompressiblePayload = false;
-        TCompressedBlob Blob;
+        NCloud::TCompressedBlob Blob;
         NKikimr::TLogoBlobID BlobId;
         TVector<TString> Blocks;
         TGuardedSgList GuardedSglist;
@@ -105,30 +106,15 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     byte = static_cast<char>(rng.GenRand());
                 }
             }
-            auto sgListOrError = SgListNormalize(
-                TBlockDataRef(payload.data(), payload.size()),
-                BlockSize);
-            UNIT_ASSERT_C(
-                !HasError(sgListOrError.GetError()),
-                FormatError(sgListOrError.GetError()));
-            auto compressor = TBlobCompressor::Create(
+            auto blobOrError = CompressChunks(
                 codec,
-                {BlockSize,
-                 ChunkSize,
-                 {} /* hugeBlobSlotSizes */,
-                 0 /* hugeBlobHeaderSize */,
-                 0 /* minHugeBlobPartSizeHDD */,
-                 0 /* minHugeBlobPartSizeSSD */,
-                 0 /* minSavingsPercent */});
-            UNIT_ASSERT_C(
-                !HasError(compressor.GetError()),
-                FormatError(compressor.GetError()));
-            auto blobOrError = compressor.GetResult()->CompressBlob(
-                sgListOrError.GetResult(),
-                false,   // isSsd
-                NKikimr::TBlobStorageGroupType(),
-                NKikimr::TErasureType::CrcModeNone,
-                false);   // calculateChecksums
+                BlockSize,
+                ChunkSize,
+                0,   // minSavedPercent
+                payload,
+                SplitIntoChunks(
+                    {SafeIntegerCast<ui32>(payload.size())},
+                    ChunkSize));
             UNIT_ASSERT_C(
                 !HasError(blobOrError.GetError()),
                 FormatError(blobOrError.GetError()));
