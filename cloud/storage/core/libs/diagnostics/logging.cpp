@@ -12,8 +12,6 @@
 #include <util/datetime/base.h>
 #include <util/generic/deque.h>
 #include <util/generic/map.h>
-#include <util/generic/yexception.h>
-#include <util/stream/output.h>
 #include <util/string/builder.h>
 #include <util/system/atexit.h>
 #include <util/system/event.h>
@@ -304,13 +302,12 @@ private:
                     it->LogRecord.size()});
             } catch (...) {
                 // e.g. ENOSPC: drop the record instead of crashing the process
-                try {
-                    if (OnWriteError) {
+                if (OnWriteError) {
+                    try {
                         OnWriteError();
                     }
-                    Cerr << "AsyncLogger: failed to write log record: "
-                         << CurrentExceptionMessage() << Endl;
-                } catch (...) {
+                    catch (...) {
+                    }
                 }
             }
         }

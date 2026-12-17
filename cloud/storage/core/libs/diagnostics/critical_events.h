@@ -100,9 +100,10 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Handler for log write errors (see CreateAsyncLogger). Only bumps the counter:
-// logging the event would send it back to the failing logger.
-void ReportLogWriteErrorWithoutLogging();
+// Handler for log write errors (see CreateAsyncLogger), must be called from
+// a catch block. Bumps the counter and reports to stderr (throttled), but
+// doesn't log: the record would get back to the failing logger.
+void HandleLogWriteError();
 
 void ReportPreconditionFailed(
     TStringBuf file,
