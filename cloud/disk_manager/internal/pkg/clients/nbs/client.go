@@ -1385,10 +1385,6 @@ func (c *client) describe(
 		IsFillFinished: volume.IsFillFinished,
 		Tags:           volume.GetTags(),
 
-		IsSystem:             volume.IsSystem,
-		BaseDiskCheckpointID: volume.BaseDiskCheckpointId,
-		CreationTs:           volume.CreationTs,
-
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
 	}, nil
 }

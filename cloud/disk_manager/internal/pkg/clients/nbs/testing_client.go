@@ -25,8 +25,10 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// ListVolumes returns all IDs in one response; match the NBS server's default
-// MaxMessageSize (64 MiB).
+// ListVolumes returns all volume IDs in one response, without pagination.
+// Override the Go SDK's 8 MiB receive limit with the server's default
+// MaxMessageSize (64 MiB): cloud/blockstore/libs/server/config.cpp.
+// TServer::Start applies this value to the gRPC send/receive limits.
 const listVolumesMaxResponseSize = 64 * 1024 * 1024
 
 type testingClient struct {
@@ -628,16 +630,6 @@ func (c *testingClient) GetCheckpoints(
 ) ([]string, error) {
 
 	return c.client.nbs.GetCheckpoints(ctx, diskID)
-}
-
-func (c *testingClient) DescribeExact(
-	ctx context.Context,
-	diskID string,
-) (diskParams DiskParams, err error) {
-
-	defer c.metrics.StatRequest("DescribeExact")(&err)
-
-	return c.client.describe(ctx, diskID, true /* exactDiskIDMatch */)
 }
 
 func (c *testingClient) List(ctx context.Context) ([]string, error) {
