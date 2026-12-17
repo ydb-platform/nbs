@@ -2,6 +2,15 @@ GO_LIBRARY()
 
 SRCS(
     checkpoints_for_images_and_snapshots.go
+    export_request.go
+)
+
+GO_TEST_SRCS(
+    export_request_test.go
 )
 
 END()
+
+RECURSE_FOR_TESTS(
+    tests
+)

@@ -2,7 +2,6 @@ package snapshots
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/golang/protobuf/proto"
@@ -10,7 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	api "github.com/ydb-platform/nbs/cloud/disk_manager/api"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
+	services_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 )
@@ -26,34 +25,30 @@ func (s *service) ExportSnapshot(
 		))
 	}
 
-	if req.GetSnapshotId() == "" || req.GetFolderId() == "" ||
-		req.GetDst().GetBucket() == "" {
-		return "", common.NewInvalidArgumentError(
-			"snapshot_id, folder_id and destination bucket are required",
+	if req.GetSnapshotId() == "" {
+		return "", services_common.NewExportInvalidArgumentError(
+			"snapshot_id is required",
+		)
+	}
+
+	if req.GetFolderId() == "" {
+		return "", services_common.NewExportInvalidArgumentError(
+			"folder_id is required",
 		)
 	}
 
 	if headers.GetTaskID(ctx) == "" {
-		return "", common.NewInvalidArgumentError(
+		return "", services_common.NewExportInvalidArgumentError(
 			"x-task-id must contain the Compute export task ID",
 		)
 	}
 
-	endpoint, err := url.Parse(req.GetDst().GetEndpoint())
-	if err != nil ||
-		(endpoint.Scheme != "https" && endpoint.Scheme != "http") ||
-		endpoint.Host == "" || endpoint.User != nil ||
-		endpoint.RawQuery != "" || endpoint.Fragment != "" {
-
-		return "", common.NewInvalidArgumentError("invalid S3 endpoint")
-	}
-
-	info := req.GetDecryptionInfo()
-	if info != nil && (info.KekId == "" ||
-		len(info.EncryptedDek) == 0) {
-		return "", common.NewInvalidArgumentError(
-			"decryption_info requires kek_id and encrypted_dek",
-		)
+	endpoint, err := services_common.ParseExportDestination(
+		req.GetDst(),
+		req.GetDecryptionInfo(),
+	)
+	if err != nil {
+		return "", err
 	}
 
 	// Use the same destination for all attempts. Compute prevents concurrent
