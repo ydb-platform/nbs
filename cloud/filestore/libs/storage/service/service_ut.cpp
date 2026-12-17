@@ -23,6 +23,9 @@
 
 #include <contrib/ydb/core/protos/schemeshard/operations.pb.h>
 #include <contrib/ydb/core/base/hive.h>
+#include <contrib/ydb/core/base/tablet_pipe.h>
+
+#include <contrib/ydb/library/actors/core/events.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
@@ -663,24 +666,25 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
 
         auto& runtime = env.GetRuntime();
 
-        bool fail = true;
+        // The first pipe of the session actor is killed instead of connected.
+        bool failed = false;
         TActorId worker;
         runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
-                if (!fail) {
-                    return TTestActorRuntime::DefaultObserverFunc(event);
-                }
-
                 switch (event->GetTypeRewrite()) {
                     case TEvSSProxy::EvDescribeFileStoreRequest: {
                         worker = event->Sender;
                         break;
                     }
                     case TEvTabletPipe::EvClientConnected: {
-                        if (fail && worker && event->Recipient == worker) {
-                            auto* msg = event->Get<TEvTabletPipe::TEvClientConnected>();
-                            const_cast<NKikimrProto::EReplyStatus&>(msg->Status) = NKikimrProto::ERROR;
-                        } else {
-                            fail = false;
+                        if (!failed && worker && event->Recipient == worker) {
+                            failed = true;
+                            runtime.Send(
+                                new IEventHandle(
+                                    event->Sender,
+                                    TActorId(),
+                                    new TEvents::TEvPoisonPill()),
+                                nodeIdx);
+                            return TTestActorRuntime::EEventAction::DROP;
                         }
                         break;
                     }
@@ -691,6 +695,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
 
         THeaders headers = {"test", "client", ""};
         service.CreateSession(headers);
+        UNIT_ASSERT(failed);
     }
 
     Y_UNIT_TEST(ShouldRestoreSessionIfPipeDisconnected)

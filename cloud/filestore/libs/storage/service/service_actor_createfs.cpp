@@ -1,23 +1,28 @@
 #include "service_actor.h"
 
+#include "helpers.h"
 #include "service_actor_fastshard.h"
 #include "service_actor_multishard_configure.h"
 #include "service_actor_multishard_create.h"
+#include "service_actor_multishard_describe.h"
 #include "service_private.h"
 
 #include <cloud/filestore/libs/diagnostics/profile_log_events.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
-#include <cloud/filestore/libs/storage/api/tablet.h>
-#include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/model.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
+
+#include <cloud/storage/core/libs/actors/helpers.h>
+#include <cloud/storage/core/libs/common/error.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/bitops.h>
 #include <util/generic/utility.h>
+#include <util/string/builder.h>
 
 #include <memory>
 #include <utility>
@@ -220,6 +225,54 @@ TResultOrError<TShardCount> ValidateCreateFileSystemRequest(
     return GetShardCount(config, request);
 }
 
+// Rejects a request that plans other shards than the existing ones.
+NProto::TError CheckExistingShards(
+    const NProtoPrivate::TGetFileSystemTopologyResponse& topology,
+    const TMultiShardCreateConfig& config)
+{
+    if (topology.GetShardNo()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << config.FileSystemId.Quote() << " is a shard of "
+                << topology.GetMainFileSystemId().Quote());
+    }
+
+    const auto existing = GetShardTopology(topology);
+    if (existing.GetShards().empty()) {
+        return {};
+    }
+
+    if (existing.ShardsSize() != config.ShardsToCreate.size()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << config.FileSystemId.Quote() << " has "
+                << existing.ShardsSize() << " shards, "
+                << config.ShardsToCreate.size() << " requested");
+    }
+
+    using NProtoPrivate::TShardTopology;
+    for (ui32 i = 0; i < existing.ShardsSize(); ++i) {
+        const auto& shard = existing.GetShards(i);
+        const auto& planned = config.ShardsToCreate[i];
+        if (shard.GetShardId() != planned.Config.GetFileSystemId() ||
+            shard.GetType() != planned.Type)
+        {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "shard " << shard.GetShardId().Quote() << " is "
+                    << TShardTopology::EShardType_Name(shard.GetType()) << ", "
+                    << planned.Config.GetFileSystemId().Quote() << " "
+                    << TShardTopology::EShardType_Name(planned.Type)
+                    << " requested");
+        }
+    }
+
+    return {};
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TCreateFileStoreActor final
@@ -247,6 +300,7 @@ private:
     STFUNC(StateWork);
 
     void CreateMainFileStore(const TActorContext& ctx);
+    void DescribeFileStore(const TActorContext& ctx);
     void CreateShards(const TActorContext& ctx);
     void ConfigureShards(
         const TActorContext& ctx,
@@ -256,8 +310,8 @@ private:
         const TEvSSProxy::TEvCreateFileStoreResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    void HandleShardCreationStateResponse(
-        const TEvIndexTablet::TEvUnsafeChangeTabletStateResponse::TPtr& ev,
+    void HandleMultiShardDescribeResponse(
+        const TEvServicePrivate::TEvMultiShardDescribeResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void HandleMultiShardCreateResponse(
@@ -348,6 +402,15 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     NCloud::Send(ctx, MakeSSProxyServiceId(), std::move(request));
 }
 
+void TCreateFileStoreActor::DescribeFileStore(const TActorContext& ctx)
+{
+    auto actor = CreateMultiShardDescribeActor(
+        StorageConfig,
+        SelfId(),
+        Request.GetFileSystemId());
+    Worker = NCloud::Register(ctx, std::move(actor));
+}
+
 void TCreateFileStoreActor::CreateShards(const TActorContext& ctx)
 {
     auto actor = CreateMultiShardCreateActor(
@@ -395,6 +458,38 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         "[%s] Created main filesystem",
         Request.GetFileSystemId().c_str());
 
+    // The main filesystem may have existed before this request.
+    DescribeFileStore(ctx);
+}
+
+void TCreateFileStoreActor::HandleMultiShardDescribeResponse(
+    const TEvServicePrivate::TEvMultiShardDescribeResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    if (HasError(msg->GetError())) {
+        ReplyAndDie(ctx, msg->GetError());
+        return;
+    }
+
+    auto error = CheckExistingShards(msg->Topology, ShardsConfig);
+    if (HasError(error)) {
+        ReplyAndDie(ctx, error);
+        return;
+    }
+
+    if (msg->ShardCreationState) {
+        auto state = InitShardCreationState(
+            *msg->ShardCreationState,
+            ShardsConfig);
+        if (HasError(state)) {
+            ReplyAndDie(ctx, state.GetError());
+            return;
+        }
+
+        ShardsConfig.State = state.ExtractResult();
+    }
+
     if (ShardsConfig.ShardsToCreate.empty()) {
         // A filesystem without shards still gets the flags.
         if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
@@ -407,68 +502,6 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         // TODO: fill filestore info
         ReplyAndDie(ctx);
         return;
-    }
-
-    // If inflight management is off, we can skip directly to shard creation.
-    if (!StorageConfig->GetMaxShardManagementRequestsInFlight()) {
-        CreateShards(ctx);
-        return;
-    }
-
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Reading shard creation state",
-        Request.GetFileSystemId().c_str());
-
-    auto request =
-        std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
-    request->Record.SetFileSystemId(Request.GetFileSystemId());
-
-    // Without a version the tablet only returns the state.
-    request->Record.MutableShardCreationState();
-    NCloud::Send(ctx, MakeIndexTabletProxyServiceId(), std::move(request));
-}
-
-void TCreateFileStoreActor::HandleShardCreationStateResponse(
-    const TEvIndexTablet::TEvUnsafeChangeTabletStateResponse::TPtr& ev,
-    const TActorContext& ctx)
-{
-    const auto& record = ev->Get()->Record;
-    if (HasError(record.GetError())) {
-        ReplyAndDie(
-            ctx,
-            MakeError(
-                E_REJECTED,
-                TStringBuilder()
-                    << "failed to read shard creation state: "
-                    << FormatError(record.GetError())));
-        return;
-    }
-
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Read shard creation state",
-        Request.GetFileSystemId().c_str());
-
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Shard creation state: %s",
-        Request.GetFileSystemId().c_str(),
-        TProtoMessagePrinter().ToString(record).c_str());
-
-    // A tablet of the previous version returns no state.
-    if (record.HasShardCreationState()) {
-        auto state = InitShardCreationState(
-            record.GetShardCreationState(),
-            ShardsConfig);
-        if (HasError(state)) {
-            ReplyAndDie(ctx, state.GetError());
-            return;
-        }
-        ShardsConfig.State = state.ExtractResult();
     }
 
     CreateShards(ctx);
@@ -540,8 +573,8 @@ STFUNC(TCreateFileStoreActor::StateWork)
             TEvSSProxy::TEvCreateFileStoreResponse,
             HandleCreateFileStoreResponse);
         HFunc(
-            TEvIndexTablet::TEvUnsafeChangeTabletStateResponse,
-            HandleShardCreationStateResponse);
+            TEvServicePrivate::TEvMultiShardDescribeResponse,
+            HandleMultiShardDescribeResponse);
         HFunc(
             TEvServicePrivate::TEvMultiShardCreateResponse,
             HandleMultiShardCreateResponse);
