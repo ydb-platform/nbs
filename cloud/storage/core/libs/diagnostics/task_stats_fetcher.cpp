@@ -96,23 +96,32 @@ public:
     {
     }
 
-    TResultOrError<TDuration> GetCpuWait() override
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
     {
         try {
             auto response = NNetlink::Send<TTaskStatsResponse>(
                 NetlinkExecutor,
                 TTaskStatsRequest(GetFamilyId(), Pid)).GetValueSync();
-            auto cpuLack = TDuration::MicroSeconds(
+            return TDuration::MicroSeconds(
                 response.Msg.TaskStats.cpu_delay_total / 1000);
-            auto retval = cpuLack - Last;
-            Last = cpuLack;
-            return retval;
         } catch (...) {
             auto errorMessage = TStringBuilder()
                                 << "Netlink socket error "
                                 << CurrentExceptionMessage().Quote();
             return MakeError(E_FAIL, errorMessage);
         }
+    }
+
+    TResultOrError<TDuration> GetCpuWait() override
+    {
+        auto [total, error] = ReadCpuWaitTotal();
+        if (HasError(error)) {
+            return error;
+        }
+
+        const auto delta = total - Last;
+        Last = total;
+        return delta;
     }
 };
 
