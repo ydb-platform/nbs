@@ -19,6 +19,8 @@ import (
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 	"google.golang.org/grpc"
+	grpc_codes "google.golang.org/grpc/codes"
+	grpc_status "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -119,14 +121,26 @@ func (s *privateService) RetireBaseDisk(
 	req *api.RetireBaseDiskRequest,
 ) (*disk_manager.Operation, error) {
 
+	var srcDisk *types.Disk
+	if req.SrcDiskId != nil {
+		if req.SrcDiskId.DiskId == "" || req.SrcDiskId.ZoneId == "" {
+			return nil, grpc_status.Error(
+				grpc_codes.InvalidArgument,
+				"src_disk_id requires both disk_id and zone_id",
+			)
+		}
+
+		srcDisk = &types.Disk{
+			ZoneId: req.SrcDiskId.ZoneId,
+			DiskId: req.SrcDiskId.DiskId,
+		}
+	}
+
 	taskID, err := s.poolService.RetireBaseDisk(
 		ctx,
 		&pools_protos.RetireBaseDiskRequest{
 			BaseDiskId: req.BaseDiskId,
-			SrcDisk: &types.Disk{
-				ZoneId: req.SrcDiskId.ZoneId,
-				DiskId: req.SrcDiskId.DiskId,
-			},
+			SrcDisk:    srcDisk,
 		},
 	)
 	if err != nil {
