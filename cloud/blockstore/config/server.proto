@@ -313,6 +313,19 @@ message TServerConfig
     // Only static configuration value is used. Runtime configuration updates
     // do not affect the value used.
     optional bool DynamicYamlConfigurationEnabled = 140;
+
+    // Use device mapper to create linear mappings over freshly allocated NBD
+    // devices. Requires AutomaticNbdDeviceManagement. Existing endpoints select
+    // the device type based on their persisted path regardless of this flag.
+    optional bool NbdDeviceMapper = 141;
+
+    // Prefix for mapped devices. Defaults to /dev/dm-nbd. NBS will own
+    // these paths; parent directory must exist. Both this and NbdDevicePrefix
+    // must remain unchanged while persisted mapped endpoints exist.
+    optional string NbdDeviceMapperPrefix = 142;
+
+    // Device mapper control node. Defaults to /dev/mapper/control.
+    optional string DeviceMapperControl = 143;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

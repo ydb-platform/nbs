@@ -3,7 +3,7 @@
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
-#include <util/folder/path.h>
+#include <util/generic/hash.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
 
@@ -15,12 +15,50 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString GetMappedDevicePath(const TString& path)
+template <typename F>
+TFuture<NProto::TError> Execute(const TExecutorPtr& executor, F func)
 {
-    const TFsPath devicePath(path);
-    return (devicePath.Parent() / ("nbs-mapped-" + devicePath.GetName()))
-        .GetPath();
+    return SafeAsyncExecute([&] {
+        return executor->Execute(std::move(func))
+            .Apply([](const auto& result) {
+                return SafeExecute<NProto::TError>([&] {
+                    return result.GetValue();
+                });
+            });
+    });
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TMappingQueue
+{
+private:
+    const TExecutorPtr Executor;
+
+    THashMap<TString, TFuture<NProto::TError>> Operations;
+
+public:
+    explicit TMappingQueue(TExecutorPtr executor)
+        : Executor(std::move(executor))
+    {}
+
+    template <typename F>
+    TFuture<NProto::TError> Execute(const TString& mappedPath, F func)
+    {
+        auto& operation = Operations[mappedPath];
+        if (!operation.Initialized() || operation.IsReady()) {
+            operation = SafeAsyncExecute(func);
+        } else {
+            operation = operation.Apply(
+                [executor = Executor,
+                 func = std::move(func)](const auto&) mutable
+                {
+                    return NBD::Execute(executor, std::move(func));
+                });
+        }
+        return operation;
+    }
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -32,62 +70,72 @@ private:
     const TExecutorPtr Executor;
     TLog Log;
     const NDeviceMapper::IDeviceMapperPtr Mapper;
+    const std::shared_ptr<TMappingQueue> MappingQueue;
     const IDevicePtr NbdDevice;
+    const TString NbdDevicePrefix;
+    const TString MappedDevicePrefix;
 
     TFuture<NProto::TError> StartResult;
+    bool Stopped = false;
 
 public:
     TMappedDevice(
         TLog log,
         TExecutorPtr executor,
         NDeviceMapper::IDeviceMapperPtr mapper,
-        IDevicePtr nbdDevice)
+        std::shared_ptr<TMappingQueue> mappingQueue,
+        IDevicePtr nbdDevice,
+        TString nbdDevicePrefix,
+        TString mappedDevicePrefix)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
+        , MappingQueue(std::move(mappingQueue))
         , NbdDevice(std::move(nbdDevice))
+        , NbdDevicePrefix(std::move(nbdDevicePrefix))
+        , MappedDevicePrefix(std::move(mappedDevicePrefix))
     {}
 
     TFuture<NProto::TError> Start() override
     {
         if (!StartResult.Initialized()) {
-            StartResult = Execute([self = shared_from_this()] {
-                return self->DoStart();
-            });
+            StartResult = Execute(
+                Executor,
+                [self = shared_from_this()] {
+                    return self->DoStart();
+                });
         }
         return StartResult;
     }
 
     TFuture<NProto::TError> Stop(bool deleteDevice) override
     {
-        return Execute([self = shared_from_this(), deleteDevice] {
-            return self->DoStop(deleteDevice);
-        });
+        return Execute(
+            Executor,
+            [self = shared_from_this(), deleteDevice] {
+                return self->DoStop(deleteDevice);
+            });
     }
 
     TFuture<NProto::TError> Resize(ui64 bytes) override
     {
-        return Execute([self = shared_from_this(), bytes] {
-            return self->DoResize(bytes);
-        });
+        return Execute(
+            Executor,
+            [self = shared_from_this(), bytes] {
+                return self->DoResize(bytes);
+            });
     }
 
     TString GetPath() const override
     {
-        return GetMappedDevicePath(NbdDevice->GetPath());
+        const auto path = NbdDevice->GetPath();
+        Y_ENSURE(
+            path.StartsWith(NbdDevicePrefix),
+            "Unexpected NBD device path: " << path);
+        return MappedDevicePrefix + path.substr(NbdDevicePrefix.size());
     }
 
 private:
-    template <typename F>
-    TFuture<NProto::TError> Execute(F func)
-    {
-        return SafeAsyncExecute([this, &func] {
-            return Executor->Execute([func = std::move(func)] {
-                return SafeExecute<NProto::TError>(func);
-            });
-        });
-    }
-
     // Can be used with temporary futures.
     NProto::TError WaitFor(TFuture<NProto::TError> future)
     {
@@ -127,9 +175,13 @@ private:
             return nbdStart;
         }
         const auto path = NbdDevice->GetPath();
-        const auto mappedPath = GetMappedDevicePath(path);
+        const auto mappedPath = GetPath();
         STORAGE_INFO("Start mapped device " << mappedPath);
-        auto error = WaitFor(Mapper->Create(path, mappedPath));
+        auto error = WaitFor(MappingQueue->Execute(
+            mappedPath,
+            [self = shared_from_this(), path, mappedPath] {
+                return self->Mapper->Create(path, mappedPath);
+            }));
         if (HasError(error)) {
             const auto removeDevice = nbdStart.GetCode() != S_ALREADY;
             return CleanupFailedStart(
@@ -142,13 +194,20 @@ private:
 
     NProto::TError DoStop(bool deleteDevice)
     {
+        if (!deleteDevice) {
+            Stopped = true;
+        }
         const auto path = NbdDevice->GetPath();
-        const auto mappedPath = GetMappedDevicePath(path);
+        const auto mappedPath = GetPath();
         STORAGE_INFO(
             "Stop mapped device " << mappedPath
                                   << ": delete_device=" << deleteDevice);
         if (deleteDevice) {
-            const auto error = WaitFor(Mapper->Remove(mappedPath));
+            const auto error = WaitFor(MappingQueue->Execute(
+                mappedPath,
+                [self = shared_from_this(), mappedPath] {
+                    return self->Mapper->Remove(mappedPath);
+                }));
             if (HasError(error)) {
                 return error;
             }
@@ -161,18 +220,33 @@ private:
 
     NProto::TError DoResize(ui64 bytes)
     {
+        if (Stopped) {
+            return MakeError(E_REJECTED, "Mapped device is stopped");
+        }
         const auto path = NbdDevice->GetPath();
         STORAGE_INFO(
             "Resize backing device " << path << " to " << bytes << " bytes");
         const auto error = WaitFor(NbdDevice->Resize(bytes));
+        if (Stopped) {
+            return MakeError(E_REJECTED, "Mapped device is stopped");
+        }
         if (HasError(error)) {
             return error;
         }
-        const auto mappedPath = GetMappedDevicePath(path);
-        STORAGE_INFO(
-            "Resize mapped device " << mappedPath << " to " << bytes
-                                    << " bytes");
-        return WaitFor(Mapper->Resize(path, mappedPath, bytes));
+        const auto mappedPath = GetPath();
+        return WaitFor(MappingQueue->Execute(
+            mappedPath,
+            [self = shared_from_this(), path, mappedPath, bytes] {
+                if (self->Stopped) {
+                    return MakeFuture(
+                        MakeError(E_REJECTED, "Mapped device is stopped"));
+                }
+                auto& Log = self->Log;
+                STORAGE_INFO(
+                    "Resize mapped device " << mappedPath << " to " << bytes
+                                            << " bytes");
+                return self->Mapper->Resize(path, mappedPath, bytes);
+            }));
     }
 };
 
@@ -185,8 +259,9 @@ private:
     const TExecutorPtr Executor;
     TLog Log;
     const NDeviceMapper::IDeviceMapperPtr Mapper;
+    const std::shared_ptr<TMappingQueue> MappingQueue;
     const IDeviceFactoryPtr NbdFactory;
-    const TString NbdPrefix;
+    const TString NbdDevicePrefix;
     const TString MappedDevicePrefix;
     const bool MapNewDevices;
 
@@ -196,17 +271,23 @@ public:
         TExecutorPtr executor,
         NDeviceMapper::IDeviceMapperPtr mapper,
         IDeviceFactoryPtr nbdFactory,
-        TString nbdPrefix,
+        TString nbdDevicePrefix,
+        TString mappedDevicePrefix,
         bool mapNewDevices)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
+        , MappingQueue(std::make_shared<TMappingQueue>(Executor))
         , NbdFactory(std::move(nbdFactory))
-        , NbdPrefix(std::move(nbdPrefix))
-        , MappedDevicePrefix(GetMappedDevicePath(NbdPrefix))
+        , NbdDevicePrefix(std::move(nbdDevicePrefix))
+        , MappedDevicePrefix(std::move(mappedDevicePrefix))
         , MapNewDevices(mapNewDevices)
     {
-        Y_ENSURE(NbdPrefix, "Empty NBD device prefix");
+        Y_ENSURE(NbdDevicePrefix, "Empty NBD device prefix");
+        Y_ENSURE(MappedDevicePrefix, "Empty mapped device prefix");
+        Y_ENSURE(
+            NbdDevicePrefix != MappedDevicePrefix,
+            "Device prefixes must differ");
     }
 
     IDevicePtr Create(
@@ -225,14 +306,17 @@ public:
         const auto suffix = devicePath.substr(MappedDevicePrefix.size());
         auto device = NbdFactory->Create(
             address,
-            NbdPrefix + suffix,
+            NbdDevicePrefix + suffix,
             blockCount,
             blockSize);
         return std::make_shared<TMappedDevice>(
             Log,
             Executor,
             Mapper,
-            std::move(device));
+            MappingQueue,
+            std::move(device),
+            NbdDevicePrefix,
+            MappedDevicePrefix);
     }
 
     IDevicePtr CreateFree(
@@ -243,7 +327,7 @@ public:
     {
         auto device = NbdFactory->CreateFree(
             address,
-            std::move(devicePrefix),
+            devicePrefix,
             blockCount,
             blockSize);
         if (!MapNewDevices) {
@@ -253,7 +337,10 @@ public:
             Log,
             Executor,
             Mapper,
-            std::move(device));
+            MappingQueue,
+            std::move(device),
+            std::move(devicePrefix),
+            MappedDevicePrefix);
     }
 };
 
@@ -267,6 +354,7 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
     NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
+    TString mappedDevicePrefix,
     bool mapNewDevices)
 {
     return std::make_shared<TMappedDeviceFactory>(
@@ -275,6 +363,7 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
         std::move(mapper),
         std::move(nbdFactory),
         std::move(nbdDevicePrefix),
+        std::move(mappedDevicePrefix),
         mapNewDevices);
 }
 

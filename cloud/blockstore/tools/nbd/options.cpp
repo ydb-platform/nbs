@@ -5,6 +5,11 @@
 #include <library/cpp/getopt/small/last_getopt.h>
 
 #include <util/generic/map.h>
+#include <util/string/builder.h>
+
+#include <linux/major.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 namespace NCloud::NBlockStore::NBD {
 
@@ -171,9 +176,13 @@ void TOptions::Parse(int argc, char** argv)
         .RequiredArgument("STR")
         .StoreResult(&ListenUnixSocketPath);
 
-    const auto& device = opts.AddLongOption("connect-device")
-        .OptionalArgument("STR")
-        .StoreResult(&ConnectDevicePath);
+    const auto& device =
+        opts.AddLongOption(
+                "connect-device",
+                "configure an NBD device (e.g. /dev/nbd1). If no path is "
+                "specified, select a free one")
+            .OptionalArgument("STR")
+            .StoreResult(&ConnectDevicePath);
 
     opts.AddLongOption("null-blocksize")
         .RequiredArgument("NUM")
@@ -219,10 +228,48 @@ void TOptions::Parse(int argc, char** argv)
         .NoArgument()
         .SetFlag(&Netlink);
 
+    opts.AddLongOption(
+            "device-mapper",
+            "use device mapper to create a linear mapping over the NBD device "
+            "selected by --connect-device")
+        .NoArgument()
+        .SetFlag(&DeviceMapper);
+
+    opts.AddLongOption(
+            "device-mapper-prefix",
+            TStringBuilder() << "prefix for mapped device nodes")
+        .RequiredArgument("STR")
+        .StoreResult(&DeviceMapperPrefix);
+
+    opts.AddLongOption(
+            "device-mapper-control",
+            "path to the device mapper control node")
+        .RequiredArgument("STR")
+        .StoreResult(&DeviceMapperControl);
+
     TOptsParseResultException res(&opts, argc, argv);
 
     if (res.Has(&verbose) && !VerboseLevel) {
         VerboseLevel = "debug";
+    }
+
+    if (DeviceMapper) {
+        Y_ENSURE(
+            DeviceMapperPrefix,
+            "--device-mapper-prefix must not be empty");
+        Y_ENSURE(
+            DeviceMapperControl,
+            "--device-mapper-control must not be empty");
+    }
+
+    if (ConnectDevicePath) {
+        struct stat st = {};
+        if (stat(ConnectDevicePath.c_str(), &st) != 0) {
+            ythrow TSystemError() << "Cannot stat " << ConnectDevicePath;
+        }
+        Y_ENSURE(
+            S_ISBLK(st.st_mode) && major(st.st_rdev) == NBD_MAJOR,
+            "--connect-device must refer to an NBD block device");
     }
 
     Y_ENSURE(DeviceMode == EDeviceMode::Null || DiskId);

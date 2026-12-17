@@ -136,6 +136,9 @@ public:
     TString GetNbdDevicePrefix() const;
     ui32 GetSocketAccessMode() const;
     bool GetNbdNetlink() const;
+    bool GetNbdDeviceMapper() const;
+    TString GetNbdDeviceMapperPrefix() const;
+    TString GetDeviceMapperControl() const;
     TDuration GetNbdRequestTimeout() const;
     TDuration GetNbdConnectionTimeout() const;
     bool GetAllowAllRequestsViaUDS() const;

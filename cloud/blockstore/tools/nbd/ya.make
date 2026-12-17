@@ -16,6 +16,7 @@ PEERDIR(
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/nbd
     cloud/blockstore/libs/service
+    cloud/storage/core/libs/coroutine
     cloud/storage/core/libs/grpc
     cloud/storage/core/libs/version
     library/cpp/lwtrace/mon

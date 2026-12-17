@@ -2,7 +2,11 @@
 
 #include "private.h"
 
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
+
 #include <cloud/blockstore/public/api/protos/volume.pb.h>
+
+#include <cloud/storage/core/libs/device_mapper/device_mapper_linux.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/string.h>
@@ -54,6 +58,9 @@ struct TOptions
     TString ConnectDevicePath;
 
     bool Netlink = false;
+    bool DeviceMapper = false;
+    TString DeviceMapperPrefix{DEVICE_MAPPER_PREFIX};
+    TString DeviceMapperControl{NDeviceMapper::DEVICE_MAPPER_CONTROL};
     bool Disconnect = false;
     bool Reconfigure = false;
 
