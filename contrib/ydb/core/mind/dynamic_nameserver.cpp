@@ -653,7 +653,7 @@ void TDynamicNameserver::RegisterNewCacheMiss(TCacheMiss* cacheMiss, TDynamicCon
     LOG_D("New cache miss"
         << ": nodeId# " << cacheMiss->NodeId
         << ", deadline# " << cacheMiss->Deadline);
-    
+
     bool newEarliestDeadline = config->PendingCacheMisses.Empty() || config->PendingCacheMisses.Top()->Deadline > cacheMiss->Deadline;
     if (cacheMiss->NeedScheduleDeadline && newEarliestDeadline) {
         LOG_D("Schedule wakeup for new earliest deadline " << cacheMiss->Deadline);
