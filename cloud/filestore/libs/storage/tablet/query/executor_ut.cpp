@@ -289,17 +289,26 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
 
     Y_UNIT_TEST(ShouldRejectUnsupportedTypesInPredicates)
     {
-        const TVector<TString> queries = {
+        const TVector<TString> rejected = {
             "SELECT Value FROM ExtraTypes WHERE Value = Value",
             "SELECT Value FROM ExtraTypes WHERE Value IN {Value}",
             "SELECT Value FROM ExtraTypes WHERE Id = Value",
             "SELECT Value FROM ExtraTypes WHERE Id IN {Value}",
         };
-        for (const auto& query: queries) {
+        for (const auto& query: rejected) {
             auto result = BindQuery(query);
             UNIT_ASSERT_C(HasError(result.GetError()), query);
             UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
             UNIT_ASSERT(!result.GetError().GetMessage().empty());
+        }
+
+        const TVector<TString> accepted = {
+            "SELECT Value FROM ExtraTypes WHERE Id = Id",
+            "SELECT Value FROM ExtraTypes WHERE Id IN {Id}",
+        };
+        for (const auto& query: accepted) {
+            auto result = BindQuery(query);
+            UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
         }
     }
 }
@@ -443,7 +452,7 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         UNIT_ASSERT_VALUES_EQUAL(result.Rows.size(), 1);
         UNIT_ASSERT_VALUES_EQUAL(fixture.Env.Faults, 0);
         const auto retry = fixture.TryRun("SELECT * FROM Blobs");
-        UNIT_ASSERT_VALUES_EQUAL(E_TRY_AGAIN, retry.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, retry.GetError().GetCode());
         UNIT_ASSERT(retry.GetResult().Rows.empty());
         UNIT_ASSERT(fixture.Env.Faults > 0);
 
