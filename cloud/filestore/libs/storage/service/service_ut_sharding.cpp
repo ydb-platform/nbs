@@ -11716,23 +11716,27 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             true);
     }
 
-    SERVICE_TEST(
-        ShouldReportWeightedDeterministicBalancerWithoutStrictEnforcement)
+    SERVICE_TEST(ShouldFallBackToRandomBalancerWithoutStrictEnforcement)
     {
-        config.SetShardBalancerPolicy(
-            NProto::SBP_WEIGHTED_DETERMINISTIC);
+        config.SetShardBalancerPolicy(NProto::SBP_WEIGHTED_DETERMINISTIC);
         config.SetStrictFileSystemSizeEnforcementEnabled(false);
+
+        // The random balancer honors space reserves. Set them above both the
+        // initial capacity estimate and the actual capacity of each shard.
+        config.SetMaxFileBlocks(1_GB / 4_KB);
+        config.SetShardBalancerDesiredFreeSpaceReserve(2_GB);
+        config.SetShardBalancerMinFreeSpaceReserve(2_GB);
 
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        const auto counters =
-            env.GetCounters()->FindSubgroup("component", "service");
-        UNIT_ASSERT(counters);
-        const auto counter = counters->GetCounter(
-            "AppCriticalEvents/"
-            "IncompatibleFeatures");
-        UNIT_ASSERT(counter->GetAtomic() > 0);
+        const auto headers = service.InitSession(fsConfig.FsId, "client");
+        service.SendCreateNodeRequest(
+            headers,
+            TCreateNodeArgs::File(RootNodeId, "file"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_NOSPC,
+            service.RecvCreateNodeResponse()->GetStatus());
     }
 
     SERVICE_TEST(ShouldHaveCorrectAggregateCounters)
