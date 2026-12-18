@@ -523,13 +523,11 @@ def test_dynamic_blockstore_config_lifecycle():
         )
         log = wait_runtime_rejection(nbs)
         updates = wait_config_delivery(nbs, updates, acknowledged=False)
-        # TODO: restore after fixing startup AppCriticalEvents registration.
-        # https://github.com/ydb-platform/nbs/issues/7166
-        # parse_errors = nbs.counters.find({
-        #     "component": "server",
-        #     "sensor": "AppCriticalEvents/DynamicConfigError",
-        # })
-        # assert parse_errors is not None and parse_errors["value"] >= 1
+        parse_errors = nbs.counters.find({
+            "component": "server",
+            "sensor": "AppCriticalEvents/DynamicConfigError",
+        })
+        assert parse_errors is not None and parse_errors["value"] >= 1
         assert "Fix or roll back the cluster configuration before restarting nodes" in log
         assert "will be lost after a restart" in log
         assert get_icb_values(nbs, "CleanupThreshold") == (600, 300)
