@@ -3,6 +3,7 @@ import time
 
 from cloud.filestore.config.server_pb2 import TServerAppConfig
 from cloud.filestore.config.storage_pb2 import TStorageConfig
+from cloud.filestore.tests.python.lib.common import wait_for
 from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_filestore_server
 from cloud.filestore.tests.python.lib.server import wait_for_filestore_vhost
 from cloud.filestore.tests.python.lib.daemon_config import FilestoreServerConfigGenerator
@@ -47,9 +48,24 @@ def check_configs(mon_port, ydb):
         r.raise_for_status()
         return r.text.find(text) != -1
 
-    assert query_monitoring(
-        f'http://localhost:{mon_port}/actors/logger?c=2049',
-        'Sampling rate: 0')
+    logger_url = f'http://localhost:{mon_port}/actors/logger?c=2049'
+
+    def check_initial_sampling_rate():
+        try:
+            response = requests.get(logger_url, timeout=2)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            return False
+
+        # The startup listener returns 404 for actor pages.
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        assert 'Sampling rate: 0' in response.text
+        return True
+
+    assert wait_for(
+        check_initial_sampling_rate, timeout_seconds=10, multiply=1
+    ), f'{logger_url} did not become ready'
 
     app_config = config_pb2.TAppConfig()
 
