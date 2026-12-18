@@ -25,6 +25,7 @@ SET(
 )
 
 SET(QEMU_VIRTIO fs)
+SET(NFS_USE_IC_RDMA yes)
 
 DEPENDS(contrib/ydb/apps/ydbd)
 SET(YDB_BINARY_PATH contrib/ydb/apps/ydbd/ydbd)

@@ -17,6 +17,9 @@ SET(RECIPE_ARGS
 
 IF (OPENSOURCE)
     SET_APPEND(RECIPE_ARGS --enable-external-data-channel)
+ENDIF()
+
+IF (NFS_USE_IC_RDMA)
     SET_APPEND(RECIPE_ARGS --use-ic-rdma)
 ENDIF()
 
