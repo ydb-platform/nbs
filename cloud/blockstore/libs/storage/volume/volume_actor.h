@@ -560,6 +560,9 @@ private:
         const TEvConfigsManager::TEvConfigChanged::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    // Notify partitions and wrappers about a storage config change.
+    void SendStorageConfigChanged(const NActors::TActorContext& ctx);
+
     void OnActivateExecutor(const NActors::TActorContext& ctx) override;
 
     bool ReassignChannelsEnabled() const override;

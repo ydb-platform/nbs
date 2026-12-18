@@ -63,6 +63,7 @@ TMirrorPartitionActor::TMirrorPartitionActor(
         TActorId statActorId,
         TActorId resyncActorId)
     : Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , ProfileLog(std::move(profileLog))
     , BlockDigestGenerator(std::move(digestGenerator))
@@ -809,9 +810,20 @@ BLOCKSTORE_HANDLE_UNIMPLEMENTED_REQUEST(GetScanDiskStatus,        TEvVolume);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TMirrorPartitionActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TMirrorPartitionActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(
             TEvNonreplPartitionPrivate::TEvUpdateCounters,
             HandleUpdateCounters);
@@ -911,6 +923,7 @@ STFUNC(TMirrorPartitionActor::StateWork)
 STFUNC(TMirrorPartitionActor::StateZombie)
 {
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters);
 
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvScrubbingNextRange);

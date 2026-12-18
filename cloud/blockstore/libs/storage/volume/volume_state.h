@@ -484,6 +484,14 @@ public:
     std::optional<ui64> FindPartitionTabletId(
         NActors::TActorId partitionActorId) const;
 
+    // Check whether any partition has a bootstrapper, even before it
+    // reports STARTED.
+    bool HasPartitionBootstrappers() const;
+
+    // Return the IDs of actors notified directly by Volume about storage
+    // config changes.
+    [[nodiscard]] TVector<NActors::TActorId> GetStorageConfigRecipients() const;
+
     //
     // State
     //

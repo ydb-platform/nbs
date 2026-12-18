@@ -10634,6 +10634,86 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
                 .GetMaxMigrationIoDepth());
     }
 
+    // Verify that changing a local patch during partition startup replaces the
+    // bootstrapper and the configuration retained by its factory.
+    Y_UNIT_TEST(ShouldRestartBootingPartitionAfterStorageConfigPatch)
+    {
+        // Hold the first partition startup report. The partition must still be
+        // considered starting when the local patch changes.
+        NProto::TStorageServiceConfig config;
+        config.SetMaxReadWriteRangeSize(DefaultBlockSize);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        TAutoPtr<IEventHandle> pendingStart;
+        TActorId originalBootstrapper;
+        bool originalBootstrapperStopped = false;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                // Delay only the original partition's STARTED report. The
+                // volume and the replacement partition must start normally.
+                if (event->GetTypeRewrite() == TEvBootstrapper::EvStatus) {
+                    const auto* msg = event->Get<TEvBootstrapper::TEvStatus>();
+                    if (msg->Status == TEvBootstrapper::STARTED &&
+                        msg->TabletId != TestVolumeTablets[0] &&
+                        !originalBootstrapper)
+                    {
+                        originalBootstrapper = event->Sender;
+                        pendingStart = event.Release();
+                        return TTestActorRuntime::EEventAction::DROP;
+                    }
+                }
+
+                // Check that the stop request targets the bootstrapper
+                // whose factory captured the old configuration.
+                if (event->GetTypeRewrite() == TEvBootstrapper::EvStop &&
+                    event->GetRecipientRewrite() == originalBootstrapper)
+                {
+                    originalBootstrapperStopped = true;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        volume.UpdateVolumeConfig();
+        if (!pendingStart) {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return !!pendingStart;
+            };
+            runtime->DispatchEvents(options);
+        }
+        UNIT_ASSERT(pendingStart);
+        UNIT_ASSERT(!originalBootstrapperStopped);
+
+        // Replace the patch. The pending factory must be replaced so its
+        // partition receives the new live configuration source.
+        NProto::TStorageServiceConfig patch;
+        patch.SetMaxReadWriteRangeSize(2 * DefaultBlockSize);
+        volume.ChangeStorageConfig(patch);
+        if (!originalBootstrapperStopped) {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return originalBootstrapperStopped;
+            };
+            runtime->DispatchEvents(options);
+        }
+        UNIT_ASSERT(originalBootstrapperStopped);
+        volume.WaitReady();
+
+        // Deliver the old startup report. The replacement partition and its
+        // updated read limit must be preserved.
+        runtime->Send(pendingStart.Release());
+        auto client = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE,
+            false);
+        volume.AddClient(client);
+        volume.ReadBlocks(
+            TBlockRange64::WithLength(0, 2),
+            client.GetClientId());
+    }
+
     // Verify that global RW updates reach a running partition without a
     // restart, preserve the persisted patch, and reset ICB overrides only for
     // parameters whose global defaults change.
@@ -10661,12 +10741,29 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         THashSet<TActorId> subscribers;
         TActorId volumeActor;
         ui32 partitionStarts = 0;
+        THashSet<TActorId> partitionActors;
+        ui32 storageConfigNotifications = 0;
 
         // Observe subscriptions, resolve the Volume actor and detect restarts.
         runtime->SetObserverFunc(
             [&](TAutoPtr<IEventHandle>& event)
             {
                 switch (event->GetTypeRewrite()) {
+                    case TEvBootstrapper::EvStatus: {
+                        const auto* msg =
+                            event->Get<TEvBootstrapper::TEvStatus>();
+                        if (msg->Status == TEvBootstrapper::STARTED) {
+                            partitionActors.insert(msg->TabletUser);
+                        }
+                        break;
+                    }
+
+                    case TEvVolume::EvStorageConfigChanged:
+                        UNIT_ASSERT(partitionActors.contains(
+                            event->GetRecipientRewrite()));
+                        ++storageConfigNotifications;
+                        break;
+
                     case TEvConfigsManager::EvSetConfigSubscriptionRequest:
                         // Remember senders to verify that Volume subscribes.
                         subscribers.insert(event->Sender);
@@ -10710,7 +10807,10 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         volume.GetStorageConfig();
         UNIT_ASSERT(subscribers.contains(volumeActor));
         UNIT_ASSERT(partitionStarts > 0);
+        UNIT_ASSERT(storageConfigNotifications > 0);
         const ui32 initialPartitionStarts = partitionStarts;
+        const ui32 initialStorageConfigNotifications =
+            storageConfigNotifications;
 
         // Read beyond the current limit. The request must be rejected.
         const auto range = TBlockRange64::WithLength(0, 2);
@@ -10729,6 +10829,20 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         // Deliver the update. The explicit local patch must be preserved.
         NTestDynconfig::SendDynconfigTo(*runtime, volumeActor, provider);
         auto response = volume.GetStorageConfig();
+
+        // Wait for delivery to the tablet actors. Running partitions must
+        // receive a refresh notification without a restart.
+        if (storageConfigNotifications == initialStorageConfigNotifications) {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return storageConfigNotifications >
+                       initialStorageConfigNotifications;
+            };
+            runtime->DispatchEvents(options);
+        }
+        UNIT_ASSERT(
+            storageConfigNotifications > initialStorageConfigNotifications);
 
         UNIT_ASSERT_VALUES_EQUAL(
             4,

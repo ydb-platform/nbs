@@ -51,8 +51,6 @@ void TVolumeActor::HandleStorageConfigChanged(
     const TEvConfigsManager::TEvConfigChanged::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ctx);
-
     // Retain this update's global base for subsequent local patch changes.
     GlobalLiveStorageConfig = ev->Get()->Config->GetLiveStorageConfig();
     GlobalLastStorageConfig = ev->Get()->Config->GetStorageConfig();
@@ -65,6 +63,20 @@ void TVolumeActor::HandleStorageConfigChanged(
             GlobalLastStorageConfig->GetFeaturesConfig());
     } else {
         Config = GlobalLiveStorageConfig;
+    }
+
+    SendStorageConfigChanged(ctx);
+}
+
+void TVolumeActor::SendStorageConfigChanged(const TActorContext& ctx)
+{
+    // Leave delivery during initialization to the partition startup path.
+    if (!State || CurrentState != STATE_WORK) {
+        return;
+    }
+
+    for (const auto actorId: State->GetStorageConfigRecipients()) {
+        ctx.Send(actorId, new TEvVolume::TEvStorageConfigChanged());
     }
 }
 
@@ -117,8 +129,11 @@ void TVolumeActor::CompleteChangeStorageConfig(
     BlockDigestGenerator =
         BlockDigestGeneratorFactory->CreateBlockDigestGenerator(*Config);
 
+    // Restart boostrapping partitions too. Their factories already hold the
+    // configuration replaced by the local patch.
     if (State->GetPartitionsState() == TPartitionInfo::READY ||
-        State->GetPartitionsState() == TPartitionInfo::STARTED)
+        State->GetPartitionsState() == TPartitionInfo::STARTED ||
+        State->HasPartitionBootstrappers())
     {
         StopPartitions(ctx, {});
         StartPartitionsForUse(ctx);

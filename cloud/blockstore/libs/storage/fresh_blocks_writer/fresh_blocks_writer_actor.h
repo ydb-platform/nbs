@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/storage/api/fresh_blocks_writer.h>
 #include <cloud/blockstore/libs/storage/api/partition.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
+#include <cloud/blockstore/libs/storage/api/volume.h>
 #include <cloud/blockstore/libs/storage/core/pending_request.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/model/log_title.h>
@@ -36,6 +37,9 @@ class TFreshBlocksWriterActor final
 
 private:
     const TStorageConfigPtr Config;
+    // Consistent configuration for checking parameters and features together.
+    // Refreshed on Volume notifications. Non-null.
+    TStorageConfigPtr ConsistentConfig;
     const NProto::TPartitionConfig PartitionConfig;
     const TVolumeLabelsConstPtr VolumeLabels;
     const EStorageAccessMode StorageAccessMode;
@@ -155,6 +159,11 @@ private:
     STFUNC(StateFreshBlobsLoading);
     STFUNC(StateWork);
     STFUNC(StateZombie);
+
+    // Refresh the consistent configuration from the live source.
+    void HandleStorageConfigChanged(
+        const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+        const NActors::TActorContext& ctx);
 
     void HandlePoisonPill(
         const NActors::TEvents::TEvPoisonPill::TPtr& ev,

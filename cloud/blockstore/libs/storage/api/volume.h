@@ -399,6 +399,8 @@ struct TEvVolume
         EvDescribeBlobRequest = EvBegin + 74,
         EvDescribeBlobResponse = EvBegin + 75,
 
+        EvStorageConfigChanged = EvBegin + 76,
+
         EvEnd
     };
 
@@ -479,6 +481,11 @@ struct TEvVolume
 
     using TEvRetryAcquireReleaseDisk =
         TRequestEvent<TRetryAcquireReleaseDisk, EvRetryAcquireReleaseDisk>;
+
+    // Storage config notification for partitions and their wrappers.
+    struct TEvStorageConfigChanged final
+        : NActors::TEventLocal<TEvStorageConfigChanged, EvStorageConfigChanged>
+    {};
 };
 
 }   // namespace NCloud::NBlockStore::NStorage
