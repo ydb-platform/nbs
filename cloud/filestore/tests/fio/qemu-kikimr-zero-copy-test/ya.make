@@ -26,9 +26,7 @@ SET(
 
 SET(QEMU_VIRTIO fs)
 SET(NFS_USE_IC_RDMA yes)
-
-DEPENDS(contrib/ydb/apps/ydbd)
-SET(YDB_BINARY_PATH contrib/ydb/apps/ydbd/ydbd)
+SET(NFS_RDMA_INTERFACE "eth0")
 
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/service-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-kikimr.inc)
