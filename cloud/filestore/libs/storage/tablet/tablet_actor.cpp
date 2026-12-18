@@ -384,6 +384,13 @@ void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
     }
 
     if (FastShard) {
+        //
+        // Blocking teardown on actor thread.
+        //
+        // TODO(#6958): make TearDown() return a future, do not wait for its
+        // completion here.
+        //
+
         FastShard->TearDown();
     }
 }

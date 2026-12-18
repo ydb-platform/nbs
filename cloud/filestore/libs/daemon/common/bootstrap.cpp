@@ -38,8 +38,6 @@
 #include <cloud/storage/core/libs/kikimr/proxy.h>
 #include <cloud/storage/core/libs/kikimr/startup_monitoring.h>
 
-#include <cloud/fastshard/libs/filesystem/impl/factory/shard_factory.h>
-
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/protobuf/util/pb_io.h>
@@ -479,11 +477,10 @@ void TBootstrapCommon::InitActorSystem()
     args.StatsFetcher = StatsFetcher;
     args.ModuleFactories = ModuleFactories;
     args.FastShardServer = FastShardServer;
+    args.FastShardFactory = FastShardFactory;
     args.RdmaTabletRegistry = RdmaTabletRegistry;
     args.RdmaClient = RdmaClient;
     args.FileSystemEventHandler = MultiFileSystemEventHandler;
-    args.FastShardFactory = NFastShard::CreateFileSystemShardFactory(
-        Configs->StorageConfig->GetFastShardRuntimeEnabled());
 
     if (!Configs->StorageConfig->GetFastShardRuntimeEnabled()) {
         STORAGE_WARN("FastShard runtime is not enabled, persistent fastshards "

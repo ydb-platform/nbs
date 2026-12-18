@@ -8,6 +8,10 @@
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
+#include <util/system/spinlock.h>
+
+#include <mutex>
+
 namespace NCloud::NFastShard {
 
 namespace {
@@ -17,7 +21,14 @@ namespace {
 class TFileSystemShardFactory final: public IFileSystemShardFactory
 {
 private:
+    static constexpr ui64 CreationsPerCleanup = 1000;
+
     const bool RuntimeEnabled;
+
+    TAdaptiveLock Lock;
+    TVector<std::weak_ptr<IFileSystemShard>> Registry;
+    ui64 ShardsCreated = 0;
+    bool Stopped = false;
 
 public:
     explicit TFileSystemShardFactory(bool runtimeEnabled)
@@ -31,6 +42,12 @@ public:
         ui32 shardNo,
         ui64 generation) override
     {
+        std::lock_guard g(Lock);
+
+        if (Stopped) {
+            return MakeError(E_INVALID_STATE, "factory stopped");
+        }
+
         if (!config.HasPersistentConfig()) {
             return CreateMemFileSystemShard(shardNo, config.GetMemConfig());
         }
@@ -46,12 +63,57 @@ public:
             return storageGroup.GetError();
         }
 
-        return CreateHashTableIndexFileSystemShard(
+        auto shard = CreateHashTableIndexFileSystemShard(
             fileSystemId,
             shardNo,
             generation,
             storageGroup.ExtractResult(),
             config.GetPersistentConfig());
+
+        Registry.push_back(shard);
+
+        if (++ShardsCreated % CreationsPerCleanup == 0) {
+            CleanupRegistry();
+        }
+
+        return shard;
+    }
+
+    void Start() override
+    {
+    }
+
+    void Stop() override
+    {
+        TVector<std::weak_ptr<IFileSystemShard>> registry;
+        {
+            std::lock_guard g(Lock);
+            Registry.swap(registry);
+            Stopped = true;
+        }
+
+        for (auto& x: registry) {
+            auto shard = x.lock();
+            if (!shard) {
+                continue;
+            }
+
+            shard->TearDown();
+        }
+    }
+
+private:
+    void CleanupRegistry()
+    {
+        TVector<std::weak_ptr<IFileSystemShard>> registry;
+        for (auto& x: Registry) {
+            auto shard = x.lock();
+            if (shard) {
+                registry.push_back(shard);
+            }
+        }
+
+        Registry.swap(registry);
     }
 };
 

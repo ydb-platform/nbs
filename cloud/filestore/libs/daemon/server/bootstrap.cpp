@@ -25,6 +25,8 @@
 #include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_target.h>
 
 #include <cloud/fastshard/libs/bootstrap/core.h>
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/factory/shard_factory.h>
 
 #include <cloud/storage/core/libs/common/hostname.h>
 #include <cloud/storage/core/libs/common/task_queue.h>
@@ -90,6 +92,7 @@ void TBootstrapServer::StartComponents()
             NCloud::NFastShard::EnableDebugLogging();
         }
     }
+    FILESTORE_LOG_START_COMPONENT(FastShardFactory);
     FILESTORE_LOG_START_COMPONENT(FastShardServer);
     FILESTORE_LOG_START_COMPONENT(ThreadPool);
     FILESTORE_LOG_START_COMPONENT(Service);
@@ -107,6 +110,7 @@ void TBootstrapServer::StopComponents()
     FILESTORE_LOG_STOP_COMPONENT(Service);
     FILESTORE_LOG_STOP_COMPONENT(ThreadPool);
     FILESTORE_LOG_STOP_COMPONENT(FastShardServer);
+    FILESTORE_LOG_STOP_COMPONENT(FastShardFactory);
     StopFastShardRuntime();
 }
 
@@ -144,6 +148,9 @@ void TBootstrapServer::InitActorSystemPrerequisites()
         FastShardServer =
             NFastShard::CreateFileSystemServer(port);
     }
+
+    FastShardFactory = NFastShard::CreateFileSystemShardFactory(
+        Configs->StorageConfig->GetFastShardRuntimeEnabled());
 
     if (Configs->RdmaConfig.GetServerEnabled()) {
         RdmaTabletRegistry = std::make_shared<NStorage::TRdmaTabletRegistry>(

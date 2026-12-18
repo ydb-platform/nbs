@@ -6,6 +6,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <silk/fibers/event.h>
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
 #include <silk/util/logger.h>
@@ -34,19 +35,44 @@ class TInflightFiberRegistry
 {
 private:
     TAdaptiveLock Lock;
+    bool Draining = false;
     TDeque<std::unique_ptr<silk::FiberFuture>> Futures;
 
 public:
     /**
+     * Marks the registry as being drained.
+     *
+     * @return - true if the registry wasn't marked as draining, false
+     *  otherwise.
+     */
+    bool StartDraining()
+    {
+        with_lock (Lock) {
+            if (Draining) {
+                return false;
+            }
+
+            Draining = true;
+            return true;
+        }
+    }
+
+    /**
      * Returns a fresh termination future to pass to FiberScheduler::run.
      * Prunes the futures of already-finished fibers, so the deque stays
      * bounded by the number of concurrently running fibers.
+     *
+     * If registry is being drained, returns nullptr instead.
      *
      * @return - Pointer owned by the registry, stable until WaitAll.
      */
     silk::FiberFuture* Acquire()
     {
         with_lock (Lock) {
+            if (Draining) {
+                return nullptr;
+            }
+
             for (auto it = Futures.begin(); it != Futures.end();) {
                 int fiberResult = 0;
                 if ((*it)->isSet(&fiberResult)) {
@@ -115,23 +141,16 @@ private:
     //
 
     mutable TInflightFiberRegistry InflightFibers;
+    silk::FiberEvent TornDown;
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
         : Impl(std::move(impl))
     {}
 
-    /**
-     * Joins every fiber this shard has spawned, including the detached
-     * TearDown fiber. Without the join a fiber tail could outlive the
-     * shard and, in tests, the FiberScheduler itself - the environment
-     * teardown then catches the fiber in the scheduler lists and aborts.
-     */
     ~TFiberShard() override
     {
-        Impl->StopCleanup();
-
-        InflightFibers.WaitAll();
+        TearDown();
     }
 
 private:
@@ -194,10 +213,15 @@ private:
         TFileSystemShardStats* stats,
         bool basic) const
     {
+        auto* fiberFuture = InflightFibers.Acquire();
+        if (!fiberFuture) {
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
+
         auto promise = NThreading::NewPromise<NProto::TError>();
         auto future = promise.GetFuture();
 
-        auto* fiberFuture = InflightFibers.Acquire();
         int r = silk::FiberScheduler::run(
             CollectStatsFiberMain,
             TFiberShardCollectStatsParams{
@@ -285,6 +309,10 @@ public:
         auto future = promise.GetFuture();
 
         auto* initFiberFuture = InflightFibers.Acquire();
+        if (!initFiberFuture) {
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
         const int ir = silk::FiberScheduler::run(
             InitFiberMain,
             TFiberShardInitParams{
@@ -301,6 +329,14 @@ public:
         }
 
         auto* cleanupFiberFuture = InflightFibers.Acquire();
+        if (!cleanupFiberFuture) {
+            //
+            // We should still wait for init fiber completion.
+            //
+
+            return future;
+        }
+
         const int cr = silk::FiberScheduler::run(
             CleanupFiberMain,
             TFiberShardCleanupParams{.Impl = Impl},
@@ -317,10 +353,15 @@ public:
 
     [[nodiscard]] NThreading::TFuture<NProto::TError> Format() override
     {
+        auto* fiberFuture = InflightFibers.Acquire();
+        if (!fiberFuture) {
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
+
         auto promise = NThreading::NewPromise<NProto::TError>();
         auto future = promise.GetFuture();
 
-        auto* fiberFuture = InflightFibers.Acquire();
         const int r = silk::FiberScheduler::run(
             FormatFiberMain,
             TFiberShardFormatParams{.Impl = Impl, .Promise = promise},
@@ -338,27 +379,67 @@ public:
 
     void TearDown() override
     {
-        auto* fiberFuture = InflightFibers.Acquire();
+        //
+        // Stop accepting new requests. If it's already been called, wait till
+        // the other caller completes tear-down, then exit.
+        //
+
+        if (!InflightFibers.StartDraining()) {
+            TornDown.wait();
+            return;
+        }
+
+        //
+        // Stop background work.
+        //
+
+        Impl->StopCleanup();
+
+        //
+        // Perform shard-specific teardown.
+        //
+
         const int r = silk::FiberScheduler::run(
             TearDownFiberMain,
-            TFiberShardTearDownParams{.Impl = Impl},
-            fiberFuture);
+            TFiberShardTearDownParams{.Impl = Impl});
         if (r) {
-            InflightFibers.Remove(fiberFuture);
+            //
+            // Should not happen. Not retrying in order not to overcomplicate
+            // the code.
+            //
+
             SILK_ERROR(
                 "failed to spawn tear-down fiber: %s",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
         }
+
+        //
+        // Drain currently processing requests.
+        //
+
+        InflightFibers.WaitAll();
+
+        //
+        // Signal tear-down completion.
+        //
+
+        TornDown.set();
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \
     NThreading::TFuture<ns::T##name##Response> name(                           \
         ns::T##name##Request request) override                                 \
     {                                                                          \
+        auto* fiberFuture = InflightFibers.Acquire();                          \
+        if (!fiberFuture) {                                                    \
+            ns::T##name##Response response;                                    \
+            *response.MutableError() = MakeError(E_REJECTED, "shutting down"); \
+            return NThreading::MakeFuture(response);                           \
+        }                                                                      \
+                                                                               \
         auto promise = NThreading::NewPromise<ns::T##name##Response>();        \
         auto future = promise.GetFuture();                                     \
                                                                                \
-        auto* fiberFuture = InflightFibers.Acquire();                          \
         int r = silk::FiberScheduler::run(                                     \
             name##FiberMain,                                                   \
             TFiberShard##name##Params{                                         \

@@ -2106,12 +2106,6 @@ TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
     EXPECT_EQ(E_ARGUMENT, shard->Init().GetValueSync().GetCode());
     shard->TearDown();
 
-    //
-    // TearDown is asynchronous, the destructor waits for it. The server should
-    // be running until then: a stopped server keeps its listening socket open,
-    // so the release of the devices would connect and wait forever.
-    //
-
     shard.reset();
     server->Stop();
 
