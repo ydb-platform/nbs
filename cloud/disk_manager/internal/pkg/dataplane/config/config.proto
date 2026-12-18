@@ -86,4 +86,12 @@ message DataplaneConfig {
     optional backup.SnapshotStorageBackupConfig RestoreBackupConfig = 33;
     optional uint32 RestoreSnapshotDataBatchSize = 34 [default = 1000];
     optional uint32 RestoreSnapshotsDataplaneDataInflightLimit = 35 [default = 10];
+    optional BackupChunksCopyConfig BackupChunksCopyConfig = 36;
+}
+
+message BackupChunksCopyConfig {
+    optional uint32 BatchSize = 1 [default = 100];
+    optional uint32 InflightLimit = 2 [default = 4];
+    optional uint32 IoDepth = 3 [default = 4];
+    optional string TemporaryTablesFolder = 4;
 }

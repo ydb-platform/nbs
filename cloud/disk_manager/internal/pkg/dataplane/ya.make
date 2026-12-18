@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    copy_backup_chunks_to_normal_s3_task.go
     backup_chunks_task.go
     backup_snapshot_data_task.go
     collect_snapshot_metrics_task.go
@@ -23,9 +24,12 @@ SRCS(
     delete_snapshot_task.go
     migrate_snapshot.go
     migrate_snapshot_database_task.go
+    recovery_backup.go
     register.go
+    register_backup_chunks_copy.go
     register_restore.go
     replicate_disk_task.go
+    restore_backup_chunks_to_normal_s3_task.go
     restore_snapshot_data_task.go
     restore_snapshots_dataplane_data_task.go
     schedule_backup_chunks_tasks.go
