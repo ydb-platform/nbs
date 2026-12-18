@@ -676,6 +676,9 @@ private:
     //
 
     void CreateFastShard(const NActors::TActorContext& ctx);
+    void OnFastShardInitFailure(
+        const NActors::TActorContext& ctx,
+        const NProto::TError& error);
     void CollectFastShardStats(const NActors::TActorContext& ctx);
 
     void ReplayOpLog(

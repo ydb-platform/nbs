@@ -205,6 +205,14 @@ struct TTestFastShardFactory final: NFastShard::IFileSystemShardFactory
         shard->InitResult.SetValue({});
         return NFastShard::IFileSystemShardPtr(std::move(shard));
     }
+
+    void Start() override
+    {
+    }
+
+    void Stop() override
+    {
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

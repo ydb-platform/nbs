@@ -10,8 +10,41 @@ using namespace NActors;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TIndexTabletActor::OnFastShardInitFailure(
+    const NActors::TActorContext& ctx,
+    const NProto::TError& error)
+{
+    ReportFastShardInitFailed(TStringBuilder()
+        << LogTag << " FastShard init failed: " << FormatError(error));
+
+    LOG_ERROR_S(ctx, TFileStoreComponents::TABLET,
+        LogTag << " Switching tablet to BROKEN state due to the failed"
+        << " FastShard init: " << FormatError(error));
+
+    BrokenStateError = error;
+    BecomeAux(ctx, STATE_ADAPTER_BROKEN);
+
+    // allow pipes to connect
+    SignalTabletActive(ctx);
+
+    // resend pending WaitReady requests
+    while (WaitReadyRequests) {
+        ctx.Send(WaitReadyRequests.front().release());
+        WaitReadyRequests.pop_front();
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void TIndexTabletActor::CreateFastShard(const TActorContext& ctx)
 {
+    if (!FastShardFactory) {
+        OnFastShardInitFailure(
+            ctx,
+            MakeError(E_INVALID_STATE, "FastShardFactory not initialized"));
+        return;
+    }
+
     const TString clientId = TStringBuilder()
         << GetFileSystemId() << "-" << TabletID();
 
@@ -60,25 +93,7 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
         // inside Init.
         //
 
-        ReportFastShardInitFailed(TStringBuilder()
-            << LogTag << " FastShard init failed: " << FormatError(error));
-
-        LOG_ERROR_S(ctx, TFileStoreComponents::TABLET,
-            LogTag << " Switching tablet to BROKEN state due to the failed"
-            << " FastShard init: " << FormatError(error));
-
-        BrokenStateError = error;
-        BecomeAux(ctx, STATE_ADAPTER_BROKEN);
-
-        // allow pipes to connect
-        SignalTabletActive(ctx);
-
-        // resend pending WaitReady requests
-        while (WaitReadyRequests) {
-            ctx.Send(WaitReadyRequests.front().release());
-            WaitReadyRequests.pop_front();
-        }
-
+        OnFastShardInitFailure(ctx, error);
         return;
     }
 

@@ -6,6 +6,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <silk/fibers/event.h>
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
 #include <silk/util/logger.h>
@@ -34,19 +35,44 @@ class TInflightFiberRegistry
 {
 private:
     TAdaptiveLock Lock;
+    bool Draining = false;
     TDeque<std::unique_ptr<silk::FiberFuture>> Futures;
 
 public:
     /**
+     * Marks the registry as being drained.
+     *
+     * @return - true if the registry wasn't marked as draining, false
+     *  otherwise.
+     */
+    bool StartDraining()
+    {
+        with_lock (Lock) {
+            if (Draining) {
+                return false;
+            }
+
+            Draining = true;
+            return true;
+        }
+    }
+
+    /**
      * Returns a fresh termination future to pass to FiberScheduler::run.
      * Prunes the futures of already-finished fibers, so the deque stays
      * bounded by the number of concurrently running fibers.
+     *
+     * If registry is being drained, returns nullptr instead.
      *
      * @return - Pointer owned by the registry, stable until WaitAll.
      */
     silk::FiberFuture* Acquire()
     {
         with_lock (Lock) {
+            if (Draining) {
+                return nullptr;
+            }
+
             for (auto it = Futures.begin(); it != Futures.end();) {
                 int fiberResult = 0;
                 if ((*it)->isSet(&fiberResult)) {
@@ -115,8 +141,7 @@ private:
     //
 
     mutable TInflightFiberRegistry InflightFibers;
-    std::atomic_bool TearingDown = false;
-    bool TornDown = false;
+    silk::FiberEvent TornDown;
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
@@ -189,8 +214,7 @@ private:
         bool basic) const
     {
         auto* fiberFuture = InflightFibers.Acquire();
-        if (TearingDown.load()) {
-            InflightFibers.Remove(fiberFuture);
+        if (!fiberFuture) {
             return NThreading::MakeFuture(
                 MakeError(E_REJECTED, "shutting down"));
         }
@@ -285,6 +309,10 @@ public:
         auto future = promise.GetFuture();
 
         auto* initFiberFuture = InflightFibers.Acquire();
+        if (!initFiberFuture) {
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
         const int ir = silk::FiberScheduler::run(
             InitFiberMain,
             TFiberShardInitParams{
@@ -301,6 +329,11 @@ public:
         }
 
         auto* cleanupFiberFuture = InflightFibers.Acquire();
+        if (!cleanupFiberFuture) {
+            InflightFibers.Remove(initFiberFuture);
+            return NThreading::MakeFuture(
+                MakeError(E_REJECTED, "shutting down"));
+        }
         const int cr = silk::FiberScheduler::run(
             CleanupFiberMain,
             TFiberShardCleanupParams{.Impl = Impl},
@@ -318,7 +351,7 @@ public:
     [[nodiscard]] NThreading::TFuture<NProto::TError> Format() override
     {
         auto* fiberFuture = InflightFibers.Acquire();
-        if (TearingDown.load()) {
+        if (!fiberFuture) {
             InflightFibers.Remove(fiberFuture);
             return NThreading::MakeFuture(
                 MakeError(E_REJECTED, "shutting down"));
@@ -344,15 +377,15 @@ public:
 
     void TearDown() override
     {
-        if (TornDown) {
+        //
+        // Stop accepting new requests. If it's already been called, wait till
+        // the other caller completes tear-down, then exit.
+        //
+
+        if (!InflightFibers.StartDraining()) {
+            TornDown.wait();
             return;
         }
-
-        //
-        // Stop accepting new requests.
-        //
-
-        TearingDown.store(true);
 
         //
         // Stop background work.
@@ -368,6 +401,11 @@ public:
             TearDownFiberMain,
             TFiberShardTearDownParams{.Impl = Impl});
         if (r) {
+            //
+            // Should not happen. Not retrying in order not to overcomplicate
+            // the code.
+            //
+
             SILK_ERROR(
                 "failed to spawn tear-down fiber: %s",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
@@ -380,12 +418,10 @@ public:
         InflightFibers.WaitAll();
 
         //
-        // Prevent teardown replay. Non-atomic flag - TearDown() is not expected
-        // to be called from multiple threads concurrently so it's better to let
-        // thread sanitizer find such issues.
+        // Signal tear-down completion.
         //
 
-        TornDown = true;
+        TornDown.set();
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \
@@ -393,8 +429,7 @@ public:
         ns::T##name##Request request) override                                 \
     {                                                                          \
         auto* fiberFuture = InflightFibers.Acquire();                          \
-        if (TearingDown.load()) {                                              \
-            InflightFibers.Remove(fiberFuture);                                \
+        if (!fiberFuture) {                                                    \
             ns::T##name##Response response;                                    \
             *response.MutableError() = MakeError(E_REJECTED, "shutting down"); \
             return NThreading::MakeFuture(response);                           \
