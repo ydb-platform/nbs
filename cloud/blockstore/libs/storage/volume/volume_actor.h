@@ -57,6 +57,13 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TVolumeThrottleTiming
+{
+    TDuration QueueDelay;
+    bool LatencyRequested = false;
+    bool ParallelSplitPart = false;
+};
+
 class TVolumeActor final
     : public NActors::TActor<TVolumeActor>
     , public TTabletBase<TVolumeActor>
@@ -145,6 +152,7 @@ class TVolumeActor final
             NActors::TActorId caller,
             ui64 callerCookie,
             TCallContext& callContext,
+            TVolumeThrottleTiming throttleTiming,
             NProto::TError error);
 
         const NActors::TActorId Caller;
@@ -154,6 +162,7 @@ class TVolumeActor final
         const ui64 ReceiveTime;
         const ui64 ExecutionStartTime;
         TThrottlingRequestInfo ThrottlingRequestInfo;
+        const TVolumeThrottleTiming ThrottleTiming;
         TCancelRoutine* const CancelRoutine;
         const bool IsMultipartitionWriteOrZero;
 
@@ -165,6 +174,7 @@ class TVolumeActor final
                 ui64 receiveTime,
                 ui64 executionStartTime,
                 TThrottlingRequestInfo throttlingRequestInfo,
+                TVolumeThrottleTiming throttleTiming,
                 TCancelRoutine cancelRoutine,
                 bool isMultipartitionWriteOrZero)
             : Caller(caller)
@@ -174,6 +184,7 @@ class TVolumeActor final
             , ReceiveTime(receiveTime)
             , ExecutionStartTime(executionStartTime)
             , ThrottlingRequestInfo(std::move(throttlingRequestInfo))
+            , ThrottleTiming(throttleTiming)
             , CancelRoutine(cancelRoutine)
             , IsMultipartitionWriteOrZero(isMultipartitionWriteOrZero)
         {}
@@ -187,6 +198,7 @@ class TVolumeActor final
                 Caller,
                 CallerCookie,
                 *CallContext,
+                ThrottleTiming,
                 std::move(error));
         }
     };
@@ -200,6 +212,7 @@ public:
         TEvService::EEvents EventType = TEvService::EvEnd;
         NActors::IEventHandlePtr Event;
         ui64 ReceiveTime = 0;
+        TVolumeThrottleTiming ThrottleTiming;
     };
 
 private:
@@ -1152,7 +1165,9 @@ private:
     void FillResponse(
         typename TMethod::TResponse& response,
         TCallContext& callContext,
-        ui64 startTime);
+        ui64 startTime,
+        TVolumeThrottleTiming throttleTiming,
+        TDuration shapingDelay);
 
     template <typename TMethod>
     typename TMethod::TRequest::TPtr WrapRequest(

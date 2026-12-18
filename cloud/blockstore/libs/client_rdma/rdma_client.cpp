@@ -134,28 +134,6 @@ void CompleteRequest(const TLog& Log, IRequestHandler& handler)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <typename TResponse>
-void ProcessThrottleTime(
-    const TCallContextPtr& callContext,
-    TResponse& localResponse)
-{
-    NProto::TThrottlerInfo& throttler =
-        *localResponse.MutableHeaders()->MutableThrottler();
-    const ui64 throttlerDelay = throttler.GetDelay();
-    callContext->AddTime(
-        EProcessingStage::Postponed,
-        TDuration::MicroSeconds(throttlerDelay));
-    throttler.SetDelay(0);
-    callContext->SetPossiblePostponeDuration(TDuration::Zero());
-
-    callContext->AddTime(
-        EProcessingStage::Shaping,
-        TDuration::MicroSeconds(throttler.GetShapingDelay()));
-    throttler.SetShapingDelay(0);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TReadBlocksHandler final
     : public TRequestHandlerBase<NProto::TReadBlocksLocalResponse>
 {
@@ -253,7 +231,10 @@ public:
             }
         }
 
-        ProcessThrottleTime(CallContext, localResponse);
+        ConsumeRemoteThrottlerInfo(
+            *CallContext,
+            *localResponse.MutableHeaders(),
+            Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(localResponse));
     }
@@ -417,7 +398,10 @@ public:
             responseMsg.MutableHeaders()->ClearTrace();
         }
 
-        ProcessThrottleTime(CallContext, responseMsg);
+        ConsumeRemoteThrottlerInfo(
+            *CallContext,
+            *responseMsg.MutableHeaders(),
+            Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(responseMsg));
     }
@@ -506,7 +490,10 @@ public:
             GetCycleCount());
         responseMsg.MutableHeaders()->ClearTrace();
 
-        ProcessThrottleTime(CallContext, responseMsg);
+        ConsumeRemoteThrottlerInfo(
+            *CallContext,
+            *responseMsg.MutableHeaders(),
+            Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(responseMsg));
     }

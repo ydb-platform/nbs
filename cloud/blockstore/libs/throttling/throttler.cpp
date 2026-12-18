@@ -219,7 +219,8 @@ private:
         ThrottlerTracker->TrackAdvancedRequest(                                \
             *concreteState->CallContext,                                       \
             *concreteState->Request);                                          \
-        concreteState->CallContext->Advance(cycles);                           \
+        const auto delay = concreteState->CallContext->Advance(cycles);        \
+        concreteState->CallContext->AddLatencyThrottleDelay(delay);            \
         ThrottlerLogger->LogAdvancedRequest(                                   \
             concreteState->VolumeInfo.get(),                                   \
             *concreteState->Request);                                          \

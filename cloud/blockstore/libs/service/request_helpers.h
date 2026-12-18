@@ -25,17 +25,11 @@ struct TRequestInfo
     const TString InstanceId;
 
     TRequestInfo(
-            EBlockStoreRequest request,
-            ui64 requestId,
-            TString diskId,
-            TString clientId = {},
-            TString instanceId = {})
-        : Request(request)
-        , RequestId(requestId)
-        , DiskId(std::move(diskId))
-        , ClientId(std::move(clientId))
-        , InstanceId(std::move(instanceId))
-    {}
+        EBlockStoreRequest request,
+        ui64 requestId,
+        TString diskId,
+        TString clientId = {},
+        TString instanceId = {});
 };
 
 IOutputStream& operator<<(IOutputStream& out, const TRequestInfo& info);
@@ -55,6 +49,15 @@ concept HasProtoBlockSize = requires (T& r)
     { r.SetBlockSize(ui32()) };
     { r.GetBlockSize() } -> std::same_as<ui32>;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Old volumes and RDMA peers return their queue wait in Throttler.Delay.
+// For split I/O the collector applies it once at the original completion.
+void ConsumeRemoteThrottlerInfo(
+    TCallContext& callContext,
+    NProto::TResponseHeaders& headers,
+    bool parallelSplitPart);
 
 ////////////////////////////////////////////////////////////////////////////////
 
