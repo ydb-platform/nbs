@@ -165,6 +165,8 @@ void UpdateCriticalEventsCounters()
 
 void NPrivate::SetCriticalEventsTimer(ITimerPtr timer)
 {
+    Y_ABORT_UNLESS(timer);
+
     auto& criticalEvents = GetCriticalEvents();
     with_lock (criticalEvents.Lock) {
         criticalEvents.Timer = std::move(timer);
