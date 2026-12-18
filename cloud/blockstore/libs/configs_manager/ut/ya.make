@@ -1,7 +1,7 @@
 UNITTEST_FOR(cloud/blockstore/libs/configs_manager)
 
 IF (SANITIZER_TYPE == "thread")
-    FORK_SUBTESTS()
+    FORK_SUBTESTS(MODULO)
     SPLIT_FACTOR(4)
 ENDIF()
 
