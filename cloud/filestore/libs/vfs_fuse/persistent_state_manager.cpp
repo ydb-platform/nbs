@@ -32,7 +32,6 @@ constexpr TStringBuf DirectoryHandleStorageFileName = "directory_handles_storage
 
 struct TComponentConfig
 {
-    const TString BasePath;
     // State file name.
     const TString FileName;
     // Whether the caller must supply a positive stateFileSize in
@@ -264,7 +263,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Keeps the state files under the configured base paths, following the layout
+// Keeps the state files under the configured base path, following the layout
 // <basePath>/<fileSystemId>/<sessionId>/<fileName>.
 class TPersistentStateManager final
     : public IPersistentStateManager
@@ -278,6 +277,9 @@ private:
     // them, see EnsureRegistryInitializedLocked().
     TStateFileRegistry Registry;
     bool RegistryInitialized = false;
+
+    // Empty means that no component is configured.
+    const TString BasePath;
 
     const TComponentConfig HandleOpsQueue;
     const TComponentConfig WriteBackCache;
@@ -318,18 +320,16 @@ public:
 
 private:
     TFsPath GetSessionDir(
-        const TComponentConfig& component,
         const TString& fileSystemId,
         const TString& sessionId) const;
 
-    // Lists the state files of the component found under its base path, of
-    // all the filesystems and sessions, into the registry. Must be called
+    // Lists the state files of all the components found under the base path,
+    // of all the filesystems and sessions, into the registry. Must be called
     // with Mutex locked.
-    NProto::TError ListStateFilesLocked(const TComponentConfig& component);
+    NProto::TError ListStateFilesLocked();
 
-    // Fills the registry from a listing of the state files of all the
-    // configured components, unless that has been done already. Must be
-    // called with Mutex locked.
+    // Fills the registry from a listing of the state files, unless that has
+    // been done already. Must be called with Mutex locked.
     NProto::TError EnsureRegistryInitializedLocked();
 
     // What a guard calls when it is done with its state file, see
@@ -354,20 +354,18 @@ private:
 
 TPersistentStateManager::TPersistentStateManager(
         TPersistentStateManagerConfig config)
-    : HandleOpsQueue{
-          .BasePath = std::move(config.HandleOpsQueueBasePath),
+    : BasePath(std::move(config.PersistentStateDirectoryPath))
+    , HandleOpsQueue{
           .FileName = TString(HandleOpsQueueFileName),
           .StateFileSizeRequired = true,
           .MinStateFileSize = 0,
           .TotalSizeLimit = config.HandleOpsQueueTotalSizeLimit}
     , WriteBackCache{
-          .BasePath = std::move(config.WriteBackCacheBasePath),
           .FileName = TString(WriteBackCacheFileName),
           .StateFileSizeRequired = true,
           .MinStateFileSize = config.WriteBackCacheMinStateFileSize,
           .TotalSizeLimit = config.WriteBackCacheTotalSizeLimit}
     , DirectoryHandleStorage{
-          .BasePath = std::move(config.DirectoryHandlesStorageBasePath),
           .FileName = TString(DirectoryHandleStorageFileName),
           .StateFileSizeRequired = false,
           .MinStateFileSize = 0,
@@ -378,12 +376,11 @@ TPersistentStateManager::TPersistentStateManager(
 // Generic implementation
 
 TFsPath TPersistentStateManager::GetSessionDir(
-    const TComponentConfig& component,
     const TString& fileSystemId,
     const TString& sessionId) const
 {
-    Y_DEBUG_ABORT_UNLESS(component.BasePath);
-    return TFsPath(component.BasePath) / fileSystemId / sessionId;
+    Y_DEBUG_ABORT_UNLESS(BasePath);
+    return TFsPath(BasePath) / fileSystemId / sessionId;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -434,18 +431,15 @@ bool ListDirectory(const TFsPath& dir, TVector<TFsPath>& children)
     }
 }
 
-NProto::TError TPersistentStateManager::ListStateFilesLocked(
-    const TComponentConfig& component)
+NProto::TError TPersistentStateManager::ListStateFilesLocked()
 {
-    const TFsPath basePath(component.BasePath);
-    const TString& fileName = component.FileName;
+    const TFsPath basePath(BasePath);
 
     const auto makeError = [&](const yexception& e)
     {
         return MakeError(
             E_FAIL,
-            TStringBuilder() << "Failed to list " << fileName
-                             << " state files under " << basePath
+            TStringBuilder() << "Failed to list state files under " << basePath
                              << ", reason: " << e.what());
     };
 
@@ -489,7 +483,11 @@ NProto::TError TPersistentStateManager::ListStateFilesLocked(
             }
 
             for (const auto& file: files) {
-                if (file.GetName() != fileName) {
+                const TString fileName = file.GetName();
+                if (fileName != HandleOpsQueue.FileName &&
+                    fileName != WriteBackCache.FileName &&
+                    fileName != DirectoryHandleStorage.FileName)
+                {
                     continue;
                 }
 
@@ -525,18 +523,10 @@ NProto::TError TPersistentStateManager::EnsureRegistryInitializedLocked()
         return {};
     }
 
-    for (const auto* component:
-         {&HandleOpsQueue, &WriteBackCache, &DirectoryHandleStorage})
-    {
-        if (!component->BasePath) {
-            continue;
-        }
-
-        if (auto error = ListStateFilesLocked(*component); HasError(error)) {
-            // Start over next time rather than build on a partial listing.
-            Registry = {};
-            return error;
-        }
+    if (auto error = ListStateFilesLocked(); HasError(error)) {
+        // Start over next time rather than build on a partial listing.
+        Registry = {};
+        return error;
     }
 
     RegistryInitialized = true;
@@ -604,7 +594,7 @@ NProto::TError TPersistentStateManager::ReleaseStateFile(
     // If other state files are known to be in the directory it is not
     // empty, so there is nothing to try. Otherwise remove it if empty: a
     // directory found not empty at this point contains state nobody tracks
-    // (e.g. of a component which is not configured anymore).
+    // (e.g. a state file left by a newer version).
     if (noStateFilesLeftInDir && !NFs::Remove(impl.Dir)) {
         const int err = LastSystemError();
         if (err == ENOENT) {
@@ -630,11 +620,11 @@ TResultOrError<bool> TPersistentStateManager::HasState(
     const TString& fileSystemId,
     const TString& sessionId)
 {
-    if (!component.BasePath) {
+    if (!BasePath) {
         return false;
     }
 
-    const auto dir = GetSessionDir(component, fileSystemId, sessionId);
+    const auto dir = GetSessionDir(fileSystemId, sessionId);
     const TString& fileName = component.FileName;
 
     TGuard guard(Mutex);
@@ -660,14 +650,14 @@ TPersistentStateManager::AcquireStateFile(
                              << " must be positive");
     }
 
-    if (!component.BasePath) {
+    if (!BasePath) {
         return MakeError(
             E_INVALID_STATE,
-            TStringBuilder() << "Base path for " << component.FileName
-                             << " is not set");
+            TStringBuilder() << "PersistentStateDirectoryPath is not set. "
+                             << "Cannot acquire " << component.FileName);
     }
 
-    auto dir = GetSessionDir(component, fileSystemId, sessionId);
+    auto dir = GetSessionDir(fileSystemId, sessionId);
     TString fileName(component.FileName);
     auto filePath = dir / fileName;
 

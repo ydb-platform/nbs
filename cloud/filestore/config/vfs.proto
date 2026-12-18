@@ -61,18 +61,8 @@ message TVFSConfig
     // Limits max requests allowed at a time.
     optional uint32 MaxBackground = 12;
 
-    // Path to the directory where HandleOpsQueue is stored for all sessions.
-    // Will create a directory with filesystem id as name
-    // (and a subdirectory with session id as name) if not present.
-    optional string HandleOpsQueuePath = 13;
-
     // HandleOpsQueue state file size in bytes per session.
     optional uint32 HandleOpsQueueSize = 14;
-
-    // Path to the directory where WriteBackCache is stored for all
-    // sessions. Will create a directory with filesystem id as name
-    // (and a subdirectory with session id as name) if not present.
-    optional string WriteBackCachePath = 15;
 
     // WriteBackCache automatic flush period (in milliseconds).
     optional uint32 WriteBackCacheAutomaticFlushPeriod = 17;
@@ -95,11 +85,6 @@ message TVFSConfig
     // a sequence of multiple flush operations.
     optional uint64 WriteBackCacheFlushMaxSumWriteRequestsSize = 21;
 
-    // Path to the directory where DirectoryHandles storage is stored for all sessions.
-    // Will create a directory with filesystem id as name
-    // (and a subdirectory with session id as name) if not present.
-    optional string DirectoryHandlesStoragePath = 22;
-
     // Initial data area size for DirectoryHandles persistent table. Should be power of 2
     optional uint64 DirectoryHandlesInitialDataSize = 23;
 
@@ -116,4 +101,9 @@ message TVFSConfig
 
     // Lock acquisition method for WriteBackCache.
     optional EWriteBackCacheLockMethod WriteBackCacheLockMethod = 26;
+
+    // Path to the directory where the persistent state files (HandleOpsQueue,
+    // WriteBackCache, DirectoryHandles storage) are stored for all sessions,
+    // following the layout <path>/<fileSystemId>/<sessionId>/<stateFileName>.
+    optional string PersistentStateDirectoryPath = 27;
 }

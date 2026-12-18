@@ -54,6 +54,8 @@ public:
     NProto::ESideChannelType GetSideChannelType() const;
     ui64 GetFileMapMemoryLimit() const;
 
+    TString GetPersistentStateDirectoryPath() const;
+
     void Dump(IOutputStream& out) const;
     void DumpHtml(IOutputStream& out) const;
 };

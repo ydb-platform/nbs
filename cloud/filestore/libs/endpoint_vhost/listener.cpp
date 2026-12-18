@@ -67,6 +67,7 @@ private:
     const ISchedulerPtr Scheduler;
     const IFileStoreEndpointsPtr FileStoreEndpoints;
     const IFileSystemLoopFactoryPtr LoopFactory;
+    const TString PersistentStateDirectoryPath;
     const THandleOpsQueueConfig HandleOpsQueueConfig;
     const TWriteBackCacheConfig WriteBackCacheConfig;
     const TDirectoryHandleStorageConfig DirectoryHandleStorageConfig;
@@ -81,6 +82,7 @@ public:
             ISchedulerPtr scheduler,
             IFileStoreEndpointsPtr filestoreEndpoints,
             IFileSystemLoopFactoryPtr loopFactory,
+            TString persistentStateDirectoryPath,
             THandleOpsQueueConfig handleOpsQueueConfig,
             TWriteBackCacheConfig writeBackCacheConfig,
             TDirectoryHandleStorageConfig directoryHandleStorageConfig,
@@ -90,6 +92,7 @@ public:
         , Scheduler(std::move(scheduler))
         , FileStoreEndpoints(std::move(filestoreEndpoints))
         , LoopFactory(std::move(loopFactory))
+        , PersistentStateDirectoryPath(std::move(persistentStateDirectoryPath))
         , HandleOpsQueueConfig(std::move(handleOpsQueueConfig))
         , WriteBackCacheConfig(std::move(writeBackCacheConfig))
         , DirectoryHandleStorageConfig(
@@ -129,9 +132,9 @@ public:
         if (Log.FiltrationLevel() >= TLOG_DEBUG) {
             protoConfig.SetDebug(true);
         }
-        protoConfig.SetHandleOpsQueuePath(HandleOpsQueueConfig.PathPrefix);
+        protoConfig.SetPersistentStateDirectoryPath(
+            PersistentStateDirectoryPath);
         protoConfig.SetHandleOpsQueueSize(HandleOpsQueueConfig.StateFileSize);
-        protoConfig.SetWriteBackCachePath(WriteBackCacheConfig.PathPrefix);
         protoConfig.SetWriteBackCacheAutomaticFlushPeriod(
             WriteBackCacheConfig.AutomaticFlushPeriod.MilliSeconds());
         protoConfig.SetWriteBackCacheFlushRetryPeriod(
@@ -146,8 +149,6 @@ public:
             WriteBackCacheConfig.MaxQueuedFlushBatchesPerNode);
         protoConfig.SetWriteBackCacheLockMethod(
             WriteBackCacheConfig.LockMethod);
-        protoConfig.SetDirectoryHandlesStoragePath(
-            DirectoryHandleStorageConfig.PathPrefix);
         protoConfig.SetDirectoryHandlesInitialDataSize(
             DirectoryHandleStorageConfig.InitialDataSize);
         protoConfig.SetDirectoryHandlesMaxDataAreaStepSize(
@@ -173,6 +174,7 @@ IEndpointListenerPtr CreateEndpointListener(
     ISchedulerPtr scheduler,
     IFileStoreEndpointsPtr filestoreEndpoints,
     IFileSystemLoopFactoryPtr loopFactory,
+    TString persistentStateDirectoryPath,
     THandleOpsQueueConfig handleOpsQueueConfig,
     TWriteBackCacheConfig writeBackCacheConfig,
     TDirectoryHandleStorageConfig directoryHandleStorageConfig,
@@ -184,6 +186,7 @@ IEndpointListenerPtr CreateEndpointListener(
         std::move(scheduler),
         std::move(filestoreEndpoints),
         std::move(loopFactory),
+        std::move(persistentStateDirectoryPath),
         std::move(handleOpsQueueConfig),
         std::move(writeBackCacheConfig),
         std::move(directoryHandleStorageConfig),
