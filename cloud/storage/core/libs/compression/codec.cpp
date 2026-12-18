@@ -23,7 +23,8 @@ constexpr TCompressionCodec CompressionCodecs[] = {
     {COMPRESSION_CODEC_LZ4_FAST14_SAFE, "lz4", "lz4-fast14-safe"},
     {COMPRESSION_CODEC_SNAPPY, "snappy", "snappy"},
     {COMPRESSION_CODEC_ZSTD_3, "zstd", "zstd_3"},
-    {COMPRESSION_CODEC_ZSTD_1, "", "zstd_1"}};
+    {COMPRESSION_CODEC_ZSTD_1, "", "zstd_1"},
+    {COMPRESSION_CODEC_LZ4_HC_SAFE, "lz4hc", "lz4-hc-safe"}};
 
 static_assert(
     ECompressionCodec_ARRAYSIZE - 1 ==
