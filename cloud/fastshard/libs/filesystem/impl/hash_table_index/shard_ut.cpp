@@ -1541,7 +1541,7 @@ TEST(HashTableIndexShardTest, AllocatesData)
 
     EXPECT_EQ(E_FS_INVAL, allocate(handle, 0, 0, 0).GetCode());
     EXPECT_EQ(E_FS_FBIG, allocate(handle, Max<ui64>(), 1, 0).GetCode());
-    EXPECT_EQ(E_FS_NOTSUPP, allocate(handle, 0, 4_KB, punchHole).GetCode());
+    EXPECT_EQ(E_ARGUMENT, allocate(handle, 0, 4_KB, punchHole).GetCode());
     EXPECT_EQ(
         E_FS_NOTSUPP,
         allocate(

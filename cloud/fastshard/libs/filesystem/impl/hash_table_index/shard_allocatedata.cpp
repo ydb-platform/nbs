@@ -23,7 +23,8 @@ NProto::TError ValidateRequest(const TRequest& request)
     if (HasProtoFlag(flags, TRequest::F_PUNCH_HOLE) &&
         !HasProtoFlag(flags, TRequest::F_KEEP_SIZE))
     {
-        return NFileSystem::ErrorNotSupported(
+        return MakeError(
+            E_ARGUMENT,
             "FALLOC_FL_PUNCH_HOLE flag must be ORed with FALLOC_FL_KEEP_SIZE");
     }
 
@@ -45,16 +46,19 @@ NProto::TError ValidateRequest(const TRequest& request)
 NProto::TError THashTableIndexShardImpl::ZeroPageClusterRange(
     TLoggingContext& lc,
     ui64 storagePageClusterId,
-    ui64 begin,
-    ui64 end,
+    ui64 beginInCluster,
+    ui64 endInCluster,
     TWriteContext& writeContext)
 {
-    for (ui64 pageNo = begin / PageSize; pageNo * PageSize < end; ++pageNo) {
+    for (ui64 pageNo = beginInCluster / PageSize;
+         pageNo * PageSize < endInCluster;
+         ++pageNo)
+    {
         const ui64 storagePageNo =
             storagePageClusterId * PageClusterPageCount + pageNo;
         const ui64 pageStart = pageNo * PageSize;
-        const ui64 zeroStart = Max(begin, pageStart) - pageStart;
-        const ui64 zeroEnd = Min<ui64>(end - pageStart, PageSize);
+        const ui64 zeroStart = Max(beginInCluster, pageStart) - pageStart;
+        const ui64 zeroEnd = Min<ui64>(endInCluster - pageStart, PageSize);
 
         TBuffer page;
         if (zeroEnd - zeroStart == PageSize) {
@@ -100,25 +104,25 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataRange(
     ui64 dataEnd,
     ui64 end,
     TWriteContext& writeContext,
-    ui64* offset)
+    ui64& offset)
 {
     ui64 lookupCount = 0;
     ui64 releasedCount = 0;
 
-    while (*offset < end && releasedCount < MaxReleasedPageClusterCount &&
+    while (offset < end && releasedCount < MaxReleasedPageClusterCount &&
            lookupCount < MaxReleaseLookupCount &&
            writeContext.PageGroups.size() < MaxReleasePageGroupCount)
     {
-        const ui64 pageClusterId = *offset / PageClusterSize;
+        const ui64 pageClusterId = offset / PageClusterSize;
         const ui64 pageClusterStart = pageClusterId * PageClusterSize;
-        const ui64 zeroBegin = *offset - pageClusterStart;
+        const ui64 zeroBegin = offset - pageClusterStart;
         const ui64 zeroEnd = Min<ui64>(end - pageClusterStart, PageClusterSize);
         const TNodePageClusterKey key{
             .NodeId = nodeId,
             .PageClusterId = pageClusterId,
         };
 
-        *offset = pageClusterStart + zeroEnd;
+        offset = pageClusterStart + zeroEnd;
         ++lookupCount;
 
         ui64 storagePageClusterId = InvalidStoragePageClusterId;
@@ -223,7 +227,7 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataRange(
 NProto::TError THashTableIndexShardImpl::AllocateDataStep(
     TLoggingContext& lc,
     const NFileStore::NProto::TAllocateDataRequest& request,
-    ui64* offset,
+    ui64& offset,
     bool* done)
 {
     *done = true;
@@ -251,7 +255,6 @@ NProto::TError THashTableIndexShardImpl::AllocateDataStep(
                 "[%s] AllocateData::Handles.GetForUpdate error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
-            wcg.Rollback();
             return error;
         }
 
@@ -272,7 +275,6 @@ NProto::TError THashTableIndexShardImpl::AllocateDataStep(
                 "[%s] AllocateData::Nodes.GetNodeForUpdate error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
-            wcg.Rollback();
             return error;
         }
 
@@ -281,13 +283,12 @@ NProto::TError THashTableIndexShardImpl::AllocateDataStep(
 
         const bool shouldZero = (HasProtoFlag(flags, TRequest::F_PUNCH_HOLE) ||
                                  HasProtoFlag(flags, TRequest::F_ZERO_RANGE)) &&
-                                *offset < Min(newSize, slot.Size);
+                                offset < Min(newSize, slot.Size);
 
         const bool needExtend =
             slot.Size < newSize && !HasProtoFlag(flags, TRequest::F_KEEP_SIZE);
 
         if (!shouldZero && !needExtend) {
-            wcg.Rollback();
             return {};
         }
 
@@ -298,7 +299,6 @@ NProto::TError THashTableIndexShardImpl::AllocateDataStep(
                 "[%s] AllocateData error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
-            wcg.Rollback();
             return error;
         }
 
@@ -322,7 +322,7 @@ NProto::TError THashTableIndexShardImpl::AllocateDataStep(
                 return error;
             }
 
-            *done = *offset >= zeroEnd;
+            *done = (offset >= zeroEnd);
         }
 
         //
@@ -404,7 +404,8 @@ THashTableIndexShardImpl::AllocateData(
     ui64 offset = request.GetOffset();
     bool done = false;
     while (!done) {
-        error = AllocateDataStep(lc, request, &offset, &done);
+        // TODO(#6958): make the request atomic, now it can zero only a part
+        error = AllocateDataStep(lc, request, offset, &done);
         if (HasError(error)) {
             *response.MutableError() = std::move(error);
             return response;
