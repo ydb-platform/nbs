@@ -5,6 +5,8 @@
 #include <util/stream/input.h>
 #include <util/stream/output.h>
 
+#include <cerrno>
+
 namespace NCloud::NBlockStore::NServer {
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -34,8 +36,14 @@ public:
 
     size_t DoRead(void* buf, size_t len) override
     {
-        return NCoro::ReadD(Cont_, Fd_, buf, len, TInstant::Now() + Timeout)
-            .Checked();
+        const auto deadline = TInstant::Now() + Timeout;
+        const auto result = NCoro::ReadD(Cont_, Fd_, buf, len, deadline);
+        if (result.Status() == EIO && !Cont_->Cancelled()) {
+            // The poller reports EIO when the child closes the pipe, even
+            // if the last line still has unread bytes. Retry this read once.
+            return NCoro::ReadD(Cont_, Fd_, buf, len, deadline).Checked();
+        }
+        return result.Checked();
     }
 
     SOCKET Fd() const noexcept
