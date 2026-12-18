@@ -47,6 +47,7 @@
 #include <cloud/storage/core/libs/diagnostics/file_io_stats_publisher.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
+#include <cloud/storage/core/libs/diagnostics/restart_count.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
 #include <cloud/storage/core/libs/diagnostics/stats_updater.h>
 #include <cloud/storage/core/libs/diagnostics/trace_processor.h>
@@ -502,6 +503,16 @@ bool TBootstrap::InitKikimrService()
         Log,
         Configs->KikimrConfig->GetMonitoringConfig(),
         "blockstore");
+
+    // Publish RestartsCount here, EnableRestartsCountPublisher is off in the
+    // actor system.
+    if (auto error = PublishRestartsCount(
+            Configs->Options->RestartsCountFile,
+            StartupMonitoring->GetCounters());
+        HasError(error))
+    {
+        STORAGE_ERROR("Error updating restarts count: " << FormatError(error));
+    }
 
     auto registrant =
         CreateNodeRegistrant(Configs->KikimrConfig, registerOpts, Log);

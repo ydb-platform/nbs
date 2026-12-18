@@ -6,7 +6,7 @@
 #include <util/folder/tempdir.h>
 #include <util/stream/file.h>
 
-namespace NCloud::NFileStore {
+namespace NCloud {
 
 using namespace NMonitoring;
 
@@ -88,6 +88,33 @@ Y_UNIT_TEST_SUITE(TRestartCountTest)
         UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
         UNIT_ASSERT_VALUES_EQUAL("1", ReadFile(restartsCountFile));
     }
+
+    Y_UNIT_TEST(ShouldReturnErrorAndPublishZeroIfFileCantBeWritten)
+    {
+        const TTempDir tempDir;
+        // the parent directory doesn't exist, so the file can't be created
+        const TFsPath restartsCountFile =
+            tempDir.Path() / "missing_dir" / "restarts_count";
+        auto counters = CreateCounters();
+
+        auto error = PublishRestartsCount(restartsCountFile, counters);
+
+        UNIT_ASSERT(HasError(error));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetRestartsCountCounter(counters)->GetAtomic());
+    }
+
+    Y_UNIT_TEST(ShouldReturnErrorIfFileCantBeWritten)
+    {
+        const TTempDir tempDir;
+        const TFsPath restartsCountFile =
+            tempDir.Path() / "missing_dir" / "restarts_count";
+
+        auto result = IncrementRestartsCount(restartsCountFile);
+
+        UNIT_ASSERT(HasError(result));
+    }
 }
 
-}   // namespace NCloud::NFileStore
+}   // namespace NCloud
