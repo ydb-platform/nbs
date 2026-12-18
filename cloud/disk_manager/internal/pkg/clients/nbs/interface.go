@@ -473,6 +473,10 @@ type Factory interface {
 type TestingClient interface {
 	Client
 
+	// Closes all SDK clients created by NewTestingClient.
+	// Safe to call repeatedly or concurrently.
+	Close() error
+
 	FillDisk(
 		ctx context.Context,
 		diskID string,
