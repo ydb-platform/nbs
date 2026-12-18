@@ -11,6 +11,8 @@ Repeated values are aligned by index and map values by key across sources.
 
 #include "configs_manager_renderer_impl.h"
 
+#include <cloud/blockstore/libs/diagnostics/latency_sli.h>
+
 #include <cloud/storage/core/config/markers.pb.h>
 #include <cloud/storage/core/libs/common/proto_helpers.h>
 

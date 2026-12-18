@@ -10,6 +10,8 @@ the features wrapper created from the merged protobuf configuration.
 
 #include "sections_update.h"
 
+#include <cloud/blockstore/libs/diagnostics/latency_sli.h>
+
 #include <cloud/storage/core/libs/common/proto_helpers.h>
 #include <cloud/storage/core/libs/config/runtime_config.h>
 

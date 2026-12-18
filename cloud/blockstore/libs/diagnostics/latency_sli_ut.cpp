@@ -22,6 +22,26 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
     using TOp = NProto::TLatencySli;
     using ESli = ELatencySliResult;
 
+    Y_UNIT_TEST(ShouldDefaultToDisabledEmptyTable)
+    {
+        const TLatencySliConfig config;
+        UNIT_ASSERT(!config.GetEnabled());
+        UNIT_ASSERT(config.GetValidationErrors().empty());
+
+        const TLatencySliTable table;
+        const auto& fallback =
+            config.GetTable(NCloud::NProto::STORAGE_MEDIA_SSD);
+        UNIT_ASSERT(fallback);
+        for (const auto* current: {&table, fallback.get()}) {
+            UNIT_ASSERT(!current->GetEnabled());
+            UNIT_ASSERT(current->IsValid());
+            UNIT_ASSERT(current->Serialize().empty());
+            UNIT_ASSERT(
+                current->Classify(TOp::READ, 4096, 1us, false) ==
+                ESli::Unknown);
+        }
+    }
+
     Y_UNIT_TEST(ShouldUseManualSizeBoundariesAndInclusiveThreshold)
     {
         const TLatencySliTablePtr table = TLatencySliTable::Deserialize(

@@ -1,14 +1,17 @@
 #pragma once
 
+#include "public.h"
+
 #include <cloud/blockstore/config/latency_sli.pb.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/noncopyable.h>
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/system/types.h>
 
-#include <memory>
+#include <array>
 
 namespace NCloud::NBlockStore {
 
@@ -20,12 +23,6 @@ enum class ELatencySliResult
     Bad,
     Unknown
 };
-
-class TLatencySliTable;
-class TLatencySliConfig;
-
-using TLatencySliTablePtr = std::shared_ptr<const TLatencySliTable>;
-using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
 
 // Immutable operations latency limits table.
 // Used for one media kind.
@@ -42,11 +39,35 @@ using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
 //  - Each row sets a limit in microseconds for sizes in the byte range
 //    [start, end).
 //  - Serialization orders rows by operation, then start.
-class TLatencySliTable
+class TLatencySliTable: private TNonCopyable
 {
+private:
+    friend class TLatencySliConfig;
+
+    static constexpr std::array Operations = {
+        NProto::TLatencySli::READ,
+        NProto::TLatencySli::WRITE,
+    };
+
+    // Latency limit for request sizes in [StartBytes, EndBytes).
+    struct TRange
+    {
+        ui64 StartBytes = 0;
+        ui64 EndBytes = 0;
+        TDuration Threshold;
+    };
+
+    using TOperationThresholds = std::array<TVector<TRange>, Operations.size()>;
+
+    const bool Enabled;
+    TOperationThresholds Thresholds;
+
+    // Invalid ranges clear all thresholds for their operation.
+    // An operation without configured ranges is valid.
+    std::array<bool, Operations.size()> Valid;
+
 public:
     TLatencySliTable();
-    ~TLatencySliTable();
 
     [[nodiscard]] bool GetEnabled() const;
 
@@ -76,32 +97,33 @@ public:
     // where a and b are the two unsigned 64-bit words in decimal.
     [[nodiscard]] TString GetFingerprint() const;
 
-public:
     // Parse a serialized table. Return nullptr if the input is invalid.
     [[nodiscard]] static TLatencySliTablePtr Deserialize(TStringBuf value);
 
 private:
-    friend class TLatencySliConfig;
+    TLatencySliTable(bool enabled, TOperationThresholds&& thresholds);
 
-    struct TImpl;
-
-    explicit TLatencySliTable(TImpl&& impl);
-
-    // Validated thresholds for this table.
-    std::unique_ptr<const TImpl> Impl;
-
-private:
     [[nodiscard]] static const TLatencySliTablePtr& GetEmptyTable(bool enabled);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TLatencySliConfig
+class TLatencySliConfig: private TNonCopyable
 {
+private:
+    static constexpr size_t MediaKindCount =
+        NCloud::NProto::EStorageMediaKind_ARRAYSIZE;
+    using TGroupedThresholds =
+        std::array<TLatencySliTable::TOperationThresholds, MediaKindCount>;
+
+    // Original input, including rows omitted from the validated tables.
+    const NProto::TLatencySliConfig Config;
+    std::array<TLatencySliTablePtr, MediaKindCount> Tables;
+    TVector<TString> ValidationErrors;
+
 public:
-    TLatencySliConfig();
+    TLatencySliConfig() = default;
     explicit TLatencySliConfig(NProto::TLatencySliConfig config);
-    ~TLatencySliConfig();
 
     // Return the original input, including rows excluded from the tables.
     [[nodiscard]] const NProto::TLatencySliConfig& GetConfigProto() const;
@@ -115,10 +137,7 @@ public:
     [[nodiscard]] const TVector<TString>& GetValidationErrors() const;
 
 private:
-    struct TImpl;
-
-    // Original settings, per-media tables and validation errors.
-    std::unique_ptr<const TImpl> Impl;
+    [[nodiscard]] TGroupedThresholds GroupThresholdsByMediaKind();
 };
 
 }   // namespace NCloud::NBlockStore

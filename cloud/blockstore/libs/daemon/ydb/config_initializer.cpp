@@ -7,6 +7,7 @@
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/config/sections_update/volume_throttling.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
+#include <cloud/blockstore/libs/diagnostics/latency_sli.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/local_nvme/config.h>
 #include <cloud/blockstore/libs/logbroker/iface/config.h>
