@@ -46,10 +46,12 @@ NProto::TBlockstoreConfig BuildEffectiveConfig(
     NProto::TBlockstoreConfig config;
 
     *config.MutableServer() = currentConfig.GetServerConfig()->GetAppConfig();
+    const auto storageConfig =
+        currentConfig.GetLiveStorageConfig()->GetConsistentConfig();
     *config.MutableStorageService() =
-        currentConfig.GetStorageConfig()->GetEffectiveStorageConfigProto();
+        storageConfig->GetEffectiveStorageConfigProto();
     *config.MutableFeatures() =
-        currentConfig.GetFeaturesConfig()->GetConfigProto();
+        storageConfig->GetFeaturesConfig()->GetConfigProto();
     *config.MutableDiagnostics() =
         currentConfig.GetDiagnosticsConfig()->GetConfigProto();
     *config.MutableDiscoveryService() =
@@ -702,7 +704,7 @@ TString TBlockstoreConfigRenderer::RenderHtml(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& dynamicConfig) const
 {
-    const auto& controls = *config.GetStorageConfig()->GetControls();
+    const auto& controls = *config.GetLiveStorageConfig()->GetControls();
     const auto effectiveConfig = NPrivate::BuildEffectiveConfig(config);
     const bool hasRuntimeUpdate =
         Data.UpdateStatus != EConfigUpdateStatus::Startup &&

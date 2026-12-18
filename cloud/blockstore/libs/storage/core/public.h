@@ -18,6 +18,9 @@ namespace NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+using TStorageServiceConfigPtr =
+    std::shared_ptr<const NProto::TStorageServiceConfig>;
+
 class TStorageConfig;
 using TStorageConfigPtr = std::shared_ptr<const TStorageConfig>;
 using TStorageConfigMutablePtr = std::shared_ptr<TStorageConfig>;
