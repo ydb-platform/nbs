@@ -11,6 +11,7 @@ SRCS(
     incomplete_request_processor.cpp
     incomplete_requests.cpp
     hostname.cpp
+    latency_sli.cpp
     probes.cpp
     profile_log.cpp
     quota_metrics.cpp

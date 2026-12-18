@@ -28,7 +28,7 @@ constexpr std::array Operations = {
 
 constexpr char LatencySliConfigFormatVersion[] = "1";
 
-// Latency limit in microseconds for request sizes in [StartBytes, EndBytes).
+// Latency limit for request sizes in [StartBytes, EndBytes).
 struct TLatencySliThreshold
 {
     ui64 StartBytes = 0;

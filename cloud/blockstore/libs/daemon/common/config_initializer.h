@@ -5,7 +5,7 @@
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/client/throttling.h>
-#include <cloud/blockstore/libs/common/latency_sli.h>
+#include <cloud/blockstore/libs/diagnostics/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/discovery/public.h>
