@@ -13,8 +13,8 @@ namespace NCloud {
 
 // Maps a storage configuration codec family (or a codec name) to the codec
 // stored in blob metadata. A family selects its default codec: lz4 ->
-// lz4-fast14-safe, snappy -> snappy, zstd -> zstd_3. Unsupported names return
-// E_ARGUMENT.
+// lz4-fast14-safe, lz4hc -> lz4-hc-safe, snappy -> snappy, zstd -> zstd_3.
+// Unsupported names return E_ARGUMENT.
 TResultOrError<NProto::ECompressionCodec> ParseCompressionCodec(
     TStringBuf codecName);
 

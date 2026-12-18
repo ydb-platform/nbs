@@ -40,6 +40,9 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
         UNIT_ASSERT_VALUES_EQUAL(
             4,
             static_cast<int>(NProto::COMPRESSION_CODEC_ZSTD_1));
+        UNIT_ASSERT_VALUES_EQUAL(
+            5,
+            static_cast<int>(NProto::COMPRESSION_CODEC_LZ4_HC_SAFE));
     }
 
     Y_UNIT_TEST(ShouldParseCodecNames)
@@ -61,7 +64,11 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
             {"snappy", NProto::COMPRESSION_CODEC_SNAPPY, "snappy"},
             {"zstd", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_3"},
             {"zstd_3", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_3"},
-            {"zstd_1", NProto::COMPRESSION_CODEC_ZSTD_1, "zstd_1"}};
+            {"zstd_1", NProto::COMPRESSION_CODEC_ZSTD_1, "zstd_1"},
+            {"lz4hc", NProto::COMPRESSION_CODEC_LZ4_HC_SAFE, "lz4-hc-safe"},
+            {"lz4-hc-safe",
+             NProto::COMPRESSION_CODEC_LZ4_HC_SAFE,
+             "lz4-hc-safe"}};
 
         for (const auto& test: cases) {
             const auto codec = GetResultOrFail(ParseCompressionCodec(test.Name));
@@ -81,7 +88,7 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
               "null",
               "lz4-unknown",
               "lz4-fast14-fast",
-              "lz4hc",
+              "lz4-hc-fast",
               "zstd_6",
               "zstd06_3",
               "zlib",

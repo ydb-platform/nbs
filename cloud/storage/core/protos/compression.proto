@@ -20,6 +20,7 @@ enum ECompressionCodec
     COMPRESSION_CODEC_SNAPPY = 2;
     COMPRESSION_CODEC_ZSTD_3 = 3;
     COMPRESSION_CODEC_ZSTD_1 = 4;
+    COMPRESSION_CODEC_LZ4_HC_SAFE = 5;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

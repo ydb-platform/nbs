@@ -124,7 +124,7 @@ TStorageConfig:
 | Field | Default | Meaning |
 |---|---|---|
 | `BlobCompressionEnabled` | `false` | store compressed blobs; when `false` compression is only measured for the blobs sampled by `BlobCompressionRate` |
-| `BlobCompressionCodec` | `lz4` | NBlockCodecs codec name used by Compaction; must be a codec from the common registry, e.g. `lz4` (`lz4-fast14-safe`), `zstd_1`, `zstd_3` |
+| `BlobCompressionCodec` | `lz4` | NBlockCodecs codec name used by Compaction; must be a codec from the common registry, e.g. `lz4` (`lz4-fast14-safe`), `lz4hc` (`lz4-hc-safe`), `zstd_1`, `zstd_3` |
 | `BlobCompressionChunkSize` | `16384` | maximum uncompressed chunk size, rounded down to a multiple of the block size (min one block) |
 | `BlobCompressionMinSavedPercent` | `12` | minimum saving in percent, applied twice: a chunk is stored compressed only if it saves at least this share of its size, and a blob keeps the compressed format only if it saves at least this share in total |
 | `BlobCompressionMinBlobSize` | `16384` | blobs smaller than this are written raw without measuring |
