@@ -7,10 +7,6 @@ ModifyScheme {
       Name: "/Root:ssd"
       Kind: "ssd"
     }
-    StoragePools {
-      Name: "/Root:rot"
-      Kind: "rot"
-    }
   }
 }
 

@@ -127,6 +127,42 @@ TDirectoryHandle::TDirectoryHandle(fuse_ino_t ino)
     , Index(ino)
 {}
 
+TDirectoryHandle::~TDirectoryHandle()
+{
+    DetachStats();
+}
+
+void TDirectoryHandle::AttachStats(
+    TDirectoryHandleModuleStatsPtr stats,
+    ui64 chunkSwitchStatsMinHandleSize)
+{
+    Y_ABORT_UNLESS(stats);
+
+    with_lock (Lock) {
+        Y_ABORT_UNLESS(!Stats);
+        Stats = std::move(stats);
+        ChunkSwitchStatsMinHandleSize = chunkSwitchStatsMinHandleSize;
+
+        Stats->ChangeCacheSize(static_cast<i64>(SerializedSize));
+        Stats->ChangeChunkCount(static_cast<i64>(GetChunkCount()));
+        Stats->ChangeOpenHandleCount(1);
+    }
+}
+
+void TDirectoryHandle::DetachStats()
+{
+    with_lock (Lock) {
+        if (!Stats) {
+            return;
+        }
+
+        Stats->ChangeCacheSize(-static_cast<i64>(SerializedSize));
+        Stats->ChangeChunkCount(-static_cast<i64>(GetChunkCount()));
+        Stats->ChangeOpenHandleCount(-1);
+        Stats.reset();
+    }
+}
+
 TDirectoryHandleChunk TDirectoryHandle::UpdateContent(
     size_t size,
     size_t offset,
@@ -157,7 +193,13 @@ TDirectoryHandleChunk TDirectoryHandle::UpdateContent(
         Cookie = std::move(cookie);
         chunk.Cookie = Cookie;
         chunk.UpdateVersion = ++UpdateVersion;
-        SerializedSize += chunk.GetSerializedSize();
+
+        const size_t chunkSize = chunk.GetSerializedSize();
+        SerializedSize += chunkSize;
+        if (Stats) {
+            Stats->ChangeCacheSize(static_cast<i64>(chunkSize));
+            Stats->ChangeChunkCount(1);
+        }
     }
 
     return chunk;
@@ -202,21 +244,32 @@ TResultOrError<TReadContentResult> TDirectoryHandle::ReadContent(
         const bool chunkSwitched = LastReadKey && *LastReadKey != it->first &&
                                    std::next(it) != Content.end();
         LastReadKey = it->first;
+        if (chunkSwitched && Stats &&
+            SerializedSize > ChunkSwitchStatsMinHandleSize)
+        {
+            Stats->IncrementChunkSwitchCount();
+        }
         return TReadContentResult{
             .Status = EStatus::Hit,
-            .DirectoryContent =
-                {.Content = content,
-                 .Offset = offset - start,
-                 .Size = size,
-                 .CacheVersion = it->second.CacheVersion},
-            .ChunkSwitched = chunkSwitched,
-            .HandleSize = SerializedSize};
+            .DirectoryContent = {
+                .Content = content,
+                .Offset = offset - start,
+                .Size = size,
+                .CacheVersion = it->second.CacheVersion}};
     }
 }
 
 void TDirectoryHandle::ResetContent()
 {
     with_lock (Lock) {
+        if (Stats) {
+            // Only the first chunk is left after the reset.
+            Stats->ChangeCacheSize(
+                -static_cast<i64>(SerializedSize - BaseSerializedSize));
+            Stats->ChangeChunkCount(-static_cast<i64>(UpdateVersion));
+            Stats->IncrementRewindCount();
+        }
+
         Content.clear();
         LastReadKey.reset();
         Cookie.clear();
@@ -245,14 +298,20 @@ TDirectoryHandleStats TDirectoryHandle::GetStats() const
     with_lock (Lock) {
         return {
             .SerializedSize = SerializedSize,
-            .ChunkCount = UpdateVersion + 1,
+            .ChunkCount = GetChunkCount(),
         };
     }
+}
+
+ui64 TDirectoryHandle::GetChunkCount() const
+{
+    return UpdateVersion + 1;
 }
 
 void TDirectoryHandle::ConsumeChunk(TDirectoryHandleChunk& chunk, TLog& Log)
 {
     Y_ABORT_UNLESS(Index == chunk.Index);
+    Y_DEBUG_ABORT_UNLESS(!Stats); // Should never be called after initialization
 
     const size_t chunkSize = chunk.GetSerializedSize();
     size_t serializedSizeDelta = 0;

@@ -14,20 +14,4 @@ Command {
     }
   }
 }
-Command {
-  DefineStoragePool {
-    BoxId: 1
-    StoragePoolId: 2
-    Name: "/Root:rot"
-    ErasureSpecies: "none"
-    VDiskKind: "Default"
-    Kind: "rot"
-    NumGroups: 1
-    PDiskFilter {
-      Property {
-        Type: ROT
-      }
-    }
-  }
-}
 
