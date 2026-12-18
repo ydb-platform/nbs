@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/storage/core/probes.h>
 
 #include <google/protobuf/util/json_util.h>
+#include <google/protobuf/util/message_differencer.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -17,6 +18,16 @@ using namespace google::protobuf::util;
 LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER)
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+bool IsEmptyBackup(const NProto::TDiskRegistryStateBackup& backup)
+{
+    // BackupDiskRegistryState sets Config even for an empty registry.
+    return MessageDifferencer::Equivalent(
+        backup,
+        NProto::TDiskRegistryStateBackup::default_instance());
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -76,11 +87,11 @@ void TRestoreDiskRegistryStateActor::Bootstrap(const TActorContext& ctx)
         return;
     }
 
-    if (record.GetLocalDBBackup().ByteSizeLong()) {
+    if (!IsEmptyBackup(record.GetLocalDBBackup())) {
         record.MutableBackup()->Swap(record.MutableLocalDBBackup());
-    } else if (record.GetMemoryBackup().ByteSizeLong()) {
+    } else if (!IsEmptyBackup(record.GetMemoryBackup())) {
         record.MutableBackup()->Swap(record.MutableMemoryBackup());
-    } else if (!record.GetBackup().ByteSizeLong()) {
+    } else if (IsEmptyBackup(record.GetBackup())) {
         Error = MakeError(E_ARGUMENT, "Disk Registry backup is empty");
         ReplyAndDie(ctx, {});
         return;
