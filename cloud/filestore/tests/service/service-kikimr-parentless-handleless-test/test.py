@@ -17,10 +17,11 @@ INVALID_HANDLE_ID = 0
 def test_parentless_create_unlink_node(shard_count):
     logger = logging.getLogger("test")
     port = os.getenv("NFS_SERVER_PORT")
+    fs_id = f"fs_parentless_{shard_count}"
 
     with CreateClient(str("localhost:%s" % port), log=logger) as nfs_client:
         nfs_client.create_filestore(
-            "fs",
+            fs_id,
             "project",
             "folder",
             "cloud",
@@ -29,12 +30,12 @@ def test_parentless_create_unlink_node(shard_count):
             shard_count=shard_count,
         )
 
-        session_id = nfs_client.create_session("fs").Session.SessionId.encode(
+        session_id = nfs_client.create_session(fs_id).Session.SessionId.encode(
             "utf-8"
         )
 
         node = nfs_client.create_node(
-            "fs",
+            fs_id,
             session_id,
             Client.File(0o644),
             ROOT_NODE_ID,
@@ -47,7 +48,7 @@ def test_parentless_create_unlink_node(shard_count):
         assert node.Size == 0
 
         list_nodes_result = nfs_client.list_nodes(
-            "fs",
+            fs_id,
             session_id,
             ROOT_NODE_ID,
         )
@@ -56,7 +57,7 @@ def test_parentless_create_unlink_node(shard_count):
 
         # In a parentless mode, the node should be removed by its ID, not by name
         nfs_client.unlink_node(
-            "fs",
+            fs_id,
             session_id,
             node.Id,
             "",
@@ -65,7 +66,7 @@ def test_parentless_create_unlink_node(shard_count):
         files_count = 10
         files = [
             nfs_client.create_node(
-                "fs",
+                fs_id,
                 session_id,
                 Client.File(0o644),
                 ROOT_NODE_ID,
@@ -77,7 +78,7 @@ def test_parentless_create_unlink_node(shard_count):
 
         for file_node in files:
             nfs_client.unlink_node(
-                "fs",
+                fs_id,
                 session_id,
                 file_node.Id,
                 "",
@@ -88,10 +89,11 @@ def test_parentless_create_unlink_node(shard_count):
 def test_handleless_read_write_data(shard_count):
     logger = logging.getLogger("test")
     port = os.getenv("NFS_SERVER_PORT")
+    fs_id = f"fs_handleless_{shard_count}"
 
     with CreateClient(str("localhost:%s" % port), log=logger) as nfs_client:
         nfs_client.create_filestore(
-            "fs",
+            fs_id,
             "project",
             "folder",
             "cloud",
@@ -100,12 +102,12 @@ def test_handleless_read_write_data(shard_count):
             shard_count=shard_count,
         )
 
-        session_id = nfs_client.create_session("fs").Session.SessionId.encode(
+        session_id = nfs_client.create_session(fs_id).Session.SessionId.encode(
             "utf-8"
         )
 
         node = nfs_client.create_node(
-            "fs",
+            fs_id,
             session_id,
             Client.File(0o644),
             ROOT_NODE_ID,
@@ -116,7 +118,7 @@ def test_handleless_read_write_data(shard_count):
 
         data = b"Hello, world!"
         nfs_client.write_data(
-            "fs",
+            fs_id,
             session_id,
             INVALID_HANDLE_ID,
             0,  # offset
@@ -127,7 +129,7 @@ def test_handleless_read_write_data(shard_count):
         logger.info("Wrote data: %s", data)
 
         read_data = nfs_client.read_data(
-            "fs",
+            fs_id,
             session_id,
             INVALID_HANDLE_ID,
             0,  # offset
@@ -140,7 +142,7 @@ def test_handleless_read_write_data(shard_count):
         invalid_node_id = node.Id + 1
         with pytest.raises(ClientError):
             nfs_client.read_data(
-                "fs",
+                fs_id,
                 session_id,
                 INVALID_HANDLE_ID,
                 0,  # offset
