@@ -177,6 +177,13 @@ type Storage interface {
 		zoneID string,
 	) ([]BaseDisk, error)
 
+	// Returns IDs of requested base disks whose status is not deleted.
+	// IDs are expected to be unique.
+	GetExistingBaseDiskIDs(
+		ctx context.Context,
+		ids []string,
+	) ([]string, error)
+
 	// Locks pool deletion.
 	LockPool(
 		ctx context.Context,
