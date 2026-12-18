@@ -73,6 +73,7 @@ class FilestoreDaemonConfigGenerator:
         enable_external_data_channel=False,
         rdma_config=None,
         use_ic_rdma=False,
+        rdma_interface="",
     ):
         self.__binary_path = binary_path
         self.__working_dir, self.__configs_dir = get_directories()
@@ -92,6 +93,7 @@ class FilestoreDaemonConfigGenerator:
         self.__bs_failure_probability = bs_failure_probability
         self.__enable_external_data_channel = enable_external_data_channel
         self.__use_ic_rdma = use_ic_rdma
+        self.__rdma_interface = rdma_interface
 
         self.__profile_log_path = self.__profile_file_path(profile_log)
 
@@ -301,7 +303,7 @@ class FilestoreDaemonConfigGenerator:
         ic_config.EnableExternalDataChannel = self.__enable_external_data_channel
         ic_config.UseRdma = self.__use_ic_rdma
         if self.__use_ic_rdma:
-            ic_config.RdmaInterface = "eth0"
+            ic_config.RdmaInterface = self.__rdma_interface
         return ic_config
 
     def __generate_bs_txt(self, bs_failure_probability):
@@ -497,6 +499,7 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
         enable_external_data_channel=False,
         rdma_config=None,
         use_ic_rdma=False,
+        rdma_interface="",
     ):
         super().__init__(
             binary_path,
@@ -522,7 +525,8 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
             use_fast_shard_port=use_fast_shard_port,
             enable_external_data_channel=enable_external_data_channel,
             rdma_config=rdma_config,
-            use_ic_rdma=use_ic_rdma
+            use_ic_rdma=use_ic_rdma,
+            rdma_interface=rdma_interface,
         )
 
 
@@ -548,6 +552,7 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
         enable_external_data_channel=False,
         rdma_config=None,
         use_ic_rdma=False,
+        rdma_interface="",
     ):
         super().__init__(
             binary_path,
@@ -572,6 +577,7 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
             enable_external_data_channel=enable_external_data_channel,
             rdma_config=rdma_config,
             use_ic_rdma=use_ic_rdma,
+            rdma_interface=rdma_interface,
         )
 
         self.__local_service_port = self._port_manager.reserve_port()

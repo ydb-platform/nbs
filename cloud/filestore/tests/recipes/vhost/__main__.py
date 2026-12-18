@@ -55,6 +55,7 @@ def start(argv):
     parser.add_argument("--bs-failure-probability", action="store", default=None, type=float)
     parser.add_argument("--rdma-config", action="store", default=None)
     parser.add_argument("--use-ic-rdma", action="store_true", default=False)
+    parser.add_argument("--rdma-interface", default="")
 
     args = parser.parse_args(argv)
 
@@ -185,6 +186,7 @@ def start(argv):
         enable_external_data_channel=args.enable_external_data_channel,
         rdma_config=rdma_config,
         use_ic_rdma=args.use_ic_rdma,
+        rdma_interface=args.rdma_interface,
     )
     if service_type != "kikimr":
         vhost_configurator.generate_configs()

@@ -152,7 +152,8 @@ class Ydb:
             bs_cache_file_path=None,
             grpc_ssl_enable=False,
             extra_feature_flags=(),
-            use_ic_rdma=False):
+            use_ic_rdma=False,
+            rdma_interface=""):
         if binary_path is None:
             binary_path = ydb_binary_path()
 
@@ -181,7 +182,7 @@ class Ydb:
 
         if use_ic_rdma:
             ic_config["use_rdma"] = use_ic_rdma
-            ic_config["rdma_interface"] = "eth0"
+            ic_config["rdma_interface"] = rdma_interface
 
         cluster = kikimr_cluster_factory(configurator=configurator)
         cluster.start()
