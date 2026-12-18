@@ -1008,7 +1008,7 @@ void TBootstrapYdb::InitKikimrService()
     STORAGE_INFO("DiscoveryService initialized");
 
     if (StartupBlockstoreConfig->GetDiagnosticsConfig()->GetUseAsyncLogger()) {
-        AsyncLogger = CreateAsyncLogger();
+        AsyncLogger = CreateAsyncLogger(HandleLogWriteError);
 
         STORAGE_INFO("AsyncLogger initialized");
     }

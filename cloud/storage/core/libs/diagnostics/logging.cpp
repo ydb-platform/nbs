@@ -230,8 +230,13 @@ private:
     TAutoEvent ThreadPark;
     TAtomic ShouldStop = 0;
     TDeque<TItem> Items;
+    const TLogWriteErrorHandler OnWriteError;
 
 public:
+    explicit TAsyncLogger(TLogWriteErrorHandler onWriteError)
+        : OnWriteError(std::move(onWriteError))
+    {}
+
     ~TAsyncLogger()
     {
         Stop();
@@ -285,15 +290,26 @@ private:
         return nullptr;
     }
 
-    void WriteData()
+    void WriteData() noexcept
     {
         Queue.DequeueAllSingleConsumer(&Items);
 
         for (auto it = Items.rbegin(); it != Items.rend(); ++it) {
-            it->Backend->WriteData({
-                it->LogPriority,
-                it->LogRecord.data(),
-                it->LogRecord.size()});
+            try {
+                it->Backend->WriteData({
+                    it->LogPriority,
+                    it->LogRecord.data(),
+                    it->LogRecord.size()});
+            } catch (...) {
+                // e.g. ENOSPC: drop the record instead of crashing the process
+                if (OnWriteError) {
+                    try {
+                        OnWriteError();
+                    }
+                    catch (...) {
+                    }
+                }
+            }
         }
 
         Items.clear();
@@ -404,9 +420,9 @@ std::shared_ptr<TLogBackend> CreateMultiLogBackend(
     return std::make_shared<TMultiLogBackend>(std::move(backends));
 }
 
-IAsyncLoggerPtr CreateAsyncLogger()
+IAsyncLoggerPtr CreateAsyncLogger(TLogWriteErrorHandler onWriteError)
 {
-    return std::make_shared<TAsyncLogger>();
+    return std::make_shared<TAsyncLogger>(std::move(onWriteError));
 }
 
 ILoggingServicePtr CreateUnifiedAgentLoggingService(

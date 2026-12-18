@@ -531,7 +531,7 @@ bool TBootstrap::InitKikimrService()
     Monitoring = monitoring;
 
     if (Configs->DiagnosticsConfig->GetUseAsyncLogger()) {
-        AsyncLogger = CreateAsyncLogger();
+        AsyncLogger = CreateAsyncLogger(HandleLogWriteError);
 
         STORAGE_INFO("AsyncLogger initialized");
     }

@@ -27,6 +27,7 @@ namespace NCloud {
     xxx(AccessToCorruptedFileRingBufferError)                                  \
     xxx(JournalStrandedRecordDetectedError)                                    \
     xxx(JournalledDeviceCreationError)                                         \
+    xxx(LogWriteError)                                                         \
 // STORAGE_CRITICAL_EVENTS
 
 #define STORAGE_IMPOSSIBLE_EVENTS(xxx)                                         \
@@ -96,6 +97,13 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message);
 
     STORAGE_IMPOSSIBLE_EVENTS(STORAGE_DECLARE_IMPOSSIBLE_EVENT_ROUTINE)
 #undef STORAGE_DECLARE_IMPOSSIBLE_EVENT_ROUTINE
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Handler for log write errors (see CreateAsyncLogger), must be called from
+// a catch block. Bumps the counter and reports to stderr (throttled), but
+// doesn't log: the record would get back to the failing logger.
+void HandleLogWriteError();
 
 void ReportPreconditionFailed(
     TStringBuf file,

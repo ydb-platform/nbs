@@ -1,10 +1,14 @@
 #include "critical_events.h"
 
+#include "logging.h"
 #include "public.h"
 
 #include <library/cpp/logger/log.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 
+#include <util/datetime/base.h>
+#include <util/generic/yexception.h>
+#include <util/stream/output.h>
 #include <util/string/builder.h>
 
 namespace NCloud {
@@ -158,6 +162,22 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message)
 
     STORAGE_IMPOSSIBLE_EVENTS(STORAGE_DEFINE_IMPOSSIBLE_EVENT_ROUTINE)
 #undef STORAGE_DEFINE_CRITICAL_EVENT_ROUTINE
+
+////////////////////////////////////////////////////////////////////////////////
+
+void HandleLogWriteError()
+{
+    // Without logging: the record would get back to the failing logger
+    ReportCriticalEventWithoutLogging(GetCriticalEventForLogWriteError());
+
+    // stderr may be a pipe nobody reads: a write would block the caller,
+    // so report at most once per period
+    static TLogThrottler throttler(TDuration::Minutes(1));
+    if (throttler.Kick()) {
+        Cerr << "CRITICAL_EVENT:" << GetCriticalEventForLogWriteError() << ": "
+             << CurrentExceptionMessage() << Endl;
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

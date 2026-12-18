@@ -14,6 +14,8 @@
 #include <util/stream/printf.h>
 #include <util/system/src_location.h>
 
+#include <functional>
+
 namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -89,7 +91,11 @@ TLog CreateComponentLog(
 std::shared_ptr<TLogBackend> CreateMultiLogBackend(
     TVector<std::shared_ptr<TLogBackend>> backends);
 
-IAsyncLoggerPtr CreateAsyncLogger();
+// Called from the logger thread for every record that failed to be written.
+// Must not write to the same logger: the record would fail again.
+using TLogWriteErrorHandler = std::function<void()>;
+
+IAsyncLoggerPtr CreateAsyncLogger(TLogWriteErrorHandler onWriteError = {});
 
 ILoggingServicePtr CreateUnifiedAgentLoggingService(
     ILoggingServicePtr logging,
