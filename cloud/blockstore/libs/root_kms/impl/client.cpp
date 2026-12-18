@@ -1,6 +1,7 @@
 #include "client.h"
 
 #include <cloud/blockstore/libs/encryption/encryption_key.h>
+#include <cloud/blockstore/libs/root_kms/iface/certificate.h>
 #include <cloud/blockstore/libs/root_kms/iface/client.h>
 #include <cloud/blockstore/public/api/protos/encryption.pb.h>
 
@@ -183,6 +184,7 @@ private:
     TGrpcInitializer GrpcInitializer;
 
     const ILoggingServicePtr Logging;
+    const IMonitoringServicePtr Monitoring;
 
     const TCreateRootKmsClientParams Params;
 
@@ -196,6 +198,7 @@ private:
 public:
     TRootKmsClient(
         ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring,
         TCreateRootKmsClientParams params);
 
     ~TRootKmsClient() override;
@@ -217,8 +220,10 @@ private:
 
 TRootKmsClient::TRootKmsClient(
         ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring,
         TCreateRootKmsClientParams params)
     : Logging(std::move(logging))
+    , Monitoring(std::move(monitoring))
     , Params(std::move(params))
 {}
 
@@ -236,6 +241,15 @@ void TRootKmsClient::Start()
         .pem_private_key = ReadFile(Params.PrivateKeyFile),
         .pem_cert_chain = ReadFile(Params.CertChainFile)
     };
+
+    // gRPC sends the certificate only together with the private key
+    if (!sslOpts.pem_private_key.empty()) {
+        ReportRootKmsCertificateExpiration(
+            Log,
+            Monitoring,
+            Params.CertChainFile,
+            sslOpts.pem_cert_chain);
+    }
 
     STORAGE_INFO("Connect to " << Params.Address);
 
@@ -321,6 +335,7 @@ void TRootKmsClient::ThreadFn()
 
 IRootKmsClientPtr CreateRootKmsClient(
     ILoggingServicePtr logging,
+    IMonitoringServicePtr monitoring,
     TCreateRootKmsClientParams params)
 {
     if (!params.RequestTimeout) {
@@ -329,6 +344,7 @@ IRootKmsClientPtr CreateRootKmsClient(
 
     return std::make_shared<TRootKmsClient>(
         std::move(logging),
+        std::move(monitoring),
         std::move(params));
 }
 
