@@ -123,7 +123,9 @@ std::optional<TDirectoryHandleChunk> TDirectoryHandleChunk::Deserialize(
 ////////////////////////////////////////////////////////////////////////////////
 
 TDirectoryHandle::TDirectoryHandle(fuse_ino_t ino)
-    : SerializedSize(BaseSerializedSize)
+    : UncompressedSize(BaseSerializedSize)
+    , CompressedSize(BaseSerializedSize)
+    , CompressionCursor(Content.end())
     , Index(ino)
 {}
 
@@ -143,7 +145,8 @@ void TDirectoryHandle::AttachStats(
         Stats = std::move(stats);
         ChunkSwitchStatsMinHandleSize = chunkSwitchStatsMinHandleSize;
 
-        Stats->ChangeCacheSize(static_cast<i64>(SerializedSize));
+        Stats->ChangeCacheSize(static_cast<i64>(CompressedSize));
+        Stats->ChangeUncompressedCacheSize(static_cast<i64>(UncompressedSize));
         Stats->ChangeChunkCount(static_cast<i64>(GetChunkCount()));
         Stats->ChangeOpenHandleCount(1);
     }
@@ -156,7 +159,8 @@ void TDirectoryHandle::DetachStats()
             return;
         }
 
-        Stats->ChangeCacheSize(-static_cast<i64>(SerializedSize));
+        Stats->ChangeCacheSize(-static_cast<i64>(CompressedSize));
+        Stats->ChangeUncompressedCacheSize(-static_cast<i64>(UncompressedSize));
         Stats->ChangeChunkCount(-static_cast<i64>(GetChunkCount()));
         Stats->ChangeOpenHandleCount(-1);
         Stats.reset();
@@ -176,7 +180,7 @@ TDirectoryHandleChunk TDirectoryHandle::UpdateContent(
         .DirectoryContent = {
             .Content = content,
             .Offset = 0,
-            .Size = size,
+            .MaxSize = size,
             .CacheVersion = cacheVersion,
         },
     };
@@ -189,15 +193,20 @@ TDirectoryHandleChunk TDirectoryHandle::UpdateContent(
             Y_ABORT_UNLESS(Content.upper_bound(end) == Content.end());
             Content[end] = {.Buffer = content, .CacheVersion = cacheVersion};
             LastReadKey = end;
+            if (CompressionCursor == Content.end()) {
+                CompressionCursor = Content.find(end);
+            }
         }
         Cookie = std::move(cookie);
         chunk.Cookie = Cookie;
         chunk.UpdateVersion = ++UpdateVersion;
 
         const size_t chunkSize = chunk.GetSerializedSize();
-        SerializedSize += chunkSize;
+        UncompressedSize += chunkSize;
+        CompressedSize += chunkSize;
         if (Stats) {
             Stats->ChangeCacheSize(static_cast<i64>(chunkSize));
+            Stats->ChangeUncompressedCacheSize(static_cast<i64>(chunkSize));
             Stats->ChangeChunkCount(1);
         }
     }
@@ -228,6 +237,21 @@ TResultOrError<TReadContentResult> TDirectoryHandle::ReadContent(
             return TReadContentResult{.Status = EStatus::Miss};
         }
 
+        if (it->second.CompressedWith) {
+            auto outBuf = std::make_shared<TBuffer>();
+            const auto compressedSize = it->second.Buffer->Size();
+            it->second.CompressedWith->Decode(*(it->second.Buffer), *outBuf);
+            it->second.Buffer = std::move(outBuf);
+            it->second.CompressedWith = nullptr;
+            const auto uncompressedSize = it->second.Buffer->Size();
+            Y_DEBUG_ABORT_UNLESS(uncompressedSize > compressedSize);
+            CompressedSize += uncompressedSize - compressedSize;
+            if (Stats) {
+                Stats->ChangeCacheSize(
+                    static_cast<i64>(uncompressedSize - compressedSize));
+            }
+        }
+
         const auto& content = it->second.Buffer;
         Y_DEBUG_ABORT_UNLESS(it->first >= content->size());
         const size_t start = it->first - content->size();
@@ -245,16 +269,17 @@ TResultOrError<TReadContentResult> TDirectoryHandle::ReadContent(
                                    std::next(it) != Content.end();
         LastReadKey = it->first;
         if (chunkSwitched && Stats &&
-            SerializedSize > ChunkSwitchStatsMinHandleSize)
+            UncompressedSize > ChunkSwitchStatsMinHandleSize)
         {
             Stats->IncrementChunkSwitchCount();
         }
+
         return TReadContentResult{
             .Status = EStatus::Hit,
             .DirectoryContent = {
                 .Content = content,
                 .Offset = offset - start,
-                .Size = size,
+                .MaxSize = size,
                 .CacheVersion = it->second.CacheVersion}};
     }
 }
@@ -265,7 +290,9 @@ void TDirectoryHandle::ResetContent()
         if (Stats) {
             // Only the first chunk is left after the reset.
             Stats->ChangeCacheSize(
-                -static_cast<i64>(SerializedSize - BaseSerializedSize));
+                -static_cast<i64>(CompressedSize - BaseSerializedSize));
+            Stats->ChangeUncompressedCacheSize(
+                -static_cast<i64>(UncompressedSize - BaseSerializedSize));
             Stats->ChangeChunkCount(-static_cast<i64>(UpdateVersion));
             Stats->IncrementRewindCount();
         }
@@ -274,7 +301,9 @@ void TDirectoryHandle::ResetContent()
         LastReadKey.reset();
         Cookie.clear();
         UpdateVersion = 0;
-        SerializedSize = BaseSerializedSize;
+        UncompressedSize = BaseSerializedSize;
+        CompressedSize = BaseSerializedSize;
+        CompressionCursor = Content.end();
     }
 }
 
@@ -282,7 +311,7 @@ bool TDirectoryHandle::IsEmpty() const
 {
     with_lock (Lock) {
         return Content.empty() && Cookie.empty() && UpdateVersion == 0 &&
-               SerializedSize == BaseSerializedSize;
+               UncompressedSize == BaseSerializedSize;
     }
 }
 
@@ -297,7 +326,7 @@ TDirectoryHandleStats TDirectoryHandle::GetStats() const
 {
     with_lock (Lock) {
         return {
-            .SerializedSize = SerializedSize,
+            .SerializedSize = UncompressedSize,
             .ChunkCount = GetChunkCount(),
         };
     }
@@ -328,7 +357,9 @@ void TDirectoryHandle::ConsumeChunk(TDirectoryHandleChunk& chunk, TLog& Log)
         serializedSizeDelta = chunkSize;
     }
 
-    SerializedSize += serializedSizeDelta;
+    // Storage chunks are yet never compressed
+    UncompressedSize += serializedSizeDelta;
+    CompressedSize += serializedSizeDelta;
 
     if (chunk.UpdateVersion > UpdateVersion) {
         UpdateVersion = chunk.UpdateVersion;
@@ -344,8 +375,56 @@ void TDirectoryHandle::ConsumeChunk(TDirectoryHandleChunk& chunk, TLog& Log)
                 "directory handle " << Index << " already contains chunk key "
                                     << chunk.Key.value() << ", update version "
                                     << chunk.UpdateVersion);
+        } else {
+            if (CompressionCursor == Content.end() ||
+                CompressionCursor->first > chunk.Key)
+            {
+                CompressionCursor = insertResult.first;
+            }
         }
     }
+}
+
+bool TDirectoryHandle::CompressOldestChunk(const NBlockCodecs::ICodec* codec)
+{
+    with_lock (Lock) {
+        if (CompressionCursor == Content.end() || !LastReadKey) {
+            return false;
+        }
+
+        // Find the next chunk for compression.
+        while (CompressionCursor != Content.end() &&
+               CompressionCursor->second.CompressedWith)
+        {
+            ++CompressionCursor;
+        }
+        if (CompressionCursor == Content.end() ||
+            CompressionCursor->first >= LastReadKey)
+        {
+            return false;
+        }
+
+        auto outBuffer = std::make_shared<TBuffer>();
+        codec->Encode(*(CompressionCursor->second.Buffer), *outBuffer);
+        outBuffer->ShrinkToFit();
+
+        const auto initialSize = CompressionCursor->second.Buffer->Size();
+        if (const auto compressedSize = outBuffer->Size();
+            compressedSize < initialSize)
+        {
+            CompressionCursor->second.Buffer = std::move(outBuffer);
+            CompressionCursor->second.CompressedWith = codec;
+            CompressedSize -= (initialSize - compressedSize);
+            if (Stats) {
+                Stats->ChangeCacheSize(
+                    -static_cast<i64>(initialSize - compressedSize));
+            }
+        }
+
+        ++CompressionCursor;
+    }
+
+    return true;
 }
 
 }   // namespace NCloud::NFileStore::NFuse
