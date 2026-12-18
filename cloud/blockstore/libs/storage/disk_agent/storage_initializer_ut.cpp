@@ -261,6 +261,75 @@ Y_UNIT_TEST_SUITE(TInitializerTest)
         }
     }
 
+    Y_UNIT_TEST_F(ShouldInitializeHealthyDevicesAfterDiscoveryErrors, TFixture)
+    {
+        const TVector<std::pair<TString, TString>> pathToSerial{
+            {"NVMENBS01", "W"},
+            {"NVMENBS02", "X"},
+            {"NVMENBS03", "Y"},
+            {"NVMENBS04", "Z"},
+        };
+        const TVector<std::pair<TString, TString>> pathToModel{
+            {"NVMENBS01", "A"},
+            {"NVMENBS02", "B"},
+            {"NVMENBS03", "C"},
+            {"NVMENBS04", "D"},
+        };
+        auto nvmeManager =
+            std::make_shared<TTestNvmeManager>(pathToSerial, pathToModel);
+        auto agentConfig =
+            std::make_shared<TDiskAgentConfig>(DefaultConfig, "rack", 1000);
+
+        auto initialFuture = InitializeStorage(
+            Logging->CreateLog("Test"),
+            StorageConfig,
+            agentConfig,
+            StorageProvider,
+            nvmeManager);
+        const auto& initial = initialFuture.GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(
+            PathCount * DeviceCountPerPath, initial.Configs.size());
+        UNIT_ASSERT_VALUES_EQUAL(0, initial.ConfigMismatchErrors.size());
+
+        const TVector<TFsPath> brokenPaths{
+            DevicesPath / "NVMENBS03",
+            DevicesPath / "NVMENBS04"};
+        for (const auto& brokenPath: brokenPaths) {
+            brokenPath.DeleteIfExists();
+            UNIT_ASSERT(NFs::SymLink(DevicesPath / "missing", brokenPath));
+        }
+
+        auto resultFuture = InitializeStorage(
+            Logging->CreateLog("Test"),
+            StorageConfig,
+            agentConfig,
+            StorageProvider,
+            nvmeManager);
+        const auto& result = resultFuture.GetValueSync();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            (PathCount - brokenPaths.size()) * DeviceCountPerPath,
+            result.Configs.size());
+        UNIT_ASSERT_VALUES_EQUAL(result.Configs.size(), result.Devices.size());
+        UNIT_ASSERT_VALUES_EQUAL(result.Configs.size(), result.Stats.size());
+        UNIT_ASSERT_VALUES_EQUAL(0, result.Errors.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.ConfigMismatchErrors.size());
+        for (const auto& brokenPath: brokenPaths) {
+            UNIT_ASSERT_C(
+                result.ConfigMismatchErrors[0].Contains(brokenPath.GetPath()),
+                result.ConfigMismatchErrors[0]);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            brokenPaths.size() * DeviceCountPerPath,
+            result.LostDevicesIds.size());
+        for (const auto& config: result.Configs) {
+            for (const auto& brokenPath: brokenPaths) {
+                UNIT_ASSERT_VALUES_UNEQUAL(brokenPath, config.GetDeviceName());
+            }
+            UNIT_ASSERT(config.GetState() == NProto::DEVICE_STATE_ONLINE);
+        }
+    }
+
     Y_UNIT_TEST_F(ShouldDetectChangeOfSerialNumber, TFixture)
     {
         const TVector<std::pair<TString, TString>> pathToSerial{

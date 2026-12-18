@@ -1,5 +1,7 @@
 #include "device_generator.h"
 
+#include "device_scanner.h"
+
 #include <cloud/blockstore/config/disk.pb.h>
 
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -8,6 +10,8 @@
 #include <util/string/printf.h>
 
 #include <library/cpp/digest/md5/md5.h>
+
+#include <functional>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -293,6 +297,20 @@ TString TDeviceGenerator::CreateDeviceId(
         suffix.c_str());
 
     return MD5::Calc(s);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+TDeviceGenerationResult GenerateDeviceConfigs(
+    TLog log,
+    TString agentId,
+    const NProto::TStorageDiscoveryConfig& config,
+    const THashSet<TString>& allowedPaths)
+{
+    TDeviceGenerator generator{std::move(log), std::move(agentId)};
+    auto errors = FindDevices(config, allowedPaths, std::ref(generator));
+
+    return {generator.ExtractResult(), std::move(errors)};
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

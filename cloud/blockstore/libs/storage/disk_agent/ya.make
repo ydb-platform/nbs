@@ -51,6 +51,7 @@ PEERDIR(
 
     library/cpp/containers/stack_vector
     library/cpp/deprecated/atomic
+    library/cpp/iterator
 
     contrib/ydb/core/base
     contrib/ydb/core/mind

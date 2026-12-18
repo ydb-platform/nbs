@@ -16,13 +16,14 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/compare_configs.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/device_generator.h>
-#include <cloud/blockstore/libs/storage/disk_agent/model/device_scanner.h>
 #include <cloud/blockstore/public/api/protos/mount.pb.h>
 
+#include <library/cpp/iterator/mapped.h>
 #include <library/cpp/protobuf/util/pb_io.h>
 
 #include <util/string/builder.h>
 #include <util/string/cast.h>
+#include <util/string/join.h>
 #include <util/string/printf.h>
 #include <util/system/file.h>
 #include <util/system/fs.h>
@@ -447,20 +448,19 @@ void TInitializer::ScanFileDevices(const THashSet<TString>& allowedPaths)
         }
     }
 
-    TDeviceGenerator gen{Log, AgentConfig->GetAgentId()};
+    auto [files, discoveryErrors] = GenerateDeviceConfigs(
+        Log,
+        AgentConfig->GetAgentId(),
+        AgentConfig->GetStorageDiscoveryConfig(),
+        allowedPaths);
 
-    if (auto error = FindDevices(
-            AgentConfig->GetStorageDiscoveryConfig(),
-            allowedPaths,
-            std::ref(gen));
-        HasError(error))
-    {
-        ReportDiskAgentConfigMismatchEvent(TStringBuilder()
-            << "Can't generate config: " << FormatError(error));
-        return;
+    if (discoveryErrors) {
+        ReportDiskAgentConfigMismatchEvent(
+            TStringBuilder()
+            << "Device discovery errors: "
+            << JoinSeq("; ", MakeMappedRange(discoveryErrors, FormatError)));
     }
 
-    TVector<NProto::TFileDeviceArgs> files = gen.ExtractResult();
     if (files.empty()) {
         return;
     }
