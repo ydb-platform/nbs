@@ -235,9 +235,9 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
     Y_ABORT_UNLESS(!BootstrapConfig, "Bootstrap configuration is already set");
     Y_ABORT_UNLESS(
         config.ServerConfig && config.EndpointConfig &&
-        config.DiagnosticsConfig && config.DiskAgentConfig &&
-        config.RdmaConfig && config.CellsConfig && config.SpdkEnvConfig &&
-        config.DiscoveryConfig,
+        config.DiagnosticsConfig && config.LatencySliConfig &&
+        config.DiskAgentConfig && config.RdmaConfig && config.CellsConfig &&
+        config.SpdkEnvConfig && config.DiscoveryConfig,
         "Bootstrap configuration is incomplete");
 
     // Retain the selected wrappers and values for the bootstrap lifetime.
@@ -418,6 +418,7 @@ void TBootstrapBase::Init()
         VolumeStats = CreateVolumeStats(
             Monitoring,
             BootstrapConfig->DiagnosticsConfig,
+            BootstrapConfig->LatencySliConfig,
             inactiveClientsTimeout,
             EVolumeStatsType::EServerStats,
             Timer);
@@ -426,6 +427,7 @@ void TBootstrapBase::Init()
     ServerStats = CreateServerStats(
         BootstrapConfig->ServerConfig,
         BootstrapConfig->DiagnosticsConfig,
+        BootstrapConfig->LatencySliConfig,
         Monitoring,
         ProfileLog,
         RequestStats,
@@ -905,6 +907,7 @@ void TBootstrapBase::InitDbgConfigs()
         .ServerConfig = ConfigInitializer->ServerConfig,
         .EndpointConfig = ConfigInitializer->EndpointConfig,
         .DiagnosticsConfig = ConfigInitializer->DiagnosticsConfig,
+        .LatencySliConfig = ConfigInitializer->LatencySliConfig,
         .DiskAgentConfig = ConfigInitializer->DiskAgentConfig,
         .RdmaConfig = ConfigInitializer->RdmaConfig,
         .CellsConfig = ConfigInitializer->CellsConfig,

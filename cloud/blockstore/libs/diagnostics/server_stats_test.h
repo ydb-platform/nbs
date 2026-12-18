@@ -161,6 +161,9 @@ public:
         return AlterVolumeHandler(diskId, cloudId, folderId);
     }
 
+    TLatencySliTablePtr GetLatencySliTable(
+        NCloud::NProto::EStorageMediaKind mediaKind) const override;
+
     ui32 GetBlockSize(const TString& diskId) const override
     {
         return GetBlockSizeHandler(diskId);

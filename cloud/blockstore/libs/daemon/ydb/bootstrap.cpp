@@ -813,6 +813,7 @@ void TBootstrapYdb::InitKikimrService()
         .ServerConfig = StartupBlockstoreConfig->GetServerConfig(),
         .EndpointConfig = StartupBlockstoreConfig->GetEndpointConfig(),
         .DiagnosticsConfig = StartupBlockstoreConfig->GetDiagnosticsConfig(),
+        .LatencySliConfig = StartupBlockstoreConfig->GetLatencySliConfig(),
         .DiskAgentConfig = StartupBlockstoreConfig->GetDiskAgentConfig(),
         .RdmaConfig = StartupBlockstoreConfig->GetRdmaConfig(),
         .CellsConfig = StartupBlockstoreConfig->GetCellsConfig(),
@@ -864,6 +865,7 @@ void TBootstrapYdb::InitKikimrService()
     VolumeStats = CreateVolumeStats(
         monitoring,
         StartupBlockstoreConfig->GetDiagnosticsConfig(),
+        StartupBlockstoreConfig->GetLatencySliConfig(),
         StartupBlockstoreConfig->GetStorageConfig()->GetInactiveClientsTimeout(),
         EVolumeStatsType::EServerStats,
         Timer);
