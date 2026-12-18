@@ -338,23 +338,22 @@ ui32 CalculateOrdinaryShardCount(
     ui32 blockSize,
     ui32 fastShardCount)
 {
+    ui32 maxShardCount = config.GetMaxShardCount();
+    if (fastShardCount) {
+        ui32 room = maxShardCount - Min(maxShardCount, fastShardCount);
+        return Min(fastShardCount, room);
+    }
+
     if (!config.GetAutomaticShardCreationEnabled()) {
         return 0;
     }
 
-    ui32 maxShardCount = config.GetMaxShardCount();
-    ui32 count = ComputeShardCount(
+    return ComputeShardCount(
         blocksCount,
         blockSize,
         config.GetShardAllocationUnit(),
         config.GetMinShardCount(),
         maxShardCount);
-
-    // Directories live only in ordinary shards: at least one per fast shard.
-    count = Max(count, fastShardCount);
-
-    ui32 room = maxShardCount - Min(maxShardCount, fastShardCount);
-    return Min(count, room);
 }
 
 IActorPtr CreateDeallocateFastShardsActor(

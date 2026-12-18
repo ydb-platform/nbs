@@ -501,7 +501,6 @@ void TCreateFileStoreActor::HandleMultiShardDescribeResponse(
             return;
         }
 
-        // TODO: fill filestore info
         ReplyAndDie(ctx);
         return;
     }
@@ -526,7 +525,6 @@ void TCreateFileStoreActor::HandleMultiShardConfigureResponse(
     const TEvServicePrivate::TEvMultiShardConfigureResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    // TODO: fill filestore info
     ReplyAndDie(ctx, ev->Get()->GetError());
 }
 

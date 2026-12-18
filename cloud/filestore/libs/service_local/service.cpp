@@ -549,10 +549,7 @@ NProto::TCreateFileStoreResponse TLocalFileStore::CreateFileStore(
 
     InitFileSystem(id, fsPaths.RootPath, fsPaths.StatePath, store);
 
-    NProto::TCreateFileStoreResponse response;
-    response.MutableFileStore()->Swap(&store);
-
-    return response;
+    return {};
 }
 
 NProto::TDestroyFileStoreResponse TLocalFileStore::DestroyFileStore(
