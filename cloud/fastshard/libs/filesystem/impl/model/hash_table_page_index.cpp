@@ -70,6 +70,30 @@ ui64 CalcPageClusterCount(ui64 expectedGroupCapacity, ui64 pageSize)
     return RoundUp(dataPageCount, PageClusterPageCount) / PageClusterPageCount;
 }
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Returns the slot where the search for the key starts. Consecutive page
+// clusters of a node share an index page.
+ui64 CalcSlotNo(
+    const TNodePageClusterKey& k,
+    ui64 slotsPerPage,
+    ui64 indexPageCount)
+{
+    const TNodePageClusterKey first{
+        .NodeId = k.NodeId,
+        .PageClusterId = k.PageClusterId / slotsPerPage,
+    };
+    ui64 indexPageNo = CityHash64(
+        reinterpret_cast<const char*>(&first),
+        sizeof(TNodePageClusterKey));
+    indexPageNo %= indexPageCount;
+    return indexPageNo * slotsPerPage + k.PageClusterId % slotsPerPage;
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 /* static */ ui64 THashTablePageIndex::CalcRequiredPageCount(
@@ -138,12 +162,8 @@ ui64 THashTablePageIndex::Init(
             std::move(pageStore),
             [](const TNodePageClusterSlot& s) -> TNodePageClusterKey
             { return s.Key; },
-            [](const TNodePageClusterKey& k) -> ui64
-            {
-                return CityHash64(
-                    reinterpret_cast<const char*>(&k),
-                    sizeof(TNodePageClusterKey));
-            });
+            [slotsPerPage, indexPageCount](const TNodePageClusterKey& k) -> ui64
+            { return CalcSlotNo(k, slotsPerPage, indexPageCount); });
 
         totalPageCount += indexPageCount;
         firstPageNo += indexPageCount;

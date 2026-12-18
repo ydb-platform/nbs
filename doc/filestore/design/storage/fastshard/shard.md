@@ -70,6 +70,9 @@ groups of 8 consecutive pages.
 * V0: `TPersistentHashTable` with `<NodeId, PageClusterNo>` keys and
   `StoragePageClusterNo` values. For M page clusters in the data area the
   table has M + M / 16 slots, so that it is not full when the data area is.
+  The hash picks an index page by `<NodeId, PageClusterNo / SlotsPerPage>` and
+  the slot in it by `PageClusterNo % SlotsPerPage`, so consecutive page
+  clusters of a file share an index page.
 * V1: same hash table but page cluster sizes will have variable size - page
   clusters at further offsets relative to the beginning of the file will be
   much larger.
