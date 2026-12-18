@@ -33,7 +33,7 @@ struct TLatencySliThreshold
 {
     ui64 StartBytes = 0;
     ui64 EndBytes = 0;
-    ui64 ThresholdUs = 0;
+    TDuration Threshold;
 };
 
 using TOperationThresholds =
@@ -117,7 +117,7 @@ TMediaKindArray<TOperationThresholds> GroupThresholdsByMediaKind(
                 ranges.push_back({
                     range.GetStartBytes(),
                     range.GetEndBytes(),
-                    range.GetThresholdUs(),
+                    TDuration::MicroSeconds(range.GetThresholdUs()),
                 });
             }
         }
@@ -136,16 +136,12 @@ TOperationValidity SortAndValidateThresholds(TOperationThresholds& thresholds)
     for (const auto operation: Operations) {
         auto& rows = thresholds[operation];
         // Sort ranges so overlap can be checked against the previous end.
-        std::sort(
-            rows.begin(),
-            rows.end(),
-            [](const auto& a, const auto& b)
-            { return a.StartBytes < b.StartBytes; });
+        std::ranges::sort(rows, {}, &TLatencySliThreshold::StartBytes);
 
         ui64 end = 0;
         for (const auto& row: rows) {
             if (row.StartBytes < end || row.StartBytes >= row.EndBytes ||
-                !row.ThresholdUs)
+                !row.Threshold)
             {
                 rows.clear();
                 valid[operation] = false;
@@ -206,7 +202,7 @@ bool TLatencySliTable::GetEnabled() const
 
 bool TLatencySliTable::IsValid() const
 {
-    return std::all_of(Impl->Valid.begin(), Impl->Valid.end(), std::identity{});
+    return std::ranges::all_of(Impl->Valid, std::identity{});
 }
 
 bool TLatencySliTable::IsValid(NProto::TLatencySli::EOperation operation) const
@@ -218,7 +214,7 @@ bool TLatencySliTable::IsValid(NProto::TLatencySli::EOperation operation) const
 ELatencySliResult TLatencySliTable::Classify(
     NProto::TLatencySli::EOperation operation,
     ui64 bytes,
-    ui64 elapsedUs,
+    TDuration elapsed,
     bool failed) const
 {
     if (!GetEnabled() || !IsValid(operation)) {
@@ -228,7 +224,7 @@ ELatencySliResult TLatencySliTable::Classify(
     // One operation on one media kind typically has only a few size ranges.
     for (const auto& row: Impl->Thresholds[operation]) {
         if (bytes >= row.StartBytes && bytes < row.EndBytes) {
-            return !failed && elapsedUs <= row.ThresholdUs
+            return !failed && elapsed <= row.Threshold
                        ? ELatencySliResult::Good
                        : ELatencySliResult::Bad;
         }
@@ -246,7 +242,7 @@ TString TLatencySliTable::Serialize() const
     for (const auto operation: Operations) {
         for (const auto& row: Impl->Thresholds[operation]) {
             out << ";" << static_cast<ui32>(operation) << ":" << row.StartBytes
-                << ":" << row.EndBytes << ":" << row.ThresholdUs;
+                << ":" << row.EndBytes << ":" << row.Threshold.MicroSeconds();
         }
     }
     return out;
@@ -280,20 +276,26 @@ TLatencySliTablePtr TLatencySliTable::Deserialize(TStringBuf value)
     for (size_t i = 1; i < rows.size(); ++i) {
         TVector<TStringBuf> fields;
         ui32 operation = 0;
-        TLatencySliThreshold row;
 
         StringSplitter(rows[i]).Split(':').Collect(&fields);
 
+        ui64 startBytes = 0;
+        ui64 endBytes = 0;
+        ui64 thresholdUs = 0;
         if (fields.size() != 4 || !TryFromString(fields[0], operation) ||
             operation >= Operations.size() ||
-            !TryFromString(fields[1], row.StartBytes) ||
-            !TryFromString(fields[2], row.EndBytes) ||
-            !TryFromString(fields[3], row.ThresholdUs))
+            !TryFromString(fields[1], startBytes) ||
+            !TryFromString(fields[2], endBytes) ||
+            !TryFromString(fields[3], thresholdUs))
         {
             return nullptr;
         }
 
-        impl.Thresholds[operation].push_back(row);
+        impl.Thresholds[operation].push_back({
+            .StartBytes = startBytes,
+            .EndBytes = endBytes,
+            .Threshold = TDuration::MicroSeconds(thresholdUs),
+        });
     }
     // Reject the whole table if either operation has invalid ranges.
     TLatencySliTablePtr result(new const TLatencySliTable(std::move(impl)));
@@ -333,11 +335,7 @@ TLatencySliConfig::TLatencySliConfig(NProto::TLatencySliConfig config)
     for (size_t index = 0; index < thresholds.size(); ++index) {
         auto& rows = thresholds[index];
 
-        if (std::all_of(
-                rows.begin(),
-                rows.end(),
-                [](const auto& ranges) { return ranges.empty(); }))
-        {
+        if (std::ranges::all_of(rows, std::ranges::empty)) {
             continue;
         }
 

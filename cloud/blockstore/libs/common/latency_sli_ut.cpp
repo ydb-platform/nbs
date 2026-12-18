@@ -6,11 +6,16 @@
 
 #include <util/string/builder.h>
 
+#include <chrono>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 namespace NCloud::NBlockStore {
+
+////////////////////////////////////////////////////////////////////////////////
+
+using namespace std::chrono_literals;
 
 Y_UNIT_TEST_SUITE(TLatencySliTest)
 {
@@ -22,13 +27,13 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
         const TLatencySliTablePtr table = TLatencySliTable::Deserialize(
             "1;0:4097:8193:200;0:1:4097:100;1:1:8193:300");
         UNIT_ASSERT(table);
-        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 100, false) == ESli::Good);
-        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 101, false) == ESli::Bad);
-        UNIT_ASSERT(table->Classify(TOp::READ, 4097, 200, false) == ESli::Good);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 100us, false) == ESli::Good);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 101us, false) == ESli::Bad);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4097, 200us, false) == ESli::Good);
         UNIT_ASSERT(
-            table->Classify(TOp::READ, 8193, 1, false) == ESli::Unknown);
+            table->Classify(TOp::READ, 8193, 1us, false) == ESli::Unknown);
         UNIT_ASSERT(
-            table->Classify(TOp::WRITE, 4096, 250, false) == ESli::Good);
+            table->Classify(TOp::WRITE, 4096, 250us, false) == ESli::Good);
         const auto serialized = table->Serialize();
         UNIT_ASSERT_VALUES_EQUAL(
             "1;0:1:4097:100;0:4097:8193:200;1:1:8193:300",
@@ -133,13 +138,13 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
             for (const auto& current: {table, restored}) {
                 for (const auto operation: {TOp::READ, TOp::WRITE}) {
                     UNIT_ASSERT(
-                        current->Classify(operation, 4096, 100, false) == good);
+                        current->Classify(operation, 4096, 100us, false) == good);
                     UNIT_ASSERT(
-                        current->Classify(operation, 4096, 101, false) == bad);
+                        current->Classify(operation, 4096, 101us, false) == bad);
                     UNIT_ASSERT(
-                        current->Classify(operation, 4096, 100, true) == bad);
+                        current->Classify(operation, 4096, 100us, true) == bad);
                     UNIT_ASSERT(
-                        current->Classify(operation, 8192, 1, false) ==
+                        current->Classify(operation, 8192, 1us, false) ==
                         ESli::Unknown);
                 }
             }
@@ -209,7 +214,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
 
         // Check that the retained table still uses the original threshold.
         UNIT_ASSERT_VALUES_EQUAL("1;0:0:8192:100", table->Serialize());
-        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 100, false) == ESli::Good);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 100us, false) == ESli::Good);
     }
 
     Y_UNIT_TEST(ShouldReportValidationErrorsAndKeepOtherTables)
@@ -402,10 +407,10 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
         for (bool failed: {false, true}) {
             const auto expected = ESli::Unknown;
             UNIT_ASSERT(
-                table->Classify(TOp::WRITE, 4096, 100, failed) == expected);
+                table->Classify(TOp::WRITE, 4096, 100us, failed) == expected);
         }
-        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 1000, false) == ESli::Bad);
-        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 1, true) == ESli::Bad);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 1ms, false) == ESli::Bad);
+        UNIT_ASSERT(table->Classify(TOp::READ, 4096, 1us, true) == ESli::Bad);
     }
 
     // Verify that unknown operations fail to deserialize and classify as
@@ -428,7 +433,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
             const auto operation = static_cast<TOp::EOperation>(value);
             UNIT_ASSERT(!table->IsValid(operation));
             UNIT_ASSERT(
-                table->Classify(operation, 4096, 100, false) == ESli::Unknown);
+                table->Classify(operation, 4096, 100us, false) == ESli::Unknown);
         }
     }
 }
