@@ -163,6 +163,8 @@ type Client interface {
 		shardCount uint32,
 	) error
 
+	FilesystemExists(ctx context.Context, filesystemID string) (bool, error)
+
 	GetFileSystemTopology(
 		ctx context.Context,
 		filesystemID string,
