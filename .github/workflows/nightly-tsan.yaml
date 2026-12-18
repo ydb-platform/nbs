@@ -10,9 +10,9 @@ run-name: |
     }}
 ## schedule ## 17 0 * * * ##
 on:
-  schedule:
-    - cron: "17 20 * * *"
-      timezone: "Europe/Amsterdam"
+  # schedule:
+  #   - cron: "17 20 * * *"
+  #     timezone: "Europe/Amsterdam"
   workflow_dispatch:
     inputs:
       comment:
