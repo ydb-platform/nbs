@@ -3,12 +3,15 @@
 #include "endpoint.h"
 #include "filestore.h"
 
+#include <util/generic/singleton.h>
+#include <util/generic/vector.h>
+#include <util/random/random.h>
+#include <util/string/builder.h>
+
 #include <google/protobuf/message.h>
 #include <google/protobuf/text_format.h>
 
-#include <util/generic/singleton.h>
-#include <util/random/random.h>
-#include <util/string/builder.h>
+#include <memory>
 
 namespace NCloud::NFileStore {
 
@@ -31,6 +34,48 @@ struct TSizePrinter
         google::protobuf::TextFormat::BaseTextGenerator* generator) const override
     {
         generator->PrintString(TStringBuilder() << val.size() << " bytes");
+    }
+};
+
+class TTruncatingPrinter final
+    : public google::protobuf::TextFormat::MessagePrinter
+{
+private:
+    const google::protobuf::TextFormat::Printer& Printer;
+    const size_t Limit;
+    const google::protobuf::FieldDescriptor* Field;
+
+public:
+    TTruncatingPrinter(
+            const google::protobuf::TextFormat::Printer& printer,
+            size_t limit,
+            const google::protobuf::FieldDescriptor* field)
+        : Printer(printer)
+        , Limit(limit)
+        , Field(field)
+    {}
+
+    void Print(
+        const google::protobuf::Message& message,
+        bool /*singleLine*/,
+        google::protobuf::TextFormat::BaseTextGenerator* generator) const override
+    {
+        const auto* reflection = message.GetReflection();
+        const size_t size = reflection->FieldSize(message, Field);
+        if (size <= Limit) {
+            Printer.PrintMessage(message, generator);
+            return;
+        }
+
+        std::unique_ptr<google::protobuf::Message> copy(message.New());
+        copy->CopyFrom(message);
+        for (size_t i = size; i > Limit; --i) {
+            reflection->RemoveLast(copy.get(), Field);
+        }
+        Printer.PrintMessage(*copy, generator);
+        generator->PrintString(
+            TStringBuilder() << "<" << size - Limit << " more "
+                             << Field->name() << "> ");
     }
 };
 
@@ -75,7 +120,8 @@ ui64 CreateRequestId()
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TProtoMessagePrinter::TProtoMessagePrinter()
+TProtoMessagePrinter::TProtoMessagePrinter(size_t maxRepeatedFieldCount)
+    : MaxRepeatedFieldCount(maxRepeatedFieldCount)
 {
     Printer.SetSingleLineMode(true);
     Printer.SetExpandAny(true);
@@ -90,10 +136,26 @@ TProtoMessagePrinter::TProtoMessagePrinter()
         new TSizePrinter());
 }
 
+void TProtoMessagePrinter::RegisterTruncatedRepeatedField(
+    const google::protobuf::FieldDescriptor* field)
+{
+    Y_ABORT_UNLESS(field && field->is_repeated());
+    if (!MaxRepeatedFieldCount) {
+        return;
+    }
+
+    // Printer takes ownership of the registered message printer. Only one
+    // message printer per message type is supported.
+    const bool registered = Printer.RegisterMessagePrinter(
+        field->containing_type(),
+        new TTruncatingPrinter(Printer, MaxRepeatedFieldCount, field));
+    Y_ABORT_UNLESS(registered);
+}
+
 TString TProtoMessagePrinter::ToString(
     const google::protobuf::Message& message)
 {
-    TString result;
+    TStringBuilder result;
     Printer.PrintToString(message, &result);
 
     // single line mode currently might have an extra space at the end

@@ -2,13 +2,15 @@
 
 #include "public.h"
 
-#include <google/protobuf/text_format.h>
-
 #include <util/generic/string.h>
+#include <util/generic/vector.h>
 #include <util/stream/output.h>
 
+#include <google/protobuf/text_format.h>
+
 namespace google::protobuf {
-    class Message;
+class FieldDescriptor;
+class Message;
 }
 
 namespace NCloud::NFileStore {
@@ -330,12 +332,21 @@ consteval bool HasResponseHeaders();
 class TProtoMessagePrinter
 {
 public:
-    TProtoMessagePrinter();
+    explicit TProtoMessagePrinter(size_t maxRepeatedFieldCount = 5);
+    virtual ~TProtoMessagePrinter() = default;
+
+    // Registered message printers keep a reference to Printer.
+    TProtoMessagePrinter(const TProtoMessagePrinter&) = delete;
+    TProtoMessagePrinter& operator=(const TProtoMessagePrinter&) = delete;
+
+    void RegisterTruncatedRepeatedField(
+        const google::protobuf::FieldDescriptor* field);
 
     virtual TString ToString(const google::protobuf::Message& message);
 
 private:
     google::protobuf::TextFormat::Printer Printer;
+    size_t MaxRepeatedFieldCount;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
