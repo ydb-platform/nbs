@@ -4902,7 +4902,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             "test",
             1, // tablet id
             1, // generation
-            false, // isShard
+            "test", // main filesystem id
             {});
 
         env.GetRuntime().AdvanceCurrentTime(TDuration::Seconds(15));

@@ -279,39 +279,51 @@ void TStorageServiceState::RegisterLocalFileStore(
     const TString& id,
     ui64 tablet,
     ui32 generation,
-    bool isShard,
+    const TString& mainFileSystemId,
     NProtoPrivate::TFileSystemConfig config)
 {
     // in case new instance registered before old unregistered or config was updated
-    if (auto it = LocalFileStores.find(id); it != LocalFileStores.end()) {
-        if (generation < it->second.Generation) {
+    if (auto groupId = LocalFileStoreGroupIds.find(id);
+        groupId != LocalFileStoreGroupIds.end())
+    {
+        auto group = LocalFileStores.find(groupId->second);
+        if (generation < group->second.at(id).Generation) {
             return;
         }
 
-        LocalFileStores.erase(it);
+        // Shard moves to group of its main filesystem upon configuration.
+        group->second.erase(id);
+        if (group->second.empty()) {
+            LocalFileStores.erase(group);
+        }
     }
 
-    LocalFileStores.emplace(
+    LocalFileStoreGroupIds[id] = mainFileSystemId;
+    LocalFileStores[mainFileSystemId].emplace(
         std::piecewise_construct,
-        std::forward_as_tuple((id)),
-        std::forward_as_tuple(
-            id,
-            tablet,
-            generation,
-            isShard,
-            std::move(config)));
+        std::forward_as_tuple(id),
+        std::forward_as_tuple(id, tablet, generation, std::move(config)));
 }
 
 void TStorageServiceState::UnregisterLocalFileStore(
     const TString& id,
     ui32 generation)
 {
-    auto it = LocalFileStores.find(id);
-    if (it != LocalFileStores.end()) {
-        if (it->second.Generation == generation) {
-            LocalFileStores.erase(it);
-        }
+    auto groupId = LocalFileStoreGroupIds.find(id);
+    if (groupId == LocalFileStoreGroupIds.end()) {
+        return;
     }
+
+    auto group = LocalFileStores.find(groupId->second);
+    if (group->second.at(id).Generation != generation) {
+        return;
+    }
+
+    group->second.erase(id);
+    if (group->second.empty()) {
+        LocalFileStores.erase(group);
+    }
+    LocalFileStoreGroupIds.erase(groupId);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

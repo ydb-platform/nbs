@@ -4,8 +4,12 @@
 #include <cloud/storage/core/libs/common/media.h>
 
 #include <library/cpp/monlib/service/pages/templates.h>
+#include <library/cpp/resource/resource.h>
 
+#include <util/generic/algorithm.h>
+#include <util/generic/vector.h>
 #include <util/stream/str.h>
+#include <util/string/cast.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -31,6 +35,71 @@ void DumpFsLink(IOutputStream& out, const ui64 tabletId, const TString& fsId)
 {
     out << "<a href='../tablets?TabletID=" << tabletId << "'>"
         << fsId << "</a>";
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+TString FormatSize(const TLocalFileStore& info)
+{
+    return FormatByteSize(
+        info.Config.GetBlocksCount() * info.Config.GetBlockSize());
+}
+
+TString FormatMediaKind(const TLocalFileStore& info)
+{
+    return MediaKindToString(
+        static_cast<NProto::EStorageMediaKind>(info.Config.GetStorageMediaKind()));
+}
+
+// Arrow at main filesystem row with collapsed shard rows.
+void DumpLocalShardsMark(IOutputStream& out)
+{
+    out << " <span class='local-shards-mark'>&#x25B8;</span>";
+}
+
+TVector<TString> GetSortedShardIds(
+    const TString& mainFileSystemId,
+    const TLocalFileStoreGroup& group)
+{
+    TVector<TString> shardIds;
+    for (const auto& [id, _]: group) {
+        if (id != mainFileSystemId) {
+            shardIds.push_back(id);
+        }
+    }
+    Sort(shardIds);
+    return shardIds;
+}
+
+// Collapsed row stays in page text, so browser search finds it.
+void DumpLocalShardRow(IOutputStream& out, const TLocalFileStore& info)
+{
+    const TStringBuf cellBegin =
+        "<td><div class='local-shard-cell' hidden='until-found'>";
+    const TStringBuf cellEnd = "</div></td>";
+
+    // Sorter keeps rows of this class under their main row.
+    out << "<tr class='tablesorter-childRow local-shard-collapsed'>";
+    out << cellBegin;
+    DumpFsLink(out, info.TabletId, info.FileStoreId);
+    out << cellEnd;
+    out << cellBegin;
+    DumpFsLink(out, info.TabletId, ToString(info.TabletId));
+    out << cellEnd;
+    out << cellBegin << FormatSize(info) << cellEnd;
+    out << cellBegin << FormatMediaKind(info) << cellEnd;
+    out << "<td></td>";
+    out << "</tr>";
+}
+
+void BuildLocalShardsToggle(IOutputStream& out)
+{
+    out << "<style>" << NResource::Find("css/local-filestores.css")
+        << "</style>\n"
+        << "<script>" << NResource::Find("js/local-filestores.js")
+        << "</script>\n"
+        << "<p><button type='button' class='btn btn-default btn-sm'"
+        << " onclick='toggleAllLocalShards(this)'>Expand all</button></p>\n";
 }
 
 }   // namespace
@@ -113,42 +182,64 @@ void TStorageServiceActor::RenderSessions(IOutputStream& out)
 
 void TStorageServiceActor::RenderLocalFileStores(IOutputStream& out)
 {
+    BuildLocalShardsToggle(out);
+
     HTML(out) {
-        TABLE_SORTABLE_CLASS("table table-bordered") {
+        TABLE_SORTABLE_CLASS("table table-bordered local-filestores") {
             TABLEHEAD() {
                 TABLER() {
                     TABLEH() { out << "FileStore"; }
                     TABLEH() { out << "Tablet"; }
                     TABLEH() { out << "Size"; }
                     TABLEH() { out << "Media kind"; }
+                    TABLEH() { out << "Local shards"; }
                 }
             }
 
-            for (const auto& [_, info]: State->GetLocalFileStores()) {
-                TABLER() {
+            for (const auto& [mainFileSystemId, group]:
+                State->GetLocalFileStores())
+            {
+                const auto shardIds =
+                    GetSortedShardIds(mainFileSystemId, group);
+
+                if (shardIds) {
+                    out << "<tr style='cursor: pointer'"
+                        << " onclick='toggleLocalShards(this)'>";
+                } else {
+                    out << "<tr>";
+                }
+
+                const auto main = group.find(mainFileSystemId);
+                if (main != group.end()) {
+                    const auto& info = main->second;
                     TABLED() {
-                        out << "<a href='../tablets?TabletID="
-                            << info.TabletId
-                            << "'>"
-                            << info.FileStoreId
-                            << "</a>";
+                        DumpFsLink(out, info.TabletId, info.FileStoreId);
+                        if (shardIds) {
+                            DumpLocalShardsMark(out);
+                        }
                     }
                     TABLED() {
-                        out << "<a href='../tablets?TabletID="
-                            << info.TabletId
-                            << "'>"
-                            << info.TabletId
-                            << "</a>";
+                        DumpFsLink(
+                            out,
+                            info.TabletId,
+                            ToString(info.TabletId));
                     }
+                    TABLED() { out << FormatSize(info); }
+                    TABLED() { out << FormatMediaKind(info); }
+                } else {
                     TABLED() {
-                        out << FormatByteSize(
-                            info.Config.GetBlocksCount() * info.Config.GetBlockSize());
+                        out << mainFileSystemId;
+                        DumpLocalShardsMark(out);
                     }
-                    TABLED() {
-                        out << MediaKindToString(
-                            static_cast<NProto::EStorageMediaKind>(
-                                info.Config.GetStorageMediaKind()));
-                    }
+                    TABLED() { out << "main tablet is not local"; }
+                    TABLED() {}
+                    TABLED() {}
+                }
+                TABLED() { out << shardIds.size(); }
+                out << "</tr>";
+
+                for (const auto& id: shardIds) {
+                    DumpLocalShardRow(out, group.at(id));
                 }
             }
         }

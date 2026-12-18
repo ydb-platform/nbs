@@ -73,7 +73,7 @@ public:
         const TString& fileSystemId,
         ui64 tabletId,
         ui64 generation,
-        bool isShard,
+        const TString& mainFileSystemId,
         NProtoPrivate::TFileSystemConfig config)
     {
         auto request =
@@ -81,7 +81,7 @@ public:
                 fileSystemId,
                 tabletId,
                 generation,
-                isShard,
+                mainFileSystemId,
                 std::move(config));
         SendRequest(MakeStorageServiceId(), std::move(request));
         Runtime.DispatchEvents({}, TDuration::Seconds(1));

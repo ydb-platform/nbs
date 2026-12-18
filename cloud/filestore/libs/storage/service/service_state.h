@@ -469,7 +469,6 @@ struct TLocalFileStore
     const TString FileStoreId;
     const ui64 TabletId;
     const ui32 Generation;
-    const bool IsShard;
 
     NProtoPrivate::TFileSystemConfig Config;
 
@@ -477,17 +476,19 @@ struct TLocalFileStore
             TString id,
             ui64 tablet,
             ui32 generation,
-            bool isShard,
             NProtoPrivate::TFileSystemConfig config)
         : FileStoreId(std::move(id))
         , TabletId(tablet)
         , Generation(generation)
-        , IsShard(isShard)
         , Config(std::move(config))
     {}
 };
 
-using TLocalFileStoreMap = THashMap<TString, TLocalFileStore>;
+// Main filesystem and its shards by filesystem id.
+using TLocalFileStoreGroup = THashMap<TString, TLocalFileStore>;
+
+// Groups by main filesystem id.
+using TLocalFileStoreMap = THashMap<TString, TLocalFileStoreGroup>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -498,6 +499,8 @@ private:
     TSessionMap SessionById;
 
     TLocalFileStoreMap LocalFileStores;
+    // Filesystem id -> id of its group in LocalFileStores.
+    THashMap<TString, TString> LocalFileStoreGroupIds;
 
 public:
     TSessionInfo* CreateSession(
@@ -535,7 +538,7 @@ public:
         const TString& id,
         ui64 tablet,
         ui32 generation,
-        bool isShard,
+        const TString& mainFileSystemId,
         NProtoPrivate::TFileSystemConfig config);
     void UnregisterLocalFileStore(
         const TString& id,
