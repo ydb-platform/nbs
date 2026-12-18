@@ -236,6 +236,8 @@ void TFileSystem::ReadDir(
                     handle,
                     handleChunk);
 
+                self->DirectoryHandleCache->CompressOldestChunk(handle);
+
                 reply(*self, handleChunk.DirectoryContent);
             });
 }

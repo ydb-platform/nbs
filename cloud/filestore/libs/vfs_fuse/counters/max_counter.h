@@ -55,6 +55,11 @@ public:
     {
         return MaxCounter.load();
     }
+
+    i64 GetLastValue() const
+    {
+        return Value;
+    }
 };
 
 }   // namespace NCloud::NFileStore::NFuse

@@ -2,7 +2,23 @@
 
 #include <util/random/random.h>
 
+
 namespace NCloud::NFileStore::NFuse {
+
+namespace {
+const NBlockCodecs::ICodec* FindCodec()
+{
+    const char* codecName = "snappy";
+    const NBlockCodecs::ICodec* codec = nullptr;
+    try {
+        codec = NBlockCodecs::Codec(codecName);
+    } catch (const NBlockCodecs::TNotFound&) {
+        ythrow NCloud::TServiceError(NCloud::E_ARGUMENT)
+            << "Unknown compression codec " << codecName;
+    }
+    return codec;
+}
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -17,6 +33,7 @@ TDirectoryHandleCache::TDirectoryHandleCache(
     , DirectoryEntryVersionCache(std::move(directoryEntryVersionCache))
     , ChunkSwitchStatsMinHandleSize(chunkSwitchStatsMinHandleSize)
     , Stats(std::move(stats))
+    , CompressionCodec(FindCodec())
 {
     if (Storage) {
         Storage->LoadHandles(Handles);
@@ -139,6 +156,20 @@ void TDirectoryHandleCache::AppendChunk(
     if (Storage) {
         Storage->UpdateHandle(handleId, *handle, handleChunk);
     }
+}
+
+void TDirectoryHandleCache::CompressOldestChunk(
+    const std::shared_ptr<TDirectoryHandle>& handle)
+{
+    if (!CompressionCodec) {
+        return;
+    }
+
+    if (Stats->GetCacheSize() < CompressionThresholdBytes) {
+        return;
+    }
+
+    handle->CompressOldestChunk(CompressionCodec);
 }
 
 void TDirectoryHandleCache::Clear()

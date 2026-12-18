@@ -8,6 +8,8 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <library/cpp/blockcodecs/core/codecs.h>
+
 #include <util/generic/buffer.h>
 #include <util/generic/map.h>
 #include <util/stream/buffer.h>
@@ -25,8 +27,8 @@ using TBufferPtr = std::shared_ptr<TBuffer>;
 struct TDirectoryContent
 {
     TBufferPtr Content = nullptr;
-    size_t Offset = 0;
-    size_t Size = 0;
+    size_t Offset = 0; // Offset in the Content buffer
+    size_t MaxSize = 0; // Max response size as requested by FUSE
     // GlobalCacheVersion starts from 1
     // so this starting value is used to identify values
     // recovered after restart from persistent storage
@@ -39,7 +41,7 @@ struct TDirectoryContent
 
     size_t GetSize() const
     {
-        return Content ? Min(Size, Content->Size() - Offset) : 0;
+        return Content ? Min(MaxSize, Content->Size() - Offset) : 0;
     }
 };
 
@@ -97,14 +99,22 @@ private:
     {
         TBufferPtr Buffer;
         ui64 CacheVersion = 0;
+        const NBlockCodecs::ICodec* CompressedWith = nullptr;
     };
 
     TString Cookie;
-    TMap<ui64, TContent> Content;
+    using TContentIndex = TMap<ui64, TContent>;
+    TContentIndex Content;
     ui64 UpdateVersion = 0;
-    ui64 SerializedSize = 0;
+    // Size of uncompressed Content after serialization to storage
+    ui64 UncompressedSize = 0;
+    // Size of Content adjusted for in-memory compression
+    ui64 CompressedSize = 0;
     // Key of the chunk served by the last UpdateContent or ReadContent.
     std::optional<ui64> LastReadKey;
+    // Pointer to the next chunk to be compressed. The compression is
+    // only performed if it points to an element older than LastReadKey.
+    TContentIndex::iterator CompressionCursor;
 
     // Null while the handle is not accounted in the module stats.
     TDirectoryHandleModuleStatsPtr Stats;
@@ -145,6 +155,10 @@ public:
     // not thread safe, use only during restoration from storage, before the
     // stats are attached
     void ConsumeChunk(TDirectoryHandleChunk& chunk, TLog& Log);
+
+    // Compresses the oldest yet uncompressed chunk.
+    // \return true if a chunk was compressed.
+    bool CompressOldestChunk(const NBlockCodecs::ICodec* codec);
 
 private:
     // Requires Lock.

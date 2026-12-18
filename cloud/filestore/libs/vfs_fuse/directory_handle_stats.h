@@ -22,6 +22,7 @@ class TDirectoryHandleModuleStats final
 {
 private:
     TMaxCounter<DirectoryHandleMaxBucketCount> CacheSize;
+    TMaxCounter<DirectoryHandleMaxBucketCount> UncompressedCacheSize;
     TMaxCounter<DirectoryHandleMaxBucketCount> ChunkCount;
     TMaxCounter<DirectoryHandleMaxBucketCount> OpenHandleCount;
     TMaxCounter<DirectoryHandleMaxBucketCount> EntryVersionCacheEntryCount;
@@ -46,11 +47,14 @@ public:
         override;
 
     void ChangeCacheSize(i64 delta);
+    void ChangeUncompressedCacheSize(i64 delta);
     void ChangeChunkCount(i64 delta);
     void ChangeOpenHandleCount(i64 delta);
     void ChangeEntryVersionCacheEntryCount(i64 delta);
     void IncrementRewindCount();
     void IncrementChunkSwitchCount();
+
+    ui64 GetCacheSize() { return static_cast<ui64>(CacheSize.GetLastValue()); }
 
     void UpdateStats(TInstant now) override;
 };

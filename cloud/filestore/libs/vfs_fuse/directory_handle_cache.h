@@ -4,6 +4,7 @@
 #include "directory_handle_stats.h"
 #include "directory_handle_storage.h"
 
+#include <util/generic/size_literals.h>
 #include <util/system/spinlock.h>
 
 #include <memory>
@@ -24,6 +25,8 @@ private:
     const ui64 ChunkSwitchStatsMinHandleSize;
 
     TDirectoryHandleModuleStatsPtr Stats;
+    const NBlockCodecs::ICodec* CompressionCodec = nullptr;
+    const ui64 CompressionThresholdBytes = 200_MB;
 
 public:
     TDirectoryHandleCache(
@@ -46,6 +49,7 @@ public:
         ui64 handleId,
         const std::shared_ptr<TDirectoryHandle>& handle,
         const TDirectoryHandleChunk& handleChunk);
+    void CompressOldestChunk(const std::shared_ptr<TDirectoryHandle>& handle);
 
     void Clear();
     void Reset();
