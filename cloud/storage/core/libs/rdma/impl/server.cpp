@@ -1819,7 +1819,12 @@ void TServer::Stop()
 
     if (ConnectionPoller) {
         ConnectionPoller->Stop();
-        ConnectionPoller.reset();
+    }
+
+    for (auto& poller: CompletionPollers) {
+        for (const auto& session: *poller->GetSessions()) {
+            session->Stop();
+        }
     }
 
     for (auto& poller: CompletionPollers) {
@@ -1827,6 +1832,14 @@ void TServer::Stop()
     }
 
     CompletionPollers.clear();
+
+    with_lock (EndpointsLock) {
+        for (auto& endpoint: Endpoints) {
+            endpoint->Connection.reset();
+        }
+    }
+
+    ConnectionPoller.reset();
 }
 
 // implements IServer
