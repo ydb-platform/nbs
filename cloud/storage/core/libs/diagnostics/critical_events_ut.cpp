@@ -257,6 +257,88 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
         CheckCounters(Root, 3);
     }
 
+    // Check that reinitialization resets counters and directs later reports to
+    // the current root.
+    Y_UNIT_TEST_F(ShouldResetCountersOnReinitialization, TFixture)
+    {
+        // Count an event before reinitializing the root.
+        const auto sensor = GetCriticalEventForDynamicConfigError();
+        InitCriticalEventsCounter(Root);
+        const auto counter = Root->FindCounter(sensor);
+        UNIT_ASSERT(counter);
+        ReportCriticalEventWithoutLogging(sensor);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+
+        // Reset counts when the same root is attached again.
+        InitCriticalEventsCounter(Root);
+        UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
+        ReportCriticalEventWithoutLogging(sensor);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+
+        // Reset an existing count in the replacement root.
+        const auto replacementRoot = MakeIntrusive<TDynamicCounters>();
+        const auto replacementCounter =
+            replacementRoot->GetCounter(sensor, /*derivative=*/true);
+        *replacementCounter = 5;
+        InitCriticalEventsCounter(replacementRoot);
+        UNIT_ASSERT_VALUES_EQUAL(0, replacementCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+
+        // Keep the detached root unchanged when reporting new events.
+        ReportCriticalEventWithoutLogging(sensor);
+        UNIT_ASSERT_VALUES_EQUAL(1, replacementCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+    }
+
+    // Check that reinitialization keeps pending events and the original
+    // publication deadline, then preserves direct counting after publication.
+    Y_UNIT_TEST_F(
+        ShouldKeepPendingEventsAndDeadlineOnReinitialization,
+        TFixture)
+    {
+        // Start the delay with an event reported before root initialization.
+        const auto sensor = GetCriticalEventForDynamicConfigError();
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
+        ReportCriticalEventWithoutLogging(sensor);
+        InitCriticalEventsCounter(Root);
+        const auto counter = Root->FindCounter(sensor);
+        UNIT_ASSERT(counter);
+        StartUpdater();
+        AdvanceTime(UpdateStatsInterval);
+        AdvanceTime(TDuration::Seconds(14));
+        UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
+
+        // Reuse the root and then attach a different root during the delay.
+        ReportCriticalEventWithoutLogging(sensor);
+        InitCriticalEventsCounter(Root);
+        UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
+        const auto replacementRoot = MakeIntrusive<TDynamicCounters>();
+        InitCriticalEventsCounter(replacementRoot);
+        const auto replacementCounter = replacementRoot->FindCounter(sensor);
+        UNIT_ASSERT(replacementCounter);
+        UNIT_ASSERT_VALUES_EQUAL(0, replacementCounter->Val());
+
+        // Publish after the original delay without restarting it.
+        AdvanceTime(TDuration::Seconds(2));
+        UNIT_ASSERT_VALUES_EQUAL(2, replacementCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
+
+        // Keep direct counting when reinitializing after publication.
+        InitCriticalEventsCounter(replacementRoot);
+        UNIT_ASSERT_VALUES_EQUAL(0, replacementCounter->Val());
+        ReportCriticalEventWithoutLogging(sensor);
+        UNIT_ASSERT_VALUES_EQUAL(1, replacementCounter->Val());
+        AdvanceTime(TDuration::Seconds(16));
+        UNIT_ASSERT_VALUES_EQUAL(1, replacementCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
+
+        // Keep direct counting when returning to the original root.
+        InitCriticalEventsCounter(Root);
+        ReportCriticalEventWithoutLogging(sensor);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, replacementCounter->Val());
+    }
+
     // Check that reports concurrent with initial publication are counted once.
     Y_UNIT_TEST_F(ShouldCountConcurrentEventsDuringInitialPublication, TFixture)
     {
