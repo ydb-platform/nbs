@@ -330,10 +330,13 @@ public:
 
         auto* cleanupFiberFuture = InflightFibers.Acquire();
         if (!cleanupFiberFuture) {
-            InflightFibers.Remove(initFiberFuture);
-            return NThreading::MakeFuture(
-                MakeError(E_REJECTED, "shutting down"));
+            //
+            // We should still wait for init fiber completion.
+            //
+
+            return future;
         }
+
         const int cr = silk::FiberScheduler::run(
             CleanupFiberMain,
             TFiberShardCleanupParams{.Impl = Impl},
@@ -352,7 +355,6 @@ public:
     {
         auto* fiberFuture = InflightFibers.Acquire();
         if (!fiberFuture) {
-            InflightFibers.Remove(fiberFuture);
             return NThreading::MakeFuture(
                 MakeError(E_REJECTED, "shutting down"));
         }

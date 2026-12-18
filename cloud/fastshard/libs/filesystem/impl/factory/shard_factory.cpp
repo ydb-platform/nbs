@@ -86,7 +86,8 @@ public:
     void Stop() override
     {
         TVector<std::weak_ptr<IFileSystemShard>> registry;
-        with_lock (Lock) {
+        {
+            std::lock_guard g(Lock);
             Registry.swap(registry);
             Stopped = true;
         }
@@ -105,7 +106,7 @@ private:
     void CleanupRegistry()
     {
         TVector<std::weak_ptr<IFileSystemShard>> registry;
-        for (auto& x: registry) {
+        for (auto& x: Registry) {
             auto shard = x.lock();
             if (shard) {
                 registry.push_back(shard);
