@@ -306,7 +306,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest)
                         if (tabletId != msg->TabletId) {
                             break;
                         }
-                        if (msg->IsShard) {
+                        if (msg->FileStoreId != msg->MainFileSystemId) {
                            ++registerShardCount;
                         } else {
                             ++registerNonShardCount;

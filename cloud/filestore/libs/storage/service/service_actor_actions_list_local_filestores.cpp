@@ -82,8 +82,10 @@ IActorPtr TStorageServiceActor::CreateListLocalFileStoresActionActor(
     TString input)
 {
     TVector<TString> fileSystemIds;
-    for (const auto& [fs, _]: State->GetLocalFileStores()) {
-        fileSystemIds.push_back(fs);
+    for (const auto& [_, group]: State->GetLocalFileStores()) {
+        for (const auto& [fs, _]: group) {
+            fileSystemIds.push_back(fs);
+        }
     }
 
     return std::make_unique<TListLocalFileStoresActionActor>(

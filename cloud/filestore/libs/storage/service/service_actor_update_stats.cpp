@@ -23,23 +23,27 @@ void TStorageServiceActor::HandleUpdateStats(
         i64 ssdFileSystems = 0;
         i64 hddTablets = 0;
         i64 ssdTablets = 0;
-        for (const auto& item: State->GetLocalFileStores()) {
+        for (const auto& [mainFileSystemId, group]:
+            State->GetLocalFileStores())
+        {
             constexpr auto MediaSsd = NProto::EStorageMediaKind::STORAGE_MEDIA_SSD;
-            if (!item.second.IsShard) {
-                auto& counter =
-                    item.second.Config.GetStorageMediaKind() == MediaSsd ?
-                        ssdFileSystems:
-                        hddFileSystems;
-                ++counter;
-                ++totalFileSystems;
+            for (const auto& [id, info]: group) {
+                const bool ssd = info.Config.GetStorageMediaKind() == MediaSsd;
+                if (id == mainFileSystemId) {
+                    if (ssd) {
+                        ++ssdFileSystems;
+                    } else {
+                        ++hddFileSystems;
+                    }
+                    ++totalFileSystems;
+                }
+                if (ssd) {
+                    ++ssdTablets;
+                } else {
+                    ++hddTablets;
+                }
+                ++totalTablets;
             }
-            auto& counter =
-                item.second.Config.GetStorageMediaKind() == MediaSsd ?
-                    ssdTablets:
-                    hddTablets;
-            ++counter;
-            ++totalTablets;
-
         }
         TotalFileSystemCount->Set(totalFileSystems);
         TotalTabletCount->Set(totalTablets);

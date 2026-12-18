@@ -72,6 +72,7 @@ PEERDIR(
     cloud/filestore/libs/storage/core
     cloud/filestore/libs/storage/disk_registry_proxy/api
     cloud/filestore/libs/storage/model
+    cloud/filestore/libs/storage/service/resources
     cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common
@@ -80,6 +81,7 @@ PEERDIR(
 
     contrib/ydb/library/actors/core
     library/cpp/monlib/service/pages
+    library/cpp/resource
     library/cpp/string_utils/quote
 
     contrib/ydb/core/base
