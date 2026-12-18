@@ -296,6 +296,14 @@ class FilestoreDaemonConfigGenerator:
         auth_config.AccessServiceType = self.__access_service_type.access_service_type
         return auth_config
 
+    def __generate_ic_txt(self):
+        ic_config = TInterconnectConfig()
+        ic_config.EnableExternalDataChannel = self.__enable_external_data_channel
+        ic_config.UseRdma = self.__use_ic_rdma
+        if self.__use_ic_rdma:
+            ic_config.RdmaInterface = "eth0"
+        return ic_config
+
     def __generate_bs_txt(self, bs_failure_probability):
         blob_storage_config = TBlobStorageConfig()
         failure_injection_config = (
@@ -346,14 +354,10 @@ class FilestoreDaemonConfigGenerator:
                     "storage-nolocal.txt": self.__generate_storage_txt(True),
                     "dyn_ns.txt": self.__generate_dyn_ns_txt(),
                     "auth.txt": self.__generate_auth_txt(self.__access_service_port),
+                    "ic.txt": self.__generate_ic_txt(),
                 }
             )
-            if self.__enable_external_data_channel or self.__use_ic_rdma:
-                ic_config = TInterconnectConfig()
-                ic_config.EnableExternalDataChannel = self.__enable_external_data_channel
-                ic_config.UseRdma = self.__use_ic_rdma
-                ic_config.RdmaInterface = "eth0"
-                self.__proto_configs["ic.txt"] = ic_config
+
             if self.__bs_failure_probability:
                 self.__proto_configs["bs.txt"] = self.__generate_bs_txt(self.__bs_failure_probability)
         self.__write_configs()

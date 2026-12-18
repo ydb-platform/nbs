@@ -172,11 +172,14 @@ class Ydb:
             dynamic_storage_pools=list(dynamic_storage_pools),
         )
 
-        if enable_external_data_channel or use_ic_rdma:
-            ic_config = configurator.yaml_config.setdefault(
+        ic_config = configurator.yaml_config.setdefault(
                 "interconnect_config",
                 {})
+
+        if enable_external_data_channel or use_ic_rdma:
             ic_config["enable_external_data_channel"] = enable_external_data_channel
+
+        if use_ic_rdma:
             ic_config["use_rdma"] = use_ic_rdma
             ic_config["rdma_interface"] = "eth0"
 
