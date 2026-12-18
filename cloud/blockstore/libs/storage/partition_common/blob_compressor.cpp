@@ -25,33 +25,24 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TError ValidateDecompressionBuffers(
-    ui32 blockSize,
-    const TRope& compressedData,
+// Coalesces sorted, unique block offsets into uncompressed byte ranges.
+TVector<TBlobRange> MakeBlobRanges(
     std::span<const ui16> blockOffsets,
-    std::span<const TBlockDataRef> outputBuffers)
+    ui32 blockSize)
 {
-    if (outputBuffers.size() != blockOffsets.size()) {
-        return MakeError(
-            E_ARGUMENT,
-            "Output buffer count must match block offset count");
-    }
-    for (const auto& buffer: outputBuffers) {
-        if (!buffer.Data()) {
-            return MakeError(E_ARGUMENT, "Output buffer must be non-null");
-        }
-        if (buffer.Size() != blockSize) {
-            return MakeError(
-                E_ARGUMENT,
-                "Output buffer size must match block size");
+    TVector<TBlobRange> ranges;
+    for (const ui16 blockOffset: blockOffsets) {
+        const ui64 offset = static_cast<ui64>(blockOffset) * blockSize;
+        if (ranges && ranges.back().Offset + ranges.back().Length == offset) {
+            ranges.back().Length += blockSize;
+        } else {
+            ranges.push_back({offset, blockSize});
         }
     }
-
-    if (compressedData.empty() && !blockOffsets.empty()) {
-        return MakeError(E_REJECTED, "Missing compressed buffers");
-    }
-    return {};
+    return ranges;
 }
+
+////////////////////////////////////////////////////////////////////////////////
 
 struct TCompressedChunkVisitor
 {
@@ -152,11 +143,12 @@ TError ValidateCompressionMetadata(
     return {};
 }
 
-TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
+TResultOrError<TValidatedBlobRead> ValidateAndPlanBlobRead(
     ui32 blockSize,
     const NProto::TBlobCompressionInfo& compression,
     ui32 blobSize,
-    std::span<const ui16> blockOffsets)
+    std::span<const ui16> blockOffsets,
+    ui32 maxGapBlocks)
 {
     auto layout = TBlobChunkLayout::Create(compression, blobSize, blockSize);
     if (HasError(layout.GetError())) {
@@ -171,7 +163,19 @@ TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
             TStringBuilder() << "Block offset " << blockOffsets.back()
                              << " is outside the uncompressed blob");
     }
-    return TValidatedBlobRead{blockSize, layout.ExtractResult()};
+    auto ranges = MakeBlobRanges(blockOffsets, blockSize);
+    auto reads = PlanStoredReads(
+        layout.GetResult(),
+        ranges,
+        {.MaxGap = static_cast<ui64>(maxGapBlocks) * blockSize});
+    if (HasError(reads)) {
+        return reads.GetError();
+    }
+    return TValidatedBlobRead{
+        blockSize,
+        layout.ExtractResult(),
+        std::move(ranges),
+        reads.ExtractResult()};
 }
 
 TResultOrError<TReadPlan> PlanReadBlob(
@@ -184,59 +188,39 @@ TResultOrError<TReadPlan> PlanReadBlob(
         return TReadPlan{};
     }
 
-    auto read = ValidateReadBlobInput(
+    auto read = ValidateAndPlanBlobRead(
         blockSize,
         compression,
         blobId.BlobSize(),
-        blockOffsets);
-    if (HasError(read.GetError())) {
+        blockOffsets,
+        0 /* maxGapBlocks */);
+    if (HasError(read)) {
         return read.GetError();
     }
-    return PlanReadBlob(read.GetResult(), blobId, blockOffsets);
+    return MakeReadBlobQueries(read.GetResult(), blobId);
 }
 
-TReadPlan PlanReadBlob(
+TReadPlan MakeReadBlobQueries(
     const TValidatedBlobRead& read,
-    const NKikimr::TLogoBlobID& blobId,
-    std::span<const ui16> blockOffsets)
+    const NKikimr::TLogoBlobID& blobId)
 {
-    const auto& layout = read.Layout;
-
-    // A query reads a run of adjacent chunks.
-    const size_t maxQueryCount =
-        Min<size_t>(blockOffsets.size(), layout.GetChunkCount());
-
     TReadPlan plan;
-    plan.Queries.reserve(maxQueryCount);
-    plan.QueryBlockRanges.reserve(maxQueryCount);
+    plan.Queries.reserve(read.StoredReads.size());
+    plan.QueryBlockRanges.reserve(read.StoredReads.size());
+    for (const auto& stored: read.StoredReads) {
+        plan.Queries.emplace_back().Set(
+            blobId,
+            SafeIntegerCast<ui32>(stored.Offset),
+            SafeIntegerCast<ui32>(stored.Length));
 
-    std::optional<ui32> currentChunk;
-    for (const auto blockOffset: blockOffsets) {
-        const ui64 blockStart = static_cast<ui64>(blockOffset) * read.BlockSize;
-        if (blockStart >= layout.GetUncompressedSize()) {
-            continue;
-        }
-
-        const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-        if (chunk != currentChunk) {
-            const auto size =
-                SafeIntegerCast<ui32>(layout.GetStoredChunkLength(chunk));
-            const bool adjacent = currentChunk && chunk == *currentChunk + 1;
-            if (adjacent) {
-                plan.Queries.back().Size += size;
-            } else {
-                plan.Queries.emplace_back().Set(
-                    blobId,
-                    SafeIntegerCast<ui32>(layout.GetStoredChunkOffset(chunk)),
-                    size);
-                plan.QueryBlockRanges.push_back(
-                    TBlockRange32::MakeOneBlock(blockOffset));
-            }
-            currentChunk = chunk;
-        }
-        plan.QueryBlockRanges.back().End = blockOffset;
+        const auto& first = read.BlobRanges[stored.FirstRange];
+        const auto& last =
+            read.BlobRanges[stored.FirstRange + stored.RangeCount - 1];
+        plan.QueryBlockRanges.push_back(TBlockRange32::MakeClosedInterval(
+            SafeIntegerCast<ui32>(first.Offset / read.BlockSize),
+            SafeIntegerCast<ui32>(
+                (last.Offset + last.Length) / read.BlockSize - 1)));
     }
-
     return plan;
 }
 
@@ -249,77 +233,69 @@ TError DecompressBlob(
     std::span<const TBlockDataRef> outputBuffers,
     TVector<ui32>* blockChecksums)
 {
-    auto read =
-        ValidateReadBlobInput(blockSize, compression, blobSize, blockOffsets);
-    if (HasError(read.GetError())) {
+    auto read = ValidateAndPlanBlobRead(
+        blockSize,
+        compression,
+        blobSize,
+        blockOffsets,
+        0 /* maxGapBlocks */);
+    if (HasError(read)) {
         return read.GetError();
     }
     return DecompressBlob(
         read.GetResult(),
         compressedData,
-        blockOffsets,
         outputBuffers,
         blockChecksums);
 }
 
 TError DecompressBlob(
     const TValidatedBlobRead& read,
-    const TRope& compressedData,
-    std::span<const ui16> blockOffsets,
+    const TRope& data,
     std::span<const TBlockDataRef> outputBuffers,
     TVector<ui32>* blockChecksums)
 {
-    if (auto error = ValidateDecompressionBuffers(
-            read.BlockSize,
-            compressedData,
-            blockOffsets,
-            outputBuffers);
-        HasError(error))
+    size_t blockCount = 0;
+    for (const auto& range: read.BlobRanges) {
+        blockCount += range.Length / read.BlockSize;
+    }
+    if (outputBuffers.size() != blockCount) {
+        return MakeError(
+            E_ARGUMENT,
+            "Output buffer count must match block count");
+    }
+    for (const auto& buffer: outputBuffers) {
+        if (!buffer.Data() || buffer.Size() != read.BlockSize) {
+            return MakeError(E_ARGUMENT, "Invalid output buffer");
+        }
+    }
+
+    size_t blockIndex = 0;
+    auto putPieceIntoSgList = [&](size_t, ui64, TStringBuf piece)
     {
-        return error;
-    }
-
-    const auto& layout = read.Layout;
-    TStoredChunkReader reader(layout, compressedData);
-
-    std::optional<ui32> currentChunk;
-    TStringBuf chunkData;
-    for (size_t i = 0; i < blockOffsets.size(); ++i) {
-        const ui64 blockStart =
-            static_cast<ui64>(blockOffsets[i]) * read.BlockSize;
-        if (blockStart >= layout.GetUncompressedSize()) {
-            return MakeError(
-                E_REJECTED,
-                TStringBuilder() << "Block offset " << blockOffsets[i]
-                                 << " is outside the uncompressed blob");
-        }
-
-        const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-        if (chunk != currentChunk) {
-            auto data = reader.ReadChunk(chunk);
-            if (HasError(data.GetError())) {
-                return MakeError(E_REJECTED, data.GetError().GetMessage());
+        for (size_t offset = 0; offset < piece.size(); offset += read.BlockSize)
+        {
+            const char* block = piece.data() + offset;
+            if (blockChecksums) {
+                blockChecksums->push_back(
+                    ComputeDefaultDigest({block, read.BlockSize}));
             }
-            chunkData = data.GetResult();
-            currentChunk = chunk;
+            std::memcpy(
+                const_cast<char*>(outputBuffers[blockIndex].Data()),
+                block,
+                read.BlockSize);
+            ++blockIndex;
         }
+    };
 
-        const char* block =
-            chunkData.data() + (blockStart - layout.GetChunkOffset(chunk));
-
-        if (blockChecksums) {
-            blockChecksums->push_back(
-                ComputeDefaultDigest({block, read.BlockSize}));
-        }
-
-        std::memcpy(
-            const_cast<char*>(outputBuffers[i].Data()),
-            block,
-            read.BlockSize);
-    }
-
-    if (reader.GetRemainingBytes() != 0) {
-        return MakeError(E_REJECTED, "Unexpected compressed data after chunks");
+    const auto error = DecodeStoredReads(
+        read.Layout,
+        read.StoredReads,
+        data,
+        read.BlobRanges,
+        putPieceIntoSgList);
+    if (HasError(error)) {
+        return MakeError(E_REJECTED, error.GetMessage());
     }
     return {};
 }

@@ -106,11 +106,12 @@ void TReadBlobActor::Bootstrap(const TActorContext& ctx)
     if (const auto* compression = std::get_if<NProto::TBlobCompressionInfo>(
             &Request->CompressionMetadata))
     {
-        auto read = ValidateReadBlobInput(
+        auto read = ValidateAndPlanBlobRead(
             BlockSize,
             *compression,
             Request->BlobId.BlobSize(),
-            Request->BlobOffsets);
+            Request->BlobOffsets,
+            0 /* maxGapBlocks */);
         if (HasError(read.GetError())) {
             ReplyError(
                 ctx,
@@ -130,10 +131,7 @@ TReadPlan TReadBlobActor::GetQueries() const
     using TEvGetQuery = TEvBlobStorage::TEvGet::TQuery;
 
     if (ValidatedCompressedRead) {
-        return PlanReadBlob(
-            *ValidatedCompressedRead,
-            Request->BlobId,
-            Request->BlobOffsets);
+        return MakeReadBlobQueries(*ValidatedCompressedRead, Request->BlobId);
     }
 
     size_t blocksCount = Request->BlobOffsets.size();
@@ -307,10 +305,12 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
         return false;
     }
 
-    dataThatCanBeProcessed->Responses.clear();
     dataThatCanBeProcessed->Responses.reserve(msg->ResponseSz);
-    for (size_t i = 0; i < msg->ResponseSz; ++i) {
-        dataThatCanBeProcessed->Responses.push_back(msg->Responses[i]);
+    dataThatCanBeProcessed->ValidatedCompressedBlobRead = ValidatedCompressedRead;
+    if (dataThatCanBeProcessed->ValidatedCompressedBlobRead) {
+        auto& read = *dataThatCanBeProcessed->ValidatedCompressedBlobRead;
+        read.BlobRanges.clear();
+        read.StoredReads.clear();
     }
 
     const auto markerBlock = GetBrokenDataMarkerBlock(BlockSize);
@@ -320,11 +320,10 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
         PartitionTabletId);
 
     size_t blockIndex = 0;
-    for (size_t requestIndex = 0;
-         requestIndex < dataThatCanBeProcessed->Responses.size();
+    for (size_t requestIndex = 0; requestIndex < msg->ResponseSz;
          ++requestIndex)
     {
-        const auto& response = dataThatCanBeProcessed->Responses[requestIndex];
+        const auto& response = msg->Responses[requestIndex];
         if (isBroken(response)) {
             LOG_WARN(
                 ctx,
@@ -333,6 +332,22 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
                 PartitionTabletId,
                 NKikimrProto::EReplyStatus_Name(response.Status).data(),
                 msg->Print(false).data());
+        } else {
+            dataThatCanBeProcessed->Responses.push_back(response);
+            if (dataThatCanBeProcessed->ValidatedCompressedBlobRead) {
+                auto& filteredRead =
+                    *dataThatCanBeProcessed->ValidatedCompressedBlobRead;
+
+                auto query = ValidatedCompressedRead->StoredReads[requestIndex];
+                const auto* first =
+                    ValidatedCompressedRead->BlobRanges.begin() +
+                    query.FirstRange;
+
+                auto& ranges = filteredRead.BlobRanges;
+                query.FirstRange = ranges.size();
+                ranges.insert(ranges.end(), first, first + query.RangeCount);
+                filteredRead.StoredReads.push_back(query);
+            }
         }
 
         const auto& range = QueryBlockRanges[requestIndex];
@@ -362,35 +377,24 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
         }
     }
 
-    auto toRemove =
-        std::ranges::remove_if(dataThatCanBeProcessed->Responses, isBroken);
-
-    dataThatCanBeProcessed->Responses.erase(toRemove.begin(), toRemove.end());
-
     return true;
 }
 
 TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     std::span<const TEvBlobStorage::TEvGetResult::TResponse> responses,
     std::span<const TBlockDataRef> sglist,
-    std::span<const ui16> blockOffsets)
+    TValidatedBlobRead& compressedBlobRead) const
 {
-    TRope compressedData;
+    TRope data;
     for (const auto& response: responses) {
-        STORAGE_VERIFY(
-            response.Status == NKikimrProto::OK,
-            TWellKnownEntityTypes::TABLET,
-            PartitionTabletId);
-        // Preserve response buffers for error logging.
-        compressedData.Insert(compressedData.End(), TRope(response.Buffer));
+        // Preserve the original buffers for error logging.
+        data.Insert(data.End(), TRope(response.Buffer));
     }
 
     TVector<ui32> blockChecksums;
-
-    auto error = DecompressBlob(
-        *ValidatedCompressedRead,
-        compressedData,
-        blockOffsets,
+    const auto error = DecompressBlob(
+        compressedBlobRead,
+        data,
         sglist,
         ShouldCalculateChecksums ? &blockChecksums : nullptr);
     if (HasError(error)) {
@@ -569,15 +573,22 @@ void TReadBlobActor::HandleGetResult(
         std::span<TEvBlobStorage::TEvGetResult::TResponse> responsesToProcess;
         std::span<const TBlockDataRef> sglistToProcess;
         std::span<const ui16> blockOffsetsToProcess;
+        TValidatedBlobRead* compressedBlobReadToProcess = nullptr;
 
         if (!hasBrokenBlocks) {
             responsesToProcess = {msg->Responses.Get(), msg->ResponseSz};
             sglistToProcess = sglist;
             blockOffsetsToProcess = Request->BlobOffsets;
+            compressedBlobReadToProcess =
+                ValidatedCompressedRead ? &*ValidatedCompressedRead : nullptr;
         } else {
             responsesToProcess = dataThatCanBeProcessed.Responses;
             sglistToProcess = dataThatCanBeProcessed.Sglist;
             blockOffsetsToProcess = dataThatCanBeProcessed.BlockOffsets;
+            compressedBlobReadToProcess =
+                dataThatCanBeProcessed.ValidatedCompressedBlobRead
+                    ? &*dataThatCanBeProcessed.ValidatedCompressedBlobRead
+                    : nullptr;
         }
 
         for (auto& response: responsesToProcess) {
@@ -601,11 +612,11 @@ void TReadBlobActor::HandleGetResult(
 
         TResultOrError<TVector<ui32>> checksumsOrError = [&]()
         {
-            if (ValidatedCompressedRead) {
+            if (compressedBlobReadToProcess) {
                 return DecompressReadResultToSglist(
                     responsesToProcess,
                     sglistToProcess,
-                    blockOffsetsToProcess);
+                    *compressedBlobReadToProcess);
             }
             return CopyReadResultToSglist(
                 responsesToProcess,

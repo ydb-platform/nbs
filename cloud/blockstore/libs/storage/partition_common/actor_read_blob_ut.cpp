@@ -295,14 +295,21 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     false);
 
                 UNIT_ASSERT_VALUES_EQUAL(1, ReadRequest->QuerySize);
+                ui64 expectedBytes = Blob.Content.size();
+                if (sparse) {
+                    expectedBytes = incompressible
+                                        ? BlockSize
+                                        : GetLayout().GetStoredChunkLength(1);
+                }
                 UNIT_ASSERT_VALUES_EQUAL(
-                    sparse ? GetLayout().GetStoredChunkLength(1)
-                           : Blob.Content.size(),
+                    expectedBytes,
                     ReadRequest->Queries[0].Size);
                 const auto logicalBytes = BlobOffsets.size() * BlockSize;
-                if (incompressible && sparse) {
-                    UNIT_ASSERT(ReadRequest->Queries[0].Size > logicalBytes);
-                } else if (!incompressible) {
+                if (incompressible) {
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        logicalBytes,
+                        ReadRequest->Queries[0].Size);
+                } else {
                     UNIT_ASSERT(ReadRequest->Queries[0].Size < logicalBytes);
                 }
 
@@ -382,11 +389,12 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 for (const auto status:
                      {NKikimrProto::NODATA, NKikimrProto::ERROR})
                 {
-                    // Cover coalesced adjacent chunks as well as three
-                    // separate ranges.
+                    // Include queries covering several disjoint ranges so
+                    // removing one query can shift multiple range indices.
                     for (const auto& offsets: TVector<TVector<ui16>>{
                              {4, 5, 6, 8, 16},
-                             {0, 1, 2, 8, 16}})
+                             {0, 1, 2, 8, 16},
+                             {0, 2, 8, 10, 16}})
                     {
                         BlobOffsets = offsets;
                         const ui32 queryCount = offsets.front() == 4 ? 2 : 3;
@@ -438,6 +446,43 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     }
                 }
             }
+        }
+    }
+
+    Y_UNIT_TEST_F(
+        ShouldRepairOnlyFailedRawReadInSharedChunk,
+        TCompressedReadEnvironment)
+    {
+        IncompressiblePayload = true;
+        BlobOffsets = {0, 2, 3, 7};
+        StartCompressedRead(
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+            true,
+            EStorageAccessMode::Repair);
+        UNIT_ASSERT(GetLayout().IsRawChunk(0));
+        UNIT_ASSERT_VALUES_EQUAL(3, ReadRequest->QuerySize);
+
+        auto result = MakeReadResult();
+        result->Responses[1].Status = NKikimrProto::NODATA;
+        result->Responses[1].Buffer = TRope();
+
+        const auto response = FinishRead(std::move(result));
+        UNIT_ASSERT_C(
+            !HasError(response->GetError()),
+            FormatError(response->GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobOffsets.size(),
+            response->BlockChecksums.size());
+        for (size_t i = 0; i < BlobOffsets.size(); ++i) {
+            const auto offset = BlobOffsets[i];
+            const auto expected =
+                offset == 2 || offset == 3
+                    ? GetBrokenDataMarkerBlock(BlockSize)
+                    : Blob.Content.substr(offset * BlockSize, BlockSize);
+            UNIT_ASSERT_VALUES_EQUAL(expected, Blocks[i]);
+            UNIT_ASSERT_VALUES_EQUAL(
+                ComputeDefaultDigest({expected.data(), expected.size()}),
+                response->BlockChecksums[i]);
         }
     }
 

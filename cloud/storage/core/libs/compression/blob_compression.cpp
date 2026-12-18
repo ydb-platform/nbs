@@ -534,11 +534,21 @@ TStringBuf ExtractContiguous(
 }
 
 TStoredChunkReader::TStoredChunkReader(
-        const TBlobChunkLayout& layout,
-        const TRope& data)
+    const TBlobChunkLayout& layout,
+    const TRope& data)
+    : TStoredChunkReader(layout, data, {})
+{}
+
+TStoredChunkReader::TStoredChunkReader(
+    const TBlobChunkLayout& layout,
+    const TRope& data,
+    TConstArrayRef<TStoredRead> reads)
     : Layout(layout)
+    , Reads(reads)
     , Iter(data.Begin())
     , RemainingBytes(data.GetSize())
+    , ReadIndex(0)
+    , OffsetInRead(0)
 {}
 
 TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
@@ -548,17 +558,8 @@ TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
             << "invalid chunk " << chunk << " of " << Layout.GetChunkCount());
     }
 
-    const size_t storedSize = Layout.GetStoredChunkLength(chunk);
-    if (storedSize > RemainingBytes) {
-        return MakeError(E_ARGUMENT, TStringBuilder()
-            << "Incomplete compressed chunk " << chunk << ": expected "
-            << storedSize << " bytes, got " << RemainingBytes);
-    }
-
-    const auto stored = ExtractContiguous(Iter, storedSize, Stored);
-    RemainingBytes -= storedSize;
-
-    if (Layout.IsRawChunk(chunk)) {
+    auto stored = ReadStoredBytes(chunk, 0, Layout.GetStoredChunkLength(chunk));
+    if (HasError(stored) || Layout.IsRawChunk(chunk)) {
         return stored;
     }
 
@@ -566,12 +567,94 @@ TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
     auto error = DecompressChunk(
         Layout,
         chunk,
-        stored,
+        stored.GetResult(),
         TArrayRef<char>(Decoded.Data(), Decoded.Size()));
     if (HasError(error)) {
         return error;
     }
     return TStringBuf(Decoded.Data(), Decoded.Size());
+}
+
+TResultOrError<TStringBuf>
+TStoredChunkReader::ReadRawBlocks(ui32 chunk, ui64 offsetInChunk, ui64 size)
+{
+    if (chunk >= Layout.GetChunkCount()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid chunk " << chunk << " of "
+                             << Layout.GetChunkCount());
+    }
+    if (!Layout.IsRawChunk(chunk)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "chunk " << chunk << " is compressed");
+    }
+
+    const ui64 chunkSize = Layout.GetChunkLength(chunk);
+    if (!size || offsetInChunk >= chunkSize || size > chunkSize - offsetInChunk)
+    {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid raw range in chunk " << chunk
+                             << ": offset " << offsetInChunk << ", size "
+                             << size << ", chunk size " << chunkSize);
+    }
+
+    return ReadStoredBytes(chunk, offsetInChunk, size);
+}
+
+TResultOrError<TStringBuf>
+TStoredChunkReader::ReadStoredBytes(ui32 chunk, ui64 offsetInChunk, size_t size)
+{
+    if (size > RemainingBytes) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "Incomplete "
+                << (Layout.IsRawChunk(chunk) ? "raw" : "compressed")
+                << " chunk " << chunk << ": expected " << size << " bytes, got "
+                << RemainingBytes);
+    }
+
+    if (!Reads.empty()) {
+        if (ReadIndex >= Reads.size()) {
+            return MakeError(E_ARGUMENT, "no more planned reads");
+        }
+
+        const auto& read = Reads[ReadIndex];
+        const ui64 offset = Layout.GetStoredChunkOffset(chunk) + offsetInChunk;
+        if (offset < read.Offset) {
+            return MakeError(E_ARGUMENT, "offset before planned read");
+        }
+
+        const ui64 begin = offset - read.Offset;
+        if (begin < OffsetInRead || begin > read.Length ||
+            size > read.Length - begin)
+        {
+            return MakeError(
+                E_ARGUMENT,
+                "range outside remaining planned read");
+        }
+
+        const ui64 gap = begin - OffsetInRead;
+        if (gap > RemainingBytes - size) {
+            return MakeError(E_ARGUMENT, "incomplete stored read after gap");
+        }
+        if (gap) {
+            Iter += gap;
+            RemainingBytes -= gap;
+        }
+
+        // Gaps between separate queries are absent from the rope.
+        OffsetInRead = begin + size;
+        if (OffsetInRead == read.Length) {
+            ++ReadIndex;
+            OffsetInRead = 0;
+        }
+    }
+
+    RemainingBytes -= size;
+    return ExtractContiguous(Iter, size, Stored);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

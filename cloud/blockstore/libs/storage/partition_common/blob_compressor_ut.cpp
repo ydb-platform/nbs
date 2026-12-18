@@ -1041,17 +1041,27 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
         // A stored chunk is either contiguous or spans rope segments.
         for (const size_t fragmentSize: TVector<size_t>{blobSize, 1000}) {
-            // Adjacent chunks are read by one query.
-            check(fragmentSize, {1, 2, 9, 10}, {{0, blobSize}});
+            // One contiguous run crosses compressed, raw and compressed chunks.
+            check(
+                fragmentSize,
+                {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+                {{0, blobSize}});
+
+            // Skip unrequested raw blocks and coalesce adjacent stored ranges.
+            check(
+                fragmentSize,
+                {1, 2, 9, 10},
+                {{0, sizes[0] + BlockSize},
+                 {sizes[0] + sizes[1] - BlockSize, BlockSize + sizes[2]}});
             check(
                 fragmentSize,
                 {0, 10},
                 {{0, sizes[0]}, {sizes[0] + sizes[1], sizes[2]}});
-            check(fragmentSize, {5}, {{sizes[0], sizes[1]}});
+            check(fragmentSize, {5}, {{sizes[0] + 3 * BlockSize, BlockSize}});
         }
     }
 
-    Y_UNIT_TEST(ShouldNotReadOutsideBlobForOffsetsWhichWereNotValidated)
+    Y_UNIT_TEST(ShouldValidateOffsetsBeforePlanningBlobReads)
     {
         // A full chunk and a chunk of one block.
         const TString payload =
@@ -1062,66 +1072,163 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
             MakeSgList(payload)));
         const auto blobId = MakeBlobId(blob.Content.size());
-        const auto read = GetResultOrFail(ValidateReadBlobInput(
+        const TVector<ui16> validBlocks = {8};
+        const auto read = GetResultOrFail(ValidateAndPlanBlobRead(
             BlockSize,
             blob.Info,
             blob.Content.size(),
-            TVector<ui16>{8}));
+            validBlocks,
+            0 /* maxGapBlocks */));
 
-        auto readPlanned = [&](const TReadPlan& plan)
-        {
-            TRope inputs;
-            for (const auto& query: plan.Queries) {
-                inputs.Insert(
-                    inputs.End(),
-                    TRope(TString(TStringBuf(blob.Content)
-                                      .SubStr(query.Shift, query.Size))));
-            }
-            return inputs;
-        };
+        const auto plan = MakeReadBlobQueries(read, blobId);
+        UNIT_ASSERT_VALUES_EQUAL(1, plan.Queries.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, plan.QueryBlockRanges.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TBlockRange32::MakeOneBlock(8),
+            plan.QueryBlockRanges[0]);
 
         // Block 9 is inside the nominal size of the last chunk, the others
         // are in no chunk at all.
         for (const ui16 offset: TVector<ui16>{9, 16, Max<ui16>()}) {
             const TVector<ui16> blocks = {8, offset};
-            const auto plan = PlanReadBlob(read, blobId, blocks);
-            UNIT_ASSERT_VALUES_EQUAL(1, plan.Queries.size());
-            UNIT_ASSERT_VALUES_EQUAL(
-                TBlockRange32::MakeOneBlock(8),
-                plan.QueryBlockRanges[0]);
+            AssertArgumentError(
+                [&]
+                {
+                    return ValidateAndPlanBlobRead(
+                               BlockSize,
+                               blob.Info,
+                               blob.Content.size(),
+                               blocks,
+                               0 /* maxGapBlocks */)
+                        .GetError();
+                });
+        }
+    }
 
-            TString result(blocks.size() * BlockSize, '?');
-            const auto error = DecompressBlob(
-                read,
-                readPlanned(plan),
-                blocks,
-                MakeSgList(result),
-                nullptr);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                E_REJECTED,
-                error.GetCode(),
-                FormatError(error));
-            UNIT_ASSERT_STRING_CONTAINS(
-                error.GetMessage(),
-                "outside the uncompressed blob");
+    Y_UNIT_TEST(ShouldKeepCoalescedBlobRangesForQueryConstruction)
+    {
+        const auto compression = MakeCompression();
+        const auto blobId = MakeBlobId();
+        TVector<ui16> offsets = {0, 1, 7, 8, 9, 32, 39};
+        const auto read = GetResultOrFail(ValidateAndPlanBlobRead(
+            BlockSize,
+            compression,
+            blobId.BlobSize(),
+            offsets,
+            0 /* maxGapBlocks */));
+
+        const TVector<TBlobRange> expected = {
+            {0, 2 * BlockSize},
+            {7 * BlockSize, 3 * BlockSize},
+            {32 * BlockSize, BlockSize},
+            {39 * BlockSize, BlockSize}};
+        UNIT_ASSERT_VALUES_EQUAL(expected.size(), read.BlobRanges.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected[i].Offset,
+                read.BlobRanges[i].Offset);
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected[i].Length,
+                read.BlobRanges[i].Length);
         }
 
-        // Offsets which are not sorted are served chunk by chunk.
-        const TVector<ui16> blocks = {8, 0};
-        const auto plan = PlanReadBlob(read, blobId, blocks);
+        // Query construction uses the owned ranges after the offsets change.
+        offsets.clear();
+        const auto plan = MakeReadBlobQueries(read, blobId);
         UNIT_ASSERT_VALUES_EQUAL(2, plan.Queries.size());
+        UNIT_ASSERT_VALUES_EQUAL(0, plan.Queries[0].Shift);
+        UNIT_ASSERT_VALUES_EQUAL(300, plan.Queries[0].Size);
+        UNIT_ASSERT_VALUES_EQUAL(1000, plan.Queries[1].Shift);
+        UNIT_ASSERT_VALUES_EQUAL(500, plan.Queries[1].Size);
 
-        TString result(blocks.size() * BlockSize, '?');
-        const auto error = DecompressBlob(
-            read,
-            readPlanned(plan),
-            blocks,
-            MakeSgList(result),
-            nullptr);
-        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        const auto emptyRead = GetResultOrFail(ValidateAndPlanBlobRead(
+            BlockSize,
+            compression,
+            blobId.BlobSize(),
+            {},
+            0 /* maxGapBlocks */));
+        UNIT_ASSERT(emptyRead.BlobRanges.empty());
+        const auto emptyPlan = MakeReadBlobQueries(emptyRead, blobId);
+        UNIT_ASSERT(emptyPlan.Queries.empty());
+        UNIT_ASSERT(emptyPlan.QueryBlockRanges.empty());
+    }
+
+    Y_UNIT_TEST(ShouldReturnPlanningErrorsForInvalidRanges)
+    {
+        const auto compression = MakeCompression();
+        const auto blobId = MakeBlobId();
+        for (const auto& offsets:
+             TVector<TVector<ui16>>{{40}, {0, 16, 40}, {0, 16, 16}, {0, 16, 8}})
+        {
+            AssertArgumentError(
+                [&]
+                {
+                    return ValidateAndPlanBlobRead(
+                               BlockSize,
+                               compression,
+                               blobId.BlobSize(),
+                               offsets,
+                               0 /* maxGapBlocks */)
+                        .GetError();
+                });
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReadAcrossOneBlockGapAndReturnOnlyRequestedBlocks)
+    {
+        const TString payload = TString(BlockSize, 'a') +
+                                TString(BlockSize, 'b') +
+                                TString(BlockSize, 'c');
+        NProto::TBlobCompressionInfo compression;
+        compression.SetCodec(NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE);
+        compression.AddCompressedChunkSizes(0);
+        SetRegularChunks(compression, ChunkSize, payload.size());
+        const auto blobId = MakeBlobId(payload.size());
+        const TVector<ui16> blocks = {0, 2};
+        const auto plan = [&](ui32 maxGapBlocks)
+        {
+            return GetResultOrFail(ValidateAndPlanBlobRead(
+                BlockSize,
+                compression,
+                payload.size(),
+                blocks,
+                maxGapBlocks));
+        };
+
+        const auto split = plan(0);
         UNIT_ASSERT_VALUES_EQUAL(
-            TString(BlockSize, 'b') + TString(BlockSize, 'a'),
-            result);
+            2,
+            MakeReadBlobQueries(split, blobId).Queries.size());
+
+        for (const ui32 maxGapBlocks: {1, 2}) {
+            const auto read = plan(maxGapBlocks);
+            const auto queries = MakeReadBlobQueries(read, blobId);
+            UNIT_ASSERT_VALUES_EQUAL(1, queries.Queries.size());
+            UNIT_ASSERT_VALUES_EQUAL(0, queries.Queries[0].Shift);
+            UNIT_ASSERT_VALUES_EQUAL(3 * BlockSize, queries.Queries[0].Size);
+            UNIT_ASSERT_VALUES_EQUAL(
+                TBlockRange32::MakeClosedInterval(0, 2),
+                queries.QueryBlockRanges[0]);
+
+            TString result(2 * BlockSize, '?');
+            TVector<ui32> checksums;
+            const auto error = DecompressBlob(
+                read,
+                TRope(payload),
+                MakeSgList(result),
+                &checksums);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(
+                TString(BlockSize, 'a') + TString(BlockSize, 'c'),
+                result);
+            UNIT_ASSERT_VALUES_EQUAL(2, checksums.size());
+            for (size_t i = 0; i < blocks.size(); ++i) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    ComputeDefaultDigest(
+                        {payload.data() + blocks[i] * BlockSize, BlockSize}),
+                    checksums[i]);
+            }
+        }
     }
 
     Y_UNIT_TEST(ShouldDeduplicateChunksAndCoalesceAdjacentReads)
