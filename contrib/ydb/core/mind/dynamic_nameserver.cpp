@@ -343,7 +343,11 @@ void TDynamicNameserver::RequestEpochUpdate(ui32 domain,
 
 void TDynamicNameserver::ResolveStaticNode(ui32 nodeId, TActorId sender, TMonotonic deadline, const TActorContext &ctx)
 {
+    const auto startedAt = ctx.Monotonic();
     auto it = StaticConfig->StaticNodeTable.find(nodeId);
+    LOG_D("Static peer lookup: peerNodeId# " << nodeId << ", requester# " << sender
+        << ", found# " << (it != StaticConfig->StaticNodeTable.end())
+        << ", deadline# " << deadline << ", receivedAt# " << startedAt);
 
     if (it == StaticConfig->StaticNodeTable.end()) {
         auto reply = new TEvLocalNodeInfo;
@@ -352,7 +356,7 @@ void TDynamicNameserver::ResolveStaticNode(ui32 nodeId, TActorId sender, TMonoto
         return;
     }
 
-    RegisterWithSameMailbox(CreateResolveActor(it->second.ResolveHost, it->second.Port, nodeId, it->second.Address, sender, SelfId(), deadline));
+    RegisterWithSameMailbox(CreateResolveActor(it->second.ResolveHost, it->second.Port, nodeId, it->second.Address, sender, SelfId(), deadline, startedAt));
 }
 
 void TDynamicNameserver::ResolveDynamicNode(ui32 nodeId,
@@ -649,7 +653,7 @@ void TDynamicNameserver::RegisterNewCacheMiss(TCacheMiss* cacheMiss, TDynamicCon
     LOG_D("New cache miss"
         << ": nodeId# " << cacheMiss->NodeId
         << ", deadline# " << cacheMiss->Deadline);
-    
+
     bool newEarliestDeadline = config->PendingCacheMisses.Empty() || config->PendingCacheMisses.Top()->Deadline > cacheMiss->Deadline;
     if (cacheMiss->NeedScheduleDeadline && newEarliestDeadline) {
         LOG_D("Schedule wakeup for new earliest deadline " << cacheMiss->Deadline);
