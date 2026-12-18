@@ -29,6 +29,8 @@ struct TMetricRequest
     bool Unaligned = false;
     bool CellRequest = false;
     bool LowPriorityBlobStorageIO = false;
+    // Forwarded data is classified at the original endpoint, including retries.
+    bool ForwardedRequest = false;
     NProto::EVolumeAccessMode AccessMode =
         NProto::EVolumeAccessMode::VOLUME_ACCESS_READ_WRITE;
     NProto::EVolumeMountMode MountMode =

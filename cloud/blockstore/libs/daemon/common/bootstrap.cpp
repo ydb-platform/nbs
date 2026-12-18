@@ -820,19 +820,23 @@ void TBootstrapBase::Init()
             LocalNVMeService);
     }
 
+    TServerOptions serverOptions;
+    if (BootstrapConfig->CellsConfig->GetCellsEnabled()) {
+        serverOptions.CellId = BootstrapConfig->CellsConfig->GetCellId();
+        for (const auto& cell: BootstrapConfig->CellsConfig->GetCells()) {
+            for (const auto& host: cell.second->GetHosts()) {
+                serverOptions.CellPeerNames.insert(host.first);
+            }
+        }
+    }
+
     Server = CreateServer(
         BootstrapConfig->ServerConfig,
         Logging,
         ServerStats,
         Service,
         std::move(udsService),
-        TServerOptions {
-            // Enables cell id checking in DescribeVolume requests
-            // only if "cells" feature is on
-            .CellId = BootstrapConfig->CellsConfig->GetCellsEnabled() ?
-                BootstrapConfig->CellsConfig->GetCellId() :
-                ""
-        },
+        std::move(serverOptions),
         CertificateProvider);
 
     STORAGE_INFO("Server initialized");

@@ -538,11 +538,14 @@ Y_UNIT_TEST_SUITE(TRdmaClientTest)
         auto endpoint = env.CreateDataEndpoint();
 
         TVector<TString> blocks;
+        auto context = MakeIntrusive<TCallContext>();
+        context->EnableLatencyTiming();
         auto future = endpoint->ReadBlocksLocal(
-            MakeIntrusive<TCallContext>(),
+            context,
             MakeReadRequest(0, 1, blocks));
 
         UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT(!context->GetLatencyThrottleDelay());
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             future.GetValue().GetError().GetCode());
