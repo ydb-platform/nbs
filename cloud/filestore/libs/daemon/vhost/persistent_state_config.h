@@ -13,7 +13,8 @@ namespace NCloud::NFileStore::NDaemon {
 // Temporary helper for the transition from three per-component path fields
 // to a single PersistentStateDirectoryPath.
 // Compare the non-empty values across all four fields. Return their common
-// value, return an empty string if all four are empty, and return an error on a conflict.
+// value, return an empty string if all four are empty, and return an error
+// on a conflict.
 TResultOrError<TString> ResolvePersistentStateDirectoryPath(
     const NVhost::TVhostServiceConfig& config);
 
