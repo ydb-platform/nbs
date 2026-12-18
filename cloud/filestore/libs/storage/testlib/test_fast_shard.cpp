@@ -103,4 +103,12 @@ auto TTestFastShards::CreateShard(
     return NFastShard::IFileSystemShardPtr(Created.back());
 }
 
+void TTestFastShards::Start()
+{
+}
+
+void TTestFastShards::Stop()
+{
+}
+
 }   // namespace NCloud::NFileStore::NStorage

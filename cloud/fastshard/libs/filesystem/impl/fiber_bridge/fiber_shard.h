@@ -344,6 +344,10 @@ public:
 
     void TearDown() override
     {
+        if (TornDown) {
+            return;
+        }
+
         //
         // Stop accepting new requests.
         //

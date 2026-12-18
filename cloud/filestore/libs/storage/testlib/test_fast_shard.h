@@ -120,6 +120,9 @@ struct TTestFastShards: NFastShard::IFileSystemShardFactory
         const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override;
+
+    void Start() override;
+    void Stop() override;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

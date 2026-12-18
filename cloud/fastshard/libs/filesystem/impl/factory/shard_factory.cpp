@@ -19,6 +19,7 @@ class TFileSystemShardFactory final: public IFileSystemShardFactory
 private:
     const bool RuntimeEnabled;
 
+    TAdaptiveLock Lock;
     TVector<std::weak_ptr<IFileSystemShard>> Registry;
 
 public:
@@ -54,7 +55,11 @@ public:
             generation,
             storageGroup.ExtractResult(),
             config.GetPersistentConfig());
-        Registry.push_back(shard);
+
+        with_lock (Lock) {
+            Registry.push_back(shard);
+        }
+
         return shard;
     }
 
@@ -64,7 +69,12 @@ public:
 
     void Stop() override
     {
-        for (auto& x: Registry) {
+        TVector<std::weak_ptr<IFileSystemShard>> registry;
+        with_lock (Lock) {
+            std::swap(registry, Registry);
+        }
+
+        for (auto& x: registry) {
             auto shard = x.lock();
             if (!shard) {
                 continue;
