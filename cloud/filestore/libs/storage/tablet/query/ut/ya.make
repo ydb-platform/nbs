@@ -7,4 +7,10 @@ SRCS(
     query_ut.cpp
 )
 
+PEERDIR(
+    contrib/ydb/core/tablet_flat/test/libs/table
+    yql/essentials/public/udf/service/stub
+    yql/essentials/sql/pg_dummy
+)
+
 END()
