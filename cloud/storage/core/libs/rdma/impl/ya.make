@@ -28,6 +28,12 @@ PEERDIR(
     library/cpp/deprecated/atomic
 )
 
+IF (SANITIZER_TYPE == "address")
+    SUPPRESSIONS(
+        lsan.supp
+    )
+ENDIF()
+
 END()
 
 RECURSE_FOR_TESTS(

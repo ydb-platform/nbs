@@ -1,0 +1,5 @@
+# librdmacm is unloaded at exit, so its frames have no module name
+leak:<unknown module>
+leak:libibverbs.so
+# protection domain of the soft-RoCE device
+leak:librxe
