@@ -298,7 +298,8 @@ struct IFileSystem
         fuse_ino_t ino,
         TString name,
         TString value,
-        int flags) = 0;
+        int flags,
+        bool clearSetgid) = 0;
 
     // Get extended attributes
     virtual void GetXAttr(

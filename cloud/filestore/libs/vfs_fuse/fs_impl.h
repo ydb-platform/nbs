@@ -217,7 +217,8 @@ public:
         fuse_ino_t ino,
         TString name,
         TString value,
-        int flags) override;
+        int flags,
+        bool clearSetgid) override;
     void GetXAttr(
         TCallContextPtr callContext,
         fuse_req_t req,
