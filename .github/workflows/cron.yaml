@@ -1,6 +1,9 @@
 name: Cron
 
 on:
+  # intentionally left out instead of relying on cron.yaml workflow
+  # because it is last line of defense for scheduling something running
+  # if gh cli workflow run fails to execute next iteration
   schedule:
     - cron: '23 * * * *'
   workflow_dispatch:
