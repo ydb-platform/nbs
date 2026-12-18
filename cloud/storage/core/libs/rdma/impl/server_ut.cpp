@@ -504,6 +504,69 @@ TEST(TRdmaServerTest, ShouldDestroyConnectionsBeforeEventChannel)
     ASSERT_TRUE(sessionDestroyedFirst);
 }
 
+TEST(TRdmaServerTest, ShouldDisconnectSessionsBeforeFlushOnStop)
+{
+    auto context = MakeIntrusive<NVerbs::TTestContext>();
+
+    bool disconnectedBeforeFlush = false;
+
+    context->ModifyQP = [&](ibv_qp* qp, ibv_qp_attr* attr, int mask)
+    {
+        Y_UNUSED(qp);
+
+        if (!((mask & IBV_QP_STATE) && attr->qp_state == IBV_QPS_ERR)) {
+            return;
+        }
+
+        // TTestVerbs::Disconnect enqueues RDMA_CM_EVENT_DISCONNECTED
+        with_lock (context->ConnectionLock) {
+            for (const auto& event: context->ConnectionEvents) {
+                if (event->event == RDMA_CM_EVENT_DISCONNECTED &&
+                    event->id == context->ClientConnections.front().get())
+                {
+                    disconnectedBeforeFlush = true;
+                }
+            }
+        }
+
+        NVerbs::Flush(context);
+    };
+
+    auto verbs = NVerbs::CreateTestVerbs(context);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto serverConfig = std::make_shared<TServerConfig>();
+
+    auto logging = CreateLoggingService(
+        "console",
+        TLogSettings{TLOG_RESOURCES});
+
+    auto server = CreateTestServer(
+        verbs,
+        logging,
+        monitoring,
+        serverConfig);
+
+    server->Start();
+
+    auto serverEndpoint = server->StartEndpoint(
+        "::",
+        10020,
+        std::make_shared<TServerHandler>());
+
+    NVerbs::CreateConnection(context);
+
+    auto activeRecv = GetServerCounters(monitoring)->GetCounter("ActiveRecv");
+
+    // wait for session to initialize
+    while (activeRecv->Val() != serverConfig->QueueSize) {
+        SpinLockPause();
+    }
+
+    server->Stop();
+
+    ASSERT_TRUE(disconnectedBeforeFlush);
+}
+
 TEST(TRdmaServerTest, ShouldHandleErrors)
 {
     auto context = MakeIntrusive<NVerbs::TTestContext>();
