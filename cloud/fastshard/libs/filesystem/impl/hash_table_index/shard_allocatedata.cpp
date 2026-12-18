@@ -23,8 +23,7 @@ NProto::TError ValidateRequest(const TRequest& request)
     if (HasProtoFlag(flags, TRequest::F_PUNCH_HOLE) &&
         !HasProtoFlag(flags, TRequest::F_KEEP_SIZE))
     {
-        return MakeError(
-            E_ARGUMENT,
+        return NFileSystem::ErrorInvalidArgument(
             "FALLOC_FL_PUNCH_HOLE flag must be ORed with FALLOC_FL_KEEP_SIZE");
     }
 
