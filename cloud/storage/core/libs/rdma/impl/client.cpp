@@ -610,6 +610,7 @@ class TClientEndpoint final
 private:
     NVerbs::IVerbsPtr Verbs;
 
+    std::shared_ptr<rdma_event_channel> EventChannel;
     NVerbs::TConnectionPtr Connection;
     TString Host;
     ui32 Port;
@@ -692,6 +693,7 @@ public:
 
     TClientEndpoint(
         NVerbs::IVerbsPtr Verbs,
+        std::shared_ptr<rdma_event_channel> eventChannel,
         NVerbs::TConnectionPtr connection,
         TString host,
         ui32 port,
@@ -788,6 +790,7 @@ TRequest::~TRequest()
 
 TClientEndpoint::TClientEndpoint(
         NVerbs::IVerbsPtr verbs,
+        std::shared_ptr<rdma_event_channel> eventChannel,
         NVerbs::TConnectionPtr connection,
         TString host,
         ui32 port,
@@ -797,6 +800,7 @@ TClientEndpoint::TClientEndpoint(
         TLog log,
         IClientConnectionHandlerPtr handler)
     : Verbs(std::move(verbs))
+    , EventChannel(std::move(eventChannel))
     , Connection(std::move(connection))
     , Host(std::move(host))
     , Port(port)
@@ -2302,7 +2306,7 @@ private:
     IConnectionEventHandler* EventHandler;
     TLog Log;
 
-    NVerbs::TEventChannelPtr EventChannel = NVerbs::NullPtr;
+    std::shared_ptr<rdma_event_channel> EventChannel;
     TPollHandle PollHandle;
 
     TAtomic StopFlag = 0;
@@ -2338,6 +2342,11 @@ public:
         StopEvent.Set();
 
         Join();
+    }
+
+    std::shared_ptr<rdma_event_channel> GetEventChannel() const
+    {
+        return EventChannel;
     }
 
     NVerbs::TConnectionPtr CreateConnection(ui8 tos)
@@ -2860,6 +2869,7 @@ TResultOrError<IClientEndpointPtr> TClient::StartEndpoint(
     try {
         auto endpoint = std::make_shared<TClientEndpoint>(
             Verbs,
+            ConnectionPoller->GetEventChannel(),
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
@@ -2904,6 +2914,7 @@ TFuture<IClientEndpointPtr> TClient::StartEndpoint(
     try {
         auto endpoint = std::make_shared<TClientEndpoint>(
             Verbs,
+            ConnectionPoller->GetEventChannel(),
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
