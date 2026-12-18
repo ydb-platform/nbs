@@ -205,7 +205,8 @@ struct TBootstrap
             writeBackCacheAutomaticFlushPeriodMs);
 
         auto config = std::make_shared<NVFS::TVFSConfig>(std::move(proto));
-        PersistentStateDirectoryPath = config->GetPersistentStateDirectoryPath();
+        PersistentStateDirectoryPath =
+            config->GetPersistentStateDirectoryPath();
         if (!persistentStateManager) {
             persistentStateManager = CreatePersistentStateManager({
                 .PersistentStateDirectoryPath = PersistentStateDirectoryPath,

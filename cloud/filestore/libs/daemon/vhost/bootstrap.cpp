@@ -2,6 +2,7 @@
 
 #include "config_initializer.h"
 #include "options.h"
+#include "persistent_state_config.h"
 
 #include <cloud/filestore/libs/client/client.h>
 #include <cloud/filestore/libs/client/config.h>
@@ -75,7 +76,6 @@
 #include <util/generic/map.h>
 #include <util/generic/overloaded.h>
 #include <util/generic/strbuf.h>
-#include <util/generic/yexception.h>
 #include <util/stream/file.h>
 #include <util/string/builder.h>
 #include <util/system/fs.h>
@@ -339,41 +339,6 @@ IFileIOServicePtr CreateFileIOService(const TLocalFileStoreConfig& config)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString ResolvePersistentStateDirectoryPath(const TVhostServiceConfig& config)
-{
-    const TString persistentStateDirectoryPath =
-        config.GetPersistentStateDirectoryPath();
-    const TString handleOpsQueuePath = config.GetHandleOpsQueuePath();
-    const TString writeBackCachePath = config.GetWriteBackCachePath();
-    const TString directoryHandlesStoragePath =
-        config.GetDirectoryHandlesStoragePath();
-
-    TString result = persistentStateDirectoryPath;
-    for (const auto* path:
-         {&handleOpsQueuePath,
-          &writeBackCachePath,
-          &directoryHandlesStoragePath})
-    {
-        if (path->empty()) {
-            continue;
-        }
-        if (!result.empty() && result != *path) {
-            ythrow yexception()
-                << "Persistent state paths differ: "
-                   "PersistentStateDirectoryPath="
-                << persistentStateDirectoryPath.Quote()
-                << ", HandleOpsQueuePath=" << handleOpsQueuePath.Quote()
-                << ", WriteBackCachePath=" << writeBackCachePath.Quote()
-                << ", DirectoryHandlesStoragePath="
-                << directoryHandlesStoragePath.Quote();
-        }
-        result = *path;
-    }
-    return result;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 TBootstrapVhost::TBootstrapVhost(
         std::shared_ptr<NKikimr::TModuleFactories> kikimrFactories,
         TVhostModuleFactoriesPtr vhostFactories)
@@ -567,8 +532,13 @@ void TBootstrapVhost::InitComponents()
 
 void TBootstrapVhost::InitEndpoints()
 {
-    const auto* localServiceConfig =
-        Configs->VhostServiceConfig->GetLocalServiceConfig();
+    const auto& vhostConfig = *Configs->VhostServiceConfig;
+    const auto resolvedStatePath =
+        ResolvePersistentStateDirectoryPath(vhostConfig);
+    CheckError(resolvedStatePath);
+    const auto& persistentStateDirectoryPath = resolvedStatePath.GetResult();
+
+    const auto* localServiceConfig = vhostConfig.GetLocalServiceConfig();
     if (localServiceConfig) {
         auto serviceConfig = std::make_shared<TLocalFileStoreConfig>(
             *localServiceConfig);
@@ -633,9 +603,6 @@ void TBootstrapVhost::InitEndpoints()
     // Shared by all the filesystem loops
     // The per-session sizes of the components are what their state files
     // are created with and what a new file is assumed to add to the total
-    const auto& vhostConfig = *Configs->VhostServiceConfig;
-    const TString persistentStateDirectoryPath =
-        ResolvePersistentStateDirectoryPath(vhostConfig);
     auto persistentState = NFuse::CreatePersistentStateManager({
         .PersistentStateDirectoryPath = persistentStateDirectoryPath,
         .HandleOpsQueueTotalSizeLimit =

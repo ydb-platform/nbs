@@ -4,6 +4,7 @@ SRCS(
     bootstrap.cpp
     config_initializer.cpp
     options.cpp
+    persistent_state_config.cpp
 )
 
 PEERDIR(

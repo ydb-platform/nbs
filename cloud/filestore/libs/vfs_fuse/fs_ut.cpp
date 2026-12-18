@@ -1463,8 +1463,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             handleId = handle.GetValue();
 
             storagePath =
-                (TFsPath(bootstrap.PersistentStateDirectoryPath) / FileSystemId /
-                 sessionId / "directory_handles_storage")
+                (TFsPath(bootstrap.PersistentStateDirectoryPath) /
+                 FileSystemId / sessionId / "directory_handles_storage")
                     .GetPath();
 
             limiter->CanIncreaseResult.store(
@@ -1570,8 +1570,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             UNIT_ASSERT(read.Wait(WaitTimeout));
 
             storageFilePath =
-                (TFsPath(bootstrap.PersistentStateDirectoryPath) / FileSystemId /
-                 sessionId / "directory_handles_storage")
+                (TFsPath(bootstrap.PersistentStateDirectoryPath) /
+                 FileSystemId / sessionId / "directory_handles_storage")
                     .GetPath();
             UNIT_ASSERT(TFsPath(storageFilePath).Exists());
 
@@ -6872,7 +6872,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             };
 
             const auto path = TempDir.Path() / "PersistentState" /
-                               FileSystemId / SessionId / "write_back_cache";
+                              FileSystemId / SessionId / "write_back_cache";
             UNIT_ASSERT_VALUES_EQUAL(
                 stateFileSize,
                 TFile(path, RdOnly).GetLength());
@@ -6908,7 +6908,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         };
 
         const auto path = TFsPath(TempDir.Path()) / "PersistentState" /
-                           FileSystemId / SessionId / "write_back_cache";
+                          FileSystemId / SessionId / "write_back_cache";
 
         UNIT_ASSERT_VALUES_EQUAL(256_MB, TFile(path, RdOnly).GetLength());
     }
@@ -7387,11 +7387,11 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         };
 
         const auto resolvedPath = TempDir.Path() / "PersistentState" /
-                                   resolvedFileSystemId / sessionId /
-                                   "write_back_cache";
+                                  resolvedFileSystemId / sessionId /
+                                  "write_back_cache";
         const auto requestedPath = TempDir.Path() / "PersistentState" /
-                                    FileSystemId / sessionId /
-                                    "write_back_cache";
+                                   FileSystemId / sessionId /
+                                   "write_back_cache";
 
         {
             auto bootstrap = createBootstrap(true, writeDataCalled);

@@ -492,7 +492,7 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         const auto unknown =
             SessionDir(FileSystemId, SessionId) / "unknown_state_file";
         SessionDir(FileSystemId, SessionId).MkDirs();
-        TFile(unknown, CreateAlways | WrOnly);
+        unknown.Touch();
         UNIT_ASSERT(unknown.Exists());
 
         auto manager = CreateManager();
@@ -636,12 +636,28 @@ Y_UNIT_TEST_SUITE(TPersistentStateManagerTest)
         UNIT_ASSERT(
             !HasDirectoryHandleStorageState(manager, FileSystemId, SessionId));
 
+        auto handleOpsQueue = manager->AcquireHandleOpsQueueStateFile(
+            FileSystemId,
+            SessionId,
+            HandleOpsQueueStateFileSize);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            handleOpsQueue.GetError().GetCode());
+
         auto result = manager->AcquireWriteBackCacheStateFile(
             FileSystemId,
             SessionId,
             WriteBackCacheStateFileSize);
         UNIT_ASSERT(HasError(result));
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, result.GetError().GetCode());
+
+        auto directoryHandleStorage =
+            manager->AcquireDirectoryHandleStorageStateFile(
+                FileSystemId,
+                SessionId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            directoryHandleStorage.GetError().GetCode());
     }
 
     Y_UNIT_TEST_F(ShouldFailToAcquireStateFileLockedByAnotherOwner, TFixture)

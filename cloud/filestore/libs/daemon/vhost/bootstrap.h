@@ -24,15 +24,6 @@ constexpr int NodeLeaseExpirationExitCode = 2;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Temporary helper for the transition from three per-component path fields
-// to a single PersistentStateDirectoryPath.
-// Compare the non-empty values across all four fields. Return their common
-// value, return an empty string if all four are empty, and throw on a conflict.
-TString ResolvePersistentStateDirectoryPath(
-    const NVhost::TVhostServiceConfig& config);
-
-////////////////////////////////////////////////////////////////////////////////
-
 struct TVhostModuleFactories
 {
     std::function<NVFS::IFileSystemLoopFactoryPtr(

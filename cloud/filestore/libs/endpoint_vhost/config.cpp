@@ -56,7 +56,7 @@ static constexpr int MODE0660 = S_IRGRP | S_IWGRP | S_IRUSR | S_IWUSR;
             NProto::SCT_NONE                                                  )\
     xxx(DirectoryHandlesMaxDataAreaStepSize,        ui64,       1_GB          )\
     xxx(FileMapMemoryLimit,                         ui64,       0             )\
-    xxx(PersistentStateDirectoryPath,                TString,    ""            )\
+    xxx(PersistentStateDirectoryPath,               TString,    ""            )\
 // VHOST_SERVICE_CONFIG
 
 #define VHOST_SERVICE_DECLARE_CONFIG(name, type, value)                        \

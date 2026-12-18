@@ -1,10 +1,8 @@
-#include "bootstrap.h"
+#include "persistent_state_config.h"
 
 #include <cloud/filestore/libs/endpoint_vhost/config.h>
 
 #include <library/cpp/testing/unittest/registar.h>
-
-#include <util/generic/yexception.h>
 
 namespace NCloud::NFileStore::NDaemon {
 
@@ -24,7 +22,31 @@ Y_UNIT_TEST_SUITE(TPersistentStateConfigTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             "/state",
-            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto)));
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto))
+                .GetResult());
+    }
+
+    Y_UNIT_TEST(ShouldUseUnifiedPathWithMatchingPartialLegacyPaths)
+    {
+        NProto::TVhostServiceConfig proto;
+        proto.SetPersistentStateDirectoryPath("/state");
+        proto.SetHandleOpsQueuePath("/state");
+
+        const auto result =
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto));
+        UNIT_ASSERT(!HasError(result));
+        UNIT_ASSERT_VALUES_EQUAL("/state", result.GetResult());
+    }
+
+    Y_UNIT_TEST(ShouldRejectUnifiedPathConflictingWithLegacyPath)
+    {
+        NProto::TVhostServiceConfig proto;
+        proto.SetPersistentStateDirectoryPath("/new");
+        proto.SetHandleOpsQueuePath("/old");
+
+        const auto result =
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
     }
 
     Y_UNIT_TEST(ShouldUseOnlyPersistentStateDirectoryPath)
@@ -34,7 +56,8 @@ Y_UNIT_TEST_SUITE(TPersistentStateConfigTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             "/state",
-            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto)));
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto))
+                .GetResult());
     }
 
     Y_UNIT_TEST(ShouldFallBackToLegacyPaths)
@@ -46,7 +69,8 @@ Y_UNIT_TEST_SUITE(TPersistentStateConfigTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             "/legacy",
-            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto)));
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto))
+                .GetResult());
     }
 
     Y_UNIT_TEST(ShouldFallBackToPartialLegacyPaths)
@@ -56,7 +80,8 @@ Y_UNIT_TEST_SUITE(TPersistentStateConfigTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             "/legacy",
-            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto)));
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto))
+                .GetResult());
     }
 
     Y_UNIT_TEST(ShouldRejectConflictingLegacyPaths)
@@ -66,18 +91,22 @@ Y_UNIT_TEST_SUITE(TPersistentStateConfigTest)
         proto.SetWriteBackCachePath("/cache");
         proto.SetDirectoryHandlesStoragePath("/directory-handles");
 
-        UNIT_ASSERT_EXCEPTION_CONTAINS(
-            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto)),
-            yexception,
+        const auto result =
+            ResolvePersistentStateDirectoryPath(TVhostServiceConfig(proto));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
             "Persistent state paths differ: PersistentStateDirectoryPath=\"\", "
             "HandleOpsQueuePath=\"/queue\", WriteBackCachePath=\"/cache\", "
-            "DirectoryHandlesStoragePath=\"/directory-handles\"");
+            "DirectoryHandlesStoragePath=\"/directory-handles\"",
+            result.GetError().GetMessage());
     }
 
     Y_UNIT_TEST(ShouldReturnEmptyPathIfNothingIsConfigured)
     {
         const TVhostServiceConfig config(NProto::TVhostServiceConfig{});
-        UNIT_ASSERT(ResolvePersistentStateDirectoryPath(config).empty());
+        const auto result = ResolvePersistentStateDirectoryPath(config);
+        UNIT_ASSERT(!HasError(result));
+        UNIT_ASSERT(result.GetResult().empty());
     }
 }
 

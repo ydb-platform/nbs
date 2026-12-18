@@ -594,7 +594,7 @@ NProto::TError TPersistentStateManager::ReleaseStateFile(
     // If other state files are known to be in the directory it is not
     // empty, so there is nothing to try. Otherwise remove it if empty: a
     // directory found not empty at this point contains state nobody tracks
-    // (e.g. of a component which is not configured anymore).
+    // (e.g. a state file left by a newer version).
     if (noStateFilesLeftInDir && !NFs::Remove(impl.Dir)) {
         const int err = LastSystemError();
         if (err == ENOENT) {
@@ -653,8 +653,8 @@ TPersistentStateManager::AcquireStateFile(
     if (!BasePath) {
         return MakeError(
             E_INVALID_STATE,
-            TStringBuilder() << "PersistentStateDirectoryPath for "
-                             << component.FileName << " is not set");
+            TStringBuilder() << "PersistentStateDirectoryPath is not set. "
+                             << "Cannot acquire " << component.FileName);
     }
 
     auto dir = GetSessionDir(fileSystemId, sessionId);
