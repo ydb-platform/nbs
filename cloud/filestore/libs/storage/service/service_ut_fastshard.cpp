@@ -1559,6 +1559,53 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             DeallocateFastShardDevices(env, "test_s3", shardTabletId));
         UNIT_ASSERT_VALUES_EQUAL("", GetDiskIds(env));
     }
+
+    Y_UNIT_TEST(ShouldRejectCreateWithOtherShardsThanExisting)
+    {
+        TFastShardTestEnv env(MakeFastShardConfig());
+
+        // A filesystem with three ordinary shards.
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("test", BlocksCount);
+            request->Record.SetShardCount(3);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                S_OK,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+
+        // A create with fewer or more shards is rejected.
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("test", BlocksCount);
+            request->Record.SetShardCount(2);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("test", BlocksCount);
+            request->Record.SetShardCount(4);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+
+        // A create with a fast shard in place of the third shard is rejected.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            CreateFileStore(
+                env,
+                "test",
+                BlocksCount,
+                2,
+                1,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
