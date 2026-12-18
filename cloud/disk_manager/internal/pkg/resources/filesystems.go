@@ -962,6 +962,30 @@ func createFilesystemsYDBTables(
 	}
 	logging.Info(ctx, "Created deleted table")
 
+	err = db.CreateOrAlterTable(
+		ctx,
+		folder,
+		"quotas",
+		filesystemQuotaStateTableDescription(),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Created quotas table")
+
+	err = db.CreateOrAlterTable(
+		ctx,
+		folder,
+		"deleted_quotas",
+		deletedFilesystemQuotasTableDescription(),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Created deleted_quotas table")
+
 	logging.Info(ctx, "Created tables for filesystems")
 
 	return nil
@@ -986,6 +1010,18 @@ func dropFilesystemsYDBTables(
 		return err
 	}
 	logging.Info(ctx, "Dropped deleted table")
+
+	err = db.DropTable(ctx, folder, "quotas")
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Dropped quotas table")
+
+	err = db.DropTable(ctx, folder, "deleted_quotas")
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Dropped deleted_quotas table")
 
 	logging.Info(ctx, "Dropped tables for filesystems")
 
