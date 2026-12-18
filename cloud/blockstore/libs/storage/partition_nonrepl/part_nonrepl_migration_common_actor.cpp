@@ -54,6 +54,7 @@ TNonreplicatedPartitionMigrationCommonActor::
     , BackoffProvider(
           Config->GetInitialRetryDelayForServiceRequests(),
           Config->GetMaxRetryDelayForServiceRequests())
+    , ConsistentConfig(Config->GetConsistentConfig())
     , PoisonPillHelper(this)
     , LogTitle(
           GetCycleCount(),
@@ -97,6 +98,7 @@ TNonreplicatedPartitionMigrationCommonActor::
     , BackoffProvider(
           Config->GetInitialRetryDelayForServiceRequests(),
           Config->GetMaxRetryDelayForServiceRequests())
+    , ConsistentConfig(Config->GetConsistentConfig())
     , PoisonPillHelper(this)
     , LogTitle(
           GetCycleCount(),
@@ -137,6 +139,16 @@ ui64 TNonreplicatedPartitionMigrationCommonActor::GetProcessedBlockCount() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+void TNonreplicatedPartitionMigrationCommonActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
 
 void TNonreplicatedPartitionMigrationCommonActor::HandlePoisonPill(
     const TEvents::TEvPoisonPill::TPtr& ev,
@@ -262,6 +274,7 @@ STFUNC(TNonreplicatedPartitionMigrationCommonActor::StateWork)
     }
 
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(
             TEvNonreplPartitionPrivate::TEvUpdateCounters,
             HandleUpdateCounters);
@@ -351,6 +364,7 @@ STFUNC(TNonreplicatedPartitionMigrationCommonActor::StateZombie)
     }
 
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters);
 
         HFunc(TEvService::TEvReadBlocksRequest, RejectReadBlocks);

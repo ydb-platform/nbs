@@ -85,6 +85,9 @@ inline TString GetErrorReason(T* response)
     return response->GetErrorReason();
 }
 
+void ApplyTestStorageServiceConfigDefaults(
+    NProto::TStorageServiceConfig& config);
+
 TStorageConfigPtr CreateTestStorageConfig(
     NProto::TStorageServiceConfig config,
     NCloud::NProto::TFeaturesConfig featuresConfig = {});

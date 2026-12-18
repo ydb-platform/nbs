@@ -78,6 +78,7 @@ TFreshBlocksWriterActor::TFreshBlocksWriterActor(
         IBlockDigestGeneratorPtr blockDigestGenerator,
         IProfileLogPtr profileLog)
     : Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , PartitionConfig(std::move(partitionConfig))
     , VolumeLabels(MakeVolumeLabels(
           PartitionConfig.GetDiskId(),
@@ -501,9 +502,20 @@ bool TFreshBlocksWriterActor::RejectRequests(STFUNC_SIG)
     return true;
 }
 
+void TFreshBlocksWriterActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TFreshBlocksWriterActor::StateWaitPartition)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
         HFunc(TEvents::TEvPoisonTaken, PoisonPillHelper.HandlePoisonTaken);
 
@@ -529,6 +541,7 @@ STFUNC(TFreshBlocksWriterActor::StateWaitPartition)
 STFUNC(TFreshBlocksWriterActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
         HFunc(TEvents::TEvPoisonTaken, PoisonPillHelper.HandlePoisonTaken);
         HFunc(
@@ -565,6 +578,7 @@ STFUNC(TFreshBlocksWriterActor::StateWork)
 STFUNC(TFreshBlocksWriterActor::StateZombie)
 {
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         HFunc(TEvents::TEvPoisonPill, PoisonPillHelper.HandlePoisonPill);
         HFunc(TEvents::TEvPoisonTaken, PoisonPillHelper.HandlePoisonTaken);
 

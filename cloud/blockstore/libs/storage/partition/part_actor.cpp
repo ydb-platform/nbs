@@ -68,6 +68,7 @@ TPartitionActor::TPartitionActor(
     : TActor(&TThis::StateBoot)
     , TTabletBase(owner, std::move(storage), &TransactionTimeTracker)
     , Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , PartitionConfig(std::move(partitionConfig))
     , FreshBlocksWriterEnabled(
           Config->GetFreshBlocksWriterEnabled() ||
@@ -1195,6 +1196,16 @@ bool TPartitionActor::IsMergedBlobsCompressionEnabled() const
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TPartitionActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TPartitionActor::StateBoot)
 {
     UpdateActorStatsSampled(ActorContext());
@@ -1208,6 +1219,8 @@ STFUNC(TPartitionActor::StateBoot)
     }
 
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
+
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
@@ -1238,6 +1251,8 @@ STFUNC(TPartitionActor::StateInit)
 {
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
+
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
@@ -1286,6 +1301,8 @@ STFUNC(TPartitionActor::StateWork)
 {
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
+
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
         HFunc(TEvTablet::TEvCheckBlobstorageStatusResult, HandleCheckBlobstorageStatusResult);
@@ -1387,6 +1404,8 @@ STFUNC(TPartitionActor::StateZombie)
 {
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
+
         HFunc(TEvTablet::TEvTabletDead, HandleTabletDead);
         IgnoreFunc(TEvTablet::TEvTabletStop);
 

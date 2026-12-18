@@ -10,9 +10,8 @@ using namespace NKikimr;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TStorageConfigPtr CreateTestStorageConfig(
-    NProto::TStorageServiceConfig storageServiceConfig,
-    NCloud::NProto::TFeaturesConfig featuresConfig)
+void ApplyTestStorageServiceConfigDefaults(
+    NProto::TStorageServiceConfig& storageServiceConfig)
 {
     if (!storageServiceConfig.GetSchemeShardDir()) {
         storageServiceConfig.SetSchemeShardDir("/local/nbs");
@@ -37,6 +36,13 @@ TStorageConfigPtr CreateTestStorageConfig(
     storageServiceConfig.SetHybridMixedChannelPoolKind("pool-kind-1");
     storageServiceConfig.SetHybridMergedChannelPoolKind("pool-kind-1");
     storageServiceConfig.SetHybridFreshChannelPoolKind("pool-kind-2");
+}
+
+TStorageConfigPtr CreateTestStorageConfig(
+    NProto::TStorageServiceConfig storageServiceConfig,
+    NCloud::NProto::TFeaturesConfig featuresConfig)
+{
+    ApplyTestStorageServiceConfigDefaults(storageServiceConfig);
 
     return std::make_unique<TStorageConfig>(
         storageServiceConfig,

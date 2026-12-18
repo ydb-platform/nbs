@@ -121,6 +121,9 @@ class TPartitionActor final
 private:
     const ui64 StartTime = GetCycleCount();
     const TStorageConfigPtr Config;
+    // Consistent configuration for checking parameters and features together.
+    // Refreshed on Volume notifications. Non-null.
+    TStorageConfigPtr ConsistentConfig;
     const NProto::TPartitionConfig PartitionConfig;
     const bool FreshBlocksWriterEnabled;
     const TFlushThresholds FlushThresholds;
@@ -532,6 +535,11 @@ private:
     STFUNC(StateInit);
     STFUNC(StateWork);
     STFUNC(StateZombie);
+
+    // Refresh the consistent configuration from the live source.
+    void HandleStorageConfigChanged(
+        const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+        const NActors::TActorContext& ctx);
 
     void HandlePoisonPill(
         const NActors::TEvents::TEvPoisonPill::TPtr& ev,

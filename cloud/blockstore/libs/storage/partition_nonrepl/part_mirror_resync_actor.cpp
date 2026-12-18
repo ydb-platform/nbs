@@ -40,6 +40,7 @@ TMirrorPartitionResyncActor::TMirrorPartitionResyncActor(
         NProto::EResyncPolicy resyncPolicy,
         bool critOnChecksumMismatch)
     : Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , ProfileLog(std::move(profileLog))
     , BlockDigestGenerator(std::move(digestGenerator))
@@ -267,9 +268,20 @@ BLOCKSTORE_HANDLE_UNIMPLEMENTED_REQUEST(GetRebuildMetadataStatus, TEvVolume);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TMirrorPartitionResyncActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TMirrorPartitionResyncActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(
             TEvNonreplPartitionPrivate::TEvUpdateCounters,
             HandleUpdateCounters);
@@ -344,6 +356,7 @@ STFUNC(TMirrorPartitionResyncActor::StateWork)
 STFUNC(TMirrorPartitionResyncActor::StateZombie)
 {
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters);
 
         HFunc(TEvService::TEvReadBlocksRequest, RejectReadBlocks);
