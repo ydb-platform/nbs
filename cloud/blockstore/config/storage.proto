@@ -1671,9 +1671,7 @@ message TStorageServiceConfig
     // in mixed index, we skip reading mixed index.
     optional bool MixedBlocksFilterEnabled = 520 [(NMarkers.AllowRuntimeUpdate) = true];
 
-    // Wait for all in-flight fresh writes started before a flush to complete
-    // before building flush blobs.
-    optional bool WaitForFreshWritesBeforeFlushEnabled = 521;
+    reserved 521; // Former WaitForFreshWritesBeforeFlushEnabled.
 
     // Maximum number of compaction ranges to load per 1 transaction.
     optional uint64 MixedBlocksFilterRangesToLoadPerTx = 522 [(NMarkers.AllowRuntimeUpdate) = true];

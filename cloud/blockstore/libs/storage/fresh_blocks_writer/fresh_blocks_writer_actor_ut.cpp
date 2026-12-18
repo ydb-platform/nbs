@@ -1375,74 +1375,58 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
 
         fbwClient.WriteBlocks(0, '0');
 
-        ui64 addFreshBlocksCommitId = 0;
-        std::unique_ptr<IEventHandle> stolenAddFreshBlocksRequest;
-
-        bool seenFlushCompleted = false;
-        bool seenTrimCompleted = false;
-
-        runtime.SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        TAutoPtr<IEventHandle> resumeFlush;
+        TAutoPtr<IEventHandle> addFreshBlocks;
+        ui64 maxTrimCommitId = 0;
+        auto previousFilter = runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
-                if (event->GetTypeRewrite() ==
-                    TEvPartitionCommonPrivate::EvAddFreshBlocksRequest)
-                {
-                    auto* ev = event->Get<TEvPartitionCommonPrivate::TEvAddFreshBlocksRequest>();
-                    addFreshBlocksCommitId = ev->CommitId;
-
-                    stolenAddFreshBlocksRequest.reset(event.Release());
-                    return TTestActorRuntime::EEventAction::DROP;
+                switch (event->GetTypeRewrite()) {
+                    case TEvPartitionPrivate::EvResumeFlush:
+                        resumeFlush = event.Release();
+                        return true;
+                    case TEvPartitionCommonPrivate::EvAddFreshBlocksRequest:
+                        addFreshBlocks = event.Release();
+                        return true;
+                    case TEvBlobStorage::EvCollectGarbage: {
+                        auto* msg =
+                            event->Get<TEvBlobStorage::TEvCollectGarbage>();
+                        if (TFreshLogTrimObserver::IsFreshChannel(msg->Channel))
+                        {
+                            const auto commitId = MakeCommitId(
+                                msg->CollectGeneration,
+                                msg->CollectStep);
+                            maxTrimCommitId = Max(maxTrimCommitId, commitId);
+                        }
+                        break;
+                    }
                 }
-
-                if (event->GetTypeRewrite() == TEvBlobStorage::EvCollectGarbage)
-                {
-                    auto* ev = event->Get<TEvBlobStorage::TEvCollectGarbage>();
-
-                    auto trimFreshLogToCommitId =
-                        MakeCommitId(ev->CollectGeneration, ev->CollectStep);
-                    UNIT_ASSERT(
-                        trimFreshLogToCommitId < addFreshBlocksCommitId);
-                }
-
-                seenFlushCompleted |= event->GetTypeRewrite() ==
-                                      TEvPartitionPrivate::EvFlushCompleted;
-
-                seenTrimCompleted |=
-                    event->GetTypeRewrite() ==
-                    TEvPartitionCommonPrivate::EvTrimFreshLogCompleted;
-
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
+        // Start the write after the flush gets its commit id. The flush can
+        // finish and trim the first blob while the second write is in flight.
+        partition.SendFlushRequest();
+        runtime.DispatchEvents({}, 10ms);
+        UNIT_ASSERT(resumeFlush);
         fbwClient.WriteBlocks(1, '1');
+        UNIT_ASSERT(addFreshBlocks);
 
-        UNIT_ASSERT(stolenAddFreshBlocksRequest);
+        runtime.Send(resumeFlush.Release());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
+        runtime.DispatchEvents({}, 10ms);
 
-        {
-            partition.SendFlushRequest();
+        using TAddFreshBlocks =
+            TEvPartitionCommonPrivate::TEvAddFreshBlocksRequest;
+        UNIT_ASSERT_GT(maxTrimCommitId, 0);
+        UNIT_ASSERT_LT(
+            maxTrimCommitId,
+            addFreshBlocks->Get<TAddFreshBlocks>()->CommitId);
 
-            TDispatchOptions dispatchOptions;
-            dispatchOptions.CustomFinalCondition = [&]()
-            {
-                return seenFlushCompleted;
-            };
-
-            runtime.DispatchEvents(dispatchOptions, 10ms);
-        }
-
-        {
-            partition.SendTrimFreshLogRequest();
-
-            TDispatchOptions dispatchOptions;
-            dispatchOptions.CustomFinalCondition = [&]()
-            {
-                return seenTrimCompleted;
-            };
-
-            runtime.DispatchEvents(dispatchOptions, 10ms);
-        }
-
-        runtime.Send(stolenAddFreshBlocksRequest.release());
+        runtime.SetEventFilter(std::move(previousFilter));
+        runtime.Send(addFreshBlocks.Release());
 
         auto actualContent = GetBlocksContent(
             fbwClient.ReadBlocks(TBlockRange32::WithLength(0, 2)));
@@ -1455,11 +1439,8 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
 
     Y_UNIT_TEST(ShouldWaitForFreshWritesBeforeFlush)
     {
-        auto config = DefaultConfig();
-        config.SetWaitForFreshWritesBeforeFlushEnabled(true);
-
         TMyTestEnv testEnv;
-        InitTestActorRuntime(testEnv, config);
+        InitTestActorRuntime(testEnv);
         auto& runtime = testEnv.GetRuntime();
 
         auto partition = testEnv.GetPartitionClient();
@@ -1474,21 +1455,21 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
         bool interceptAddFreshBlocksRequest = true;
         bool flushCompleted = false;
 
-        runtime.SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() ==
                         TEvPartitionCommonPrivate::EvAddFreshBlocksRequest &&
                     interceptAddFreshBlocksRequest)
                 {
                     addFreshBlocksRequest.reset(event.Release());
-                    return TTestActorRuntime::EEventAction::DROP;
+                    return true;
                 }
 
                 flushCompleted |= event->GetTypeRewrite() ==
                                   TEvPartitionPrivate::EvFlushCompleted;
 
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         fbwClient.WriteBlocks(1, '1');
@@ -1500,8 +1481,11 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
         UNIT_ASSERT(!flushCompleted);
 
         runtime.SendAsync(addFreshBlocksRequest.release());
-        partition.RecvFlushResponse();
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
         UNIT_ASSERT(flushCompleted);
+        UNIT_ASSERT_VALUES_EQUAL(0, GetFreshBlobsCount(partition));
     }
 
     Y_UNIT_TEST(ShouldNotLoseInFlightWritesOnReboot)
@@ -1517,39 +1501,42 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
         fbwClient.WaitReady();
 
         std::unique_ptr<IEventHandle> stolenPutRequest;
-        bool stealPutRequest = true;
-
-        runtime.SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        auto previousFilter = runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() == TEvBlobStorage::EvPut &&
-                    !stolenPutRequest && stealPutRequest)
+                    TFreshLogTrimObserver::IsFreshChannel(
+                        event->Get<TEvBlobStorage::TEvPut>()->Id.Channel()))
                 {
                     stolenPutRequest.reset(event.Release());
-                    return TTestActorRuntime::EEventAction::DROP;
+                    return true;
                 }
 
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         fbwClient.SendWriteBlocksRequest(0, '1');
         runtime.DispatchEvents({}, 10ms);
-
+        runtime.SetEventFilter(std::move(previousFilter));
+        UNIT_ASSERT(stolenPutRequest);
         fbwClient.WriteBlocks(1, '2');
 
-        partition.Flush();
-
+        partition.SendFlushRequest();
+        runtime.DispatchEvents({}, 10ms);
         fbwClient.WriteBlocks(2, '3');
 
-        partition.Flush();
-
-        stealPutRequest = false;
         runtime.SendAsync(stolenPutRequest.release());
 
         auto response = fbwClient.RecvWriteBlocksResponse();
         UNIT_ASSERT_C(
             !HasError(response->GetError()),
             FormatError(response->GetError()));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
+        // The third write must be recovered from the fresh log.
+        UNIT_ASSERT_VALUES_EQUAL(1, GetFreshBlobsCount(partition));
 
         partition.KillTablet();
         partition.ReconnectPipe();

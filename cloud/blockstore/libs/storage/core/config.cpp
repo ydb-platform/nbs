@@ -239,7 +239,6 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(DisableUsingIntermediateWriteBuffer,                 bool, false      )\
     xxx(NonReplicatedVolumeAcquireDiskAfterAddClientEnabled, bool, false      )\
     xxx(UseRecreatedBlobMetasOnCleanup,                      bool, false      )\
-    xxx(WaitForFreshWritesBeforeFlushEnabled,                bool, false      )\
     xxx(OverlappingRequestsPolicy,                                             \
         NProto::EOverlappingRequestsPolicy,                                    \
         NProto::EOverlappingRequestsPolicy::ORP_ENABLE                        )\

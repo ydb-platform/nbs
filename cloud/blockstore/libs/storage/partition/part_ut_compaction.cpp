@@ -27,6 +27,33 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Pause compaction after it gets a commit id but before it reads the index.
+// Holding a fresh write here would also block the flush.
+std::unique_ptr<IEventHandle> PauseCompactionBeforeExecution(
+    TTestActorRuntime& runtime,
+    TPartitionClient& partition)
+{
+    std::unique_ptr<IEventHandle> executeTx;
+    auto previousFilter = runtime.SetEventFilter(
+        [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+        {
+            if (event->GetTypeRewrite() ==
+                TEvPartitionCommonPrivate::EvExecuteTransactions)
+            {
+                UNIT_ASSERT(!executeTx);
+                executeTx.reset(event.Release());
+                return true;
+            }
+            return false;
+        });
+
+    partition.SendCompactionRequest();
+    runtime.DispatchEvents({}, 10ms);
+    runtime.SetEventFilter(std::move(previousFilter));
+    UNIT_ASSERT(executeTx);
+    return executeTx;
+}
+
 void DoTestFullCompaction(bool forced)
 {
     constexpr ui32 rangesCount = 5;
@@ -2718,43 +2745,16 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         partition.WriteBlocks(TBlockRange32::WithLength(0, 1024), 'A');
 
         partition.WriteBlocks(0, '0');
+        partition.WriteBlocks(1, '1');
 
-        std::unique_ptr<IEventHandle> writeBlobRequest;
-
-        bool interceptWriteBlobRequest = true;
-
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
-            {
-                if (event->GetTypeRewrite() ==
-                        TEvPartitionCommonPrivate::EvWriteBlobRequest &&
-                    interceptWriteBlobRequest)
-                {
-                    writeBlobRequest.reset(event.Release());
-
-                    return TTestActorRuntime::EEventAction::DROP;
-                }
-
-                return TTestActorRuntime::DefaultObserverFunc(event);
-            });
-
-        partition.SendWriteBlocksRequest(1, '1');
-
-        runtime->DispatchEvents({}, 10ms);
-
-        UNIT_ASSERT(writeBlobRequest);
-        interceptWriteBlobRequest = false;
-
-        partition.SendCompactionRequest();
-
-        runtime->DispatchEvents({}, 10ms);
+        auto compaction = PauseCompactionBeforeExecution(*runtime, partition);
 
         partition.WriteBlocks(2, '2');
 
         partition.Flush();
         partition.TrimFreshLog();
 
-        runtime->SendAsync(writeBlobRequest.release());
+        runtime->SendAsync(compaction.release());
 
         auto response = partition.RecvCompactionResponse();
         UNIT_ASSERT_VALUES_EQUAL(response->GetStatus(), S_OK);
@@ -2793,32 +2793,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         partition.WriteBlocks(TBlockRange32::WithLength(0, 1024), 'A');
         partition.WriteBlocks(0, '0');
 
-        std::unique_ptr<IEventHandle> writeBlobRequest;
-
-        bool interceptWriteBlobRequest = false;
-
-        auto observer = runtime->AddObserver(
-            [&](TAutoPtr<IEventHandle>& event)
-            {
-                if (event->GetTypeRewrite() ==
-                        TEvPartitionCommonPrivate::EvWriteBlobRequest &&
-                    interceptWriteBlobRequest)
-                {
-                    writeBlobRequest.reset(event.Release());
-                }
-            });
-
-        // Intercepting write blob request to slow down compaction (as it should
-        // wait for it before start executing).
-        interceptWriteBlobRequest = true;
-        partition.SendWriteBlocksRequest(1, '1');
-        runtime->DispatchEvents({}, 10ms);
-        UNIT_ASSERT(writeBlobRequest);
-        interceptWriteBlobRequest = false;
-
-        partition.SendCompactionRequest();
-
-        runtime->DispatchEvents({}, 10ms);
+        auto compaction = PauseCompactionBeforeExecution(*runtime, partition);
 
         // Do fresh write with commit id higher than compaction commit id and
         // then flush to create a mixed blob that has commit ids less and
@@ -2830,8 +2805,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         // Merged blob newer than compaction.
         partition.WriteBlocks(TBlockRange32::WithLength(511, 512), 'B');
 
-        // Unblock write blob request to continue compaction.
-        runtime->SendAsync(writeBlobRequest.release());
+        runtime->SendAsync(compaction.release());
 
         auto response = partition.RecvCompactionResponse();
         UNIT_ASSERT_VALUES_EQUAL(response->GetStatus(), S_OK);

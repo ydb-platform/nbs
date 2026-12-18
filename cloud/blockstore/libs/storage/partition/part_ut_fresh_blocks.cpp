@@ -336,14 +336,7 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
             TString(DefaultBlockSize, 'C'),
             GetBlockContent(partition.ReadBlocks(2)));
 
-        // triggering Trim to initialize TrimFreshLogToCommitId
-
-        partition.TrimFreshLog();
-
-        // all fresh blocks loaded upon startup acquire barriers in
-        // TrimFreshLogBarriers, that's why we need to cause another Flush
-        // to move our TrimFreshLogToCommitId in meta past some of those blocks
-
+        // Persist a flush boundary in the current generation.
         partition.WriteBlocks(3, TString(DefaultBlockSize, 'D'));
         partition.Flush();
 
@@ -1029,7 +1022,7 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
             partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
     }
 
-    Y_UNIT_TEST(ShouldExcludeFlushedBlobsAboveTrimBoundaryFromAgeFlush)
+    Y_UNIT_TEST(ShouldTrackAgeOfFreshWritesStartedWhileFlushWaits)
     {
         auto config = DefaultConfig();
         config.SetFreshChannelWriteRequestsEnabled(true);
@@ -1055,16 +1048,24 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
                 return false;
             });
 
-        // The in-flight write holds the trim boundary below the next blobs.
         partition.SendWriteBlocksRequest(1, 1);
         runtime->DispatchEvents({}, TDuration::MilliSeconds(1));
         UNIT_ASSERT(addFreshBlocks);
 
         partition.WriteBlocks(2, 2);
-        partition.Flush();
+        partition.SendFlushRequest();
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(1));
 
+        // Only the third write should remain fresh once the flush resumes.
         runtime->AdvanceCurrentTime(TDuration::Seconds(61));
         partition.WriteBlocks(3, 3);
+        runtime->Send(addFreshBlocks.release());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvWriteBlocksResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
         partition.SendToPipe(
             std::make_unique<TEvPartitionPrivate::TEvUpdateCounters>());
         runtime->DispatchEvents({}, TDuration::MilliSeconds(1));
@@ -1073,9 +1074,7 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
             1,
             partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
 
-        // The completed write is the oldest unflushed blob.
-        runtime->Send(addFreshBlocks.release());
-        partition.RecvWriteBlocksResponse();
+        runtime->AdvanceCurrentTime(TDuration::Seconds(61));
         partition.SendToPipe(
             std::make_unique<TEvPartitionPrivate::TEvUpdateCounters>());
         runtime->DispatchEvents({}, TDuration::MilliSeconds(1));
@@ -1084,8 +1083,8 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
             0,
             partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
         UNIT_ASSERT_VALUES_EQUAL(
-            GetBlockContent(1),
-            GetBlockContent(partition.ReadBlocks(1)));
+            GetBlockContent(3),
+            GetBlockContent(partition.ReadBlocks(3)));
     }
 
     Y_UNIT_TEST(ShouldNotAddSmallNonDeletionBlobsDuringFlush)
@@ -1229,7 +1228,6 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
     {
         auto config = DefaultConfig();
         config.SetFreshChannelWriteRequestsEnabled(true);
-        config.SetWaitForFreshWritesBeforeFlushEnabled(true);
 
         auto runtime = PrepareTestActorRuntime(config);
 
@@ -1242,21 +1240,21 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
         bool interceptAddFreshBlocksRequest = true;
         bool flushCompleted = false;
 
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() ==
                         TEvPartitionCommonPrivate::EvAddFreshBlocksRequest &&
                     interceptAddFreshBlocksRequest)
                 {
                     addFreshBlocksRequest.reset(event.Release());
-                    return TTestActorRuntime::EEventAction::DROP;
+                    return true;
                 }
 
                 flushCompleted |= event->GetTypeRewrite() ==
                                   TEvPartitionPrivate::EvFlushCompleted;
 
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         partition.SendWriteBlocksRequest(1, '1');
@@ -1269,8 +1267,14 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
         UNIT_ASSERT(!flushCompleted);
 
         runtime->SendAsync(addFreshBlocksRequest.release());
-        partition.RecvFlushResponse();
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvWriteBlocksResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
         UNIT_ASSERT(flushCompleted);
+        UNIT_ASSERT_VALUES_EQUAL(0, GetFreshBlobsCount(partition));
     }
 
     Y_UNIT_TEST(

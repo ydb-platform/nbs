@@ -315,7 +315,6 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
     {
         auto config = DefaultConfig();
         config.SetFreshChannelWriteRequestsEnabled(true);
-        config.SetWaitForFreshWritesBeforeFlushEnabled(true);
         config.SetMaxCompactionRangesLoadingPerTx(1);
 
         auto runtime = PrepareTestActorRuntime(config);
@@ -332,8 +331,8 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
         bool trimFreshLogCompleted = false;
         THashMap<ui32, ui32> flushCountByBlock;
 
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() ==
                     TEvPartitionPrivate::EvAddBlobsRequest)
@@ -354,14 +353,14 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
                     interceptTrimFreshLogRequest)
                 {
                     trimFreshLogRequest = event.Release();
-                    return TTestActorRuntime::EEventAction::DROP;
+                    return true;
                 }
 
                 trimFreshLogCompleted |=
                     event->GetTypeRewrite() ==
                     TEvPartitionCommonPrivate::EvTrimFreshLogCompleted;
 
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         partition.Flush();
@@ -371,7 +370,7 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
         {
             return !!trimFreshLogRequest;
         };
-        runtime->DispatchEvents(options);
+        runtime->DispatchEvents(options, TDuration::Seconds(5));
 
         UNIT_ASSERT(trimFreshLogRequest);
         UNIT_ASSERT(!trimFreshLogCompleted);
@@ -2234,7 +2233,6 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
     Y_UNIT_TEST(ShouldServeSelectiveTrimRequestAfterEmptyFlush)
     {
         auto config = SelectiveTrimConfig();
-        config.SetWaitForFreshWritesBeforeFlushEnabled(true);
         config.SetMaxWriteBlobErrorsBeforeSuicide(10);
 
         auto runtime = PrepareTestActorRuntime(config);
@@ -2652,36 +2650,46 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
         partition.WriteBlocks(1, 1);
 
         TAutoPtr<IEventHandle> addFreshBlocks;
-
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        bool holdWrite = true;
+        TFreshLogTrimCounters counters;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
-                switch (event->GetTypeRewrite()) {
-                    case TEvPartitionCommonPrivate::EvAddFreshBlocksRequest: {
-                        if (!addFreshBlocks) {
-                            addFreshBlocks = event.Release();
-                            return TTestActorRuntime::EEventAction::DROP;
-                        }
-                        break;
-                    }
+                counters.OnEvent(*event);
+                if (event->GetTypeRewrite() ==
+                        TEvPartitionCommonPrivate::EvAddFreshBlocksRequest &&
+                    holdWrite)
+                {
+                    holdWrite = false;
+                    addFreshBlocks = event.Release();
+                    return true;
                 }
-
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         partition.SendWriteBlocksRequest(2, 2);
-
-        runtime->DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
+        UNIT_ASSERT(addFreshBlocks);
 
         partition.WriteBlocks(3, 3);
-
-        partition.Flush();
+        partition.SendFlushRequest();
         partition.TrimFreshLog();
 
-        UNIT_ASSERT(addFreshBlocks);
-        runtime->Send(addFreshBlocks.Release());
+        UNIT_ASSERT_VALUES_EQUAL(0, counters.FlushesCompleted);
+        UNIT_ASSERT_VALUES_EQUAL(2, counters.FreshBlobCommitIds.size());
+        const auto stats = partition.StatPartition();
+        UNIT_ASSERT_LT(
+            stats->Record.GetStats().GetTrimFreshLogToCommitId(),
+            counters.FreshBlobCommitIds.front());
 
-        runtime->DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
+        runtime->Send(addFreshBlocks.Release());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvWriteBlocksResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(0, GetFreshBlobsCount(partition));
 
         partition.RebootTablet();
 
@@ -2701,8 +2709,7 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
             GetBlocksContent(response));
     }
 
-    Y_UNIT_TEST(
-        ShouldNotTrimUnflushedBlocksWhileThereIsFlushedBlockWithLargerCommitId)
+    Y_UNIT_TEST(ShouldNotTrimWritesStartedAfterFlush)
     {
         auto config = DefaultConfig();
         config.SetFreshChannelWriteRequestsEnabled(true);
@@ -2714,55 +2721,50 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
 
         partition.WriteBlocks(1, 1);
 
-        TAutoPtr<IEventHandle> addFreshBlocks;
-
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event)
+        TFreshLogTrimCounters counters;
+        TAutoPtr<IEventHandle> resumeFlush;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
-                switch (event->GetTypeRewrite()) {
-                    case TEvPartitionCommonPrivate::EvAddFreshBlocksRequest: {
-                        if (!addFreshBlocks) {
-                            addFreshBlocks = event.Release();
-                            return TTestActorRuntime::EEventAction::DROP;
-                        }
-                        break;
-                    }
+                counters.OnEvent(*event);
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvResumeFlush) {
+                    resumeFlush = event.Release();
+                    return true;
                 }
-
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
-        partition.SendWriteBlocksRequest(2, 2);
+        partition.SendFlushRequest();
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
+        UNIT_ASSERT(resumeFlush);
 
-        runtime->DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
-
+        // These writes complete before the flush builds its blobs, but their
+        // commit ids are above the flush boundary.
+        partition.WriteBlocks(2, 2);
         partition.WriteBlocks(3, 3);
-
-        partition.Flush();
-
-        UNIT_ASSERT(addFreshBlocks);
-        runtime->Send(addFreshBlocks.Release());
-
-        runtime->DispatchEvents(TDispatchOptions(), TDuration::Seconds(1));
-
-        partition.TrimFreshLog();
-
-        partition.RebootTablet();
-
-        auto response = partition.ReadBlocks(1);
+        runtime->SetEventFilter(CountFreshLogTrimsFilter(counters));
+        runtime->Send(resumeFlush.Release());
         UNIT_ASSERT_VALUES_EQUAL(
-            GetBlockContent(char(1)),
-            GetBlocksContent(response));
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
+        WaitForTrimsCompleted(*runtime, counters, 1);
+        UNIT_ASSERT_VALUES_EQUAL(2, GetFreshBlobsCount(partition));
 
-        response = partition.ReadBlocks(2);
+        RestartTablet(partition);
+        UNIT_ASSERT_VALUES_EQUAL(2, counters.FreshBlobCommitIds.size());
         UNIT_ASSERT_VALUES_EQUAL(
-            GetBlockContent(char(2)),
-            GetBlocksContent(response));
-
-        response = partition.ReadBlocks(3);
+            counters.FreshBlobCommitIds,
+            counters.LoadedCommitIds);
         UNIT_ASSERT_VALUES_EQUAL(
-            GetBlockContent(char(3)),
-            GetBlocksContent(response));
+            GetBlockContent(1),
+            GetBlockContent(partition.ReadBlocks(1)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(2),
+            GetBlockContent(partition.ReadBlocks(2)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(3),
+            GetBlockContent(partition.ReadBlocks(3)));
     }
 
     Y_UNIT_TEST(ShouldReleaseTrimBarrierOnBlockDeletion)
@@ -2918,99 +2920,40 @@ Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
 
     Y_UNIT_TEST(ShouldLoadFreshBlobsFromLastTrimFreshLogToCommitIdInMeta)
     {
-        constexpr ui32 FreshChannelId = 4;
-
         auto config = DefaultConfig();
         config.SetFreshChannelWriteRequestsEnabled(true);
 
         auto runtime = PrepareTestActorRuntime(config);
-
         TPartitionClient partition(*runtime);
         partition.WaitReady();
 
+        // Leave the flushed blobs in storage so recovery has to use the
+        // boundary persisted by the last flush.
+        TFreshLogTrimCounters counters;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                counters.OnEvent(*event);
+                return event->GetTypeRewrite() ==
+                       TEvPartitionCommonPrivate::EvTrimFreshLogRequest;
+            });
+
         partition.WriteBlocks(1, 1);
+        partition.Flush();
         partition.WriteBlocks(2, 2);
+        partition.Flush();
+        UNIT_ASSERT_VALUES_EQUAL(2, counters.FlushesCompleted);
+        UNIT_ASSERT_VALUES_EQUAL(0, counters.TrimsCompleted);
+
+        counters.FreshBlobCommitIds.clear();
         partition.WriteBlocks(3, 3);
-
-        {
-            auto response = partition.StatPartition();
-            const auto& stats = response->Record.GetStats();
-            UNIT_ASSERT_VALUES_EQUAL(3, stats.GetFreshBlocksCount());
-        }
-
-        bool saveBlobs = false;
-        TSet<ui64> expectedBlobs;
-
-        auto eventFilter =
-            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
-        {
-            switch (ev->GetTypeRewrite()) {
-                case TEvBlobStorage::EvCollectGarbage: {
-                    auto* msg = ev->Get<TEvBlobStorage::TEvCollectGarbage>();
-                    if (msg->Channel == FreshChannelId) {
-                        return true;
-                    }
-                    break;
-                }
-                case TEvBlobStorage::EvRangeResult: {
-                    using TEvent = TEvBlobStorage::TEvRangeResult;
-                    auto* msg = ev->Get<TEvent>();
-                    bool isRangeResponseFromFresh = false;
-                    for (const auto& r: msg->Responses) {
-                        if (r.Id.Channel() == FreshChannelId) {
-                            isRangeResponseFromFresh = true;
-                            auto commitId =
-                                MakeCommitId(r.Id.Generation(), r.Id.Step());
-                            UNIT_ASSERT_VALUES_EQUAL(
-                                1,
-                                expectedBlobs.count(commitId));
-                        }
-                    }
-                    if (isRangeResponseFromFresh) {
-                        UNIT_ASSERT_VALUES_EQUAL(
-                            expectedBlobs.size(),
-                            msg->Responses.size());
-                    }
-                    break;
-                }
-                case TEvPartitionCommonPrivate::EvWriteBlobCompleted: {
-                    using TEvent =
-                        TEvPartitionCommonPrivate::TEvWriteBlobCompleted;
-                    auto* msg = ev->Get<TEvent>();
-                    if (msg->BlobId.Channel() == 4 && saveBlobs) {
-                        expectedBlobs.emplace(msg->BlobId.CommitId());
-                    }
-                    break;
-                }
-            }
-            return false;
-        };
-
-        runtime->SetEventFilter(eventFilter);
-
-        // update TrimFreshLogToCommitId in meta to gen:step = 0:0
-        partition.Flush();
-
-        runtime->DispatchEvents(TDispatchOptions{}, TDuration::Seconds(1));
-
-        saveBlobs = true;
-
         partition.WriteBlocks(4, 4);
-        partition.WriteBlocks(5, 5);
-        partition.WriteBlocks(6, 6);
 
-        // update TrimFreshLogToCommitId in meta to gen:step = 2:4
-        partition.Flush();
-
-        partition.RebootTablet();
-        partition.WaitReady();
-
-        // expect to read last 3 blobs ([2:5], [2:6], [2:7])
-
-        UNIT_ASSERT_VALUES_EQUAL(3, expectedBlobs.size());
-        UNIT_ASSERT_VALUES_EQUAL(1, expectedBlobs.count(MakeCommitId(2, 5)));
-        UNIT_ASSERT_VALUES_EQUAL(1, expectedBlobs.count(MakeCommitId(2, 6)));
-        UNIT_ASSERT_VALUES_EQUAL(1, expectedBlobs.count(MakeCommitId(2, 7)));
+        RestartTablet(partition);
+        UNIT_ASSERT_VALUES_EQUAL(2, counters.FreshBlobCommitIds.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            counters.FreshBlobCommitIds,
+            counters.LoadedCommitIds);
     }
 
     Y_UNIT_TEST(ShouldReleaseTrimFreshLogBarrierInCaseOfWriteBlobError)
