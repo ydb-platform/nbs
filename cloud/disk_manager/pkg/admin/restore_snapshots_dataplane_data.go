@@ -11,6 +11,7 @@ import (
 
 	cc "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
 	sc "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
+	backup_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup/config"
 	protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -25,12 +26,21 @@ import (
 
 type scheduleRestoreSnapshotsDataplaneDataCmd struct {
 	commandWithScheduler
-	sync bool
+	backupSourceFile string
+	backupSource     *backup_config.ReadOnlySnapshotStorageBackupConfig
+	sync             bool
+	recoveryID       string
 }
 
 func (c *scheduleRestoreSnapshotsDataplaneDataCmd) run() error {
+	source, err := readRecoveryBackupConfig(c.backupSourceFile)
+	if err != nil {
+		return err
+	}
+	c.backupSource = source
+
 	registry := tasks.NewRegistry()
-	err := registry.Register(
+	err = registry.Register(
 		"dataplane.RestoreSnapshotsDataplaneData",
 		func() tasks.Task { return &restoreSnapshotsDataplaneDataDescriptor{} },
 	)
@@ -55,11 +65,17 @@ func (c *scheduleRestoreSnapshotsDataplaneDataCmd) scheduleAndWait(
 	output io.Writer,
 ) error {
 
+	if c.recoveryID == "" {
+		return fmt.Errorf("recovery ID is required")
+	}
+
 	taskID, err := c.scheduler.ScheduleTask(
 		headers.SetIncomingIdempotencyKey(c.ctx, generateID()),
 		"dataplane.RestoreSnapshotsDataplaneData",
 		"",
-		&protos.RestoreSnapshotsDataplaneDataRequest{},
+		&protos.RestoreSnapshotsDataplaneDataRequest{
+			RecoveryId: c.recoveryID, BackupSource: c.backupSource,
+		},
 	)
 	if err != nil {
 		return err
@@ -112,14 +128,24 @@ func newScheduleRestoreSnapshotsDataplaneDataCmd(
 		Use:     "schedule-restore-snapshots-dataplane-data",
 		Aliases: []string{"schedule_restore_snapshots_dataplane_data"},
 		Short:   "Restore all snapshot and image metadata from backup S3",
-		Long: "Restore snapshots, chunk maps and chunk reference counts. " +
-			"Stop snapshot writers, deletion and GC until the task finishes. " +
+		Long: "Restore snapshots and chunk maps into temporary tables. " +
+			"SyncBackupS3 calculates chunk reference counts " +
+			"after metadata restoration. " +
+			"Restore only into the temporary tables of the " +
+			"specified recovery. " +
 			"Run only one master at a time.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.run()
 		},
 	}
+	cmd.Flags().StringVar(
+		&c.backupSourceFile, "backup-source-config", "",
+		"Read-only backup source protobuf text file; required",
+	)
+	cmd.Flags().StringVar(
+		&c.recoveryID, "recovery-id", "", "Recovery task ID; required",
+	)
 	cmd.Flags().BoolVar(
 		&c.sync, "sync", false, "Print the task ID and wait for completion",
 	)

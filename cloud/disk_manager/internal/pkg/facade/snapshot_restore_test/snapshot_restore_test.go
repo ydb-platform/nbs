@@ -218,11 +218,22 @@ func TestSnapshotServiceRestoreSnapshotDataFromBackup(t *testing.T) {
 
 	require.NoError(t, <-errors)
 
+	recovery := newSnapshotRecovery(t, ctx, db, s3, config)
 	restoreTaskID := scheduleAndWait("dataplane.RestoreSnapshotDataTask", &dataplane_protos.RestoreSnapshotDataRequest{
-		DiskId:     sourceDiskID,
-		SnapshotId: snapshotID,
-		Kind:       dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+		RecoveryId:   recovery.id,
+		BackupSource: recovery.source,
+		DiskId:       sourceDiskID,
+		SnapshotId:   snapshotID,
+		Kind:         dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
 	})
+	// The child publishes only into temporary tables.
+	_, err = recovery.temporary.CheckSnapshotReady(ctx, snapshotID)
+	require.NoError(t, err)
+	missing, err = storage.GetSnapshotMeta(ctx, snapshotID)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+	recovery.finish(t, ctx, backupS3)
+
 	restored, err := storage.CheckSnapshotReady(ctx, snapshotID)
 	require.NoError(t, err)
 	require.Equal(t, restoreTaskID, restored.CreateTaskID)

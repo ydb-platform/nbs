@@ -4,24 +4,26 @@ import (
 	"context"
 	"time"
 
-	"github.com/golang/protobuf/proto"
-	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+
+	"github.com/golang/protobuf/proto"
+	"github.com/golang/protobuf/ptypes/empty"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
 type restoreSnapshotDataTask struct {
-	backupReader backup.ObjectReader
-	storage      storage.RestoreStorage
-	batchSize    int
-	request      *protos.RestoreSnapshotDataRequest
-	state        *protos.RestoreSnapshotDataTaskState
+	backupFactory  recoveryBackupFactory
+	backupReader   backup.ObjectReader
+	storageFactory func(string) (storage.RestoreStorage, error)
+	batchSize      int
+	request        *protos.RestoreSnapshotDataRequest
+	state          *protos.RestoreSnapshotDataTaskState
 }
 
 func (t *restoreSnapshotDataTask) Save() ([]byte, error) {
@@ -39,7 +41,10 @@ func (t *restoreSnapshotDataTask) Load(request, state []byte) error {
 	return proto.Unmarshal(state, t.state)
 }
 
-func (t *restoreSnapshotDataTask) GetMetadata(context.Context) (proto.Message, error) {
+func (t *restoreSnapshotDataTask) GetMetadata(
+	context.Context,
+) (proto.Message, error) {
+
 	return &empty.Empty{}, nil
 }
 
@@ -54,7 +59,9 @@ func (t *restoreSnapshotDataTask) readBackup(
 	var meta storage.SnapshotMeta
 
 	if t.backupReader == nil {
-		return meta, time.Time{}, nil, errors.NewNonRetriableErrorf("restore backup is not configured")
+		return meta, time.Time{}, nil, errors.NewNonRetriableErrorf(
+			"restore backup is not configured",
+		)
 	}
 
 	data, err := backup.ReadSnapshotMetaData(
@@ -69,7 +76,9 @@ func (t *restoreSnapshotDataTask) readBackup(
 	}
 
 	if uint64(len(data.ChunkIDs))*uint64(chunkSize) != data.Meta.Size {
-		return meta, time.Time{}, nil, errors.NewNonRetriableErrorf("invalid chunk count for %s", data.Meta.ID)
+		return meta, time.Time{}, nil, errors.NewNonRetriableErrorf(
+			"invalid chunk count for %s", data.Meta.ID,
+		)
 	}
 
 	m := data.Meta
@@ -100,17 +109,38 @@ func (t *restoreSnapshotDataTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
+	if t.request.RecoveryId == "" {
+		return errors.NewNonRetriableErrorf("recovery ID is required")
+	}
+
+	restoreStorage, err := t.storageFactory(t.request.RecoveryId)
+	if err != nil {
+		return err
+	}
+
 	if t.request.SnapshotId == "" {
 		return errors.NewNonRetriableErrorf("snapshot id is empty")
 	}
 
+	source, err := t.backupFactory(t.request.BackupSource)
+	if err != nil {
+		return err
+	}
+	t.backupReader = source
+
 	var chunks []string
-	shouldProceedRestoring, err := t.storage.RestoreSnapshot(ctx, t.request.SnapshotId, execCtx.GetTaskID(), func(ctx context.Context) (storage.SnapshotMeta, time.Time, error) {
+	readMetadata := func(
+		ctx context.Context,
+	) (storage.SnapshotMeta, time.Time, error) {
+
 		meta, at, chunkIDs, err := t.readBackup(ctx)
 		chunks = chunkIDs
-
 		return meta, at, err
-	})
+	}
+
+	shouldProceedRestoring, err := restoreStorage.RestoreSnapshot(
+		ctx, t.request.SnapshotId, execCtx.GetTaskID(), readMetadata,
+	)
 	if err != nil {
 		return err
 	}
@@ -119,7 +149,7 @@ func (t *restoreSnapshotDataTask) Run(
 		return nil
 	}
 
-	if err = t.storage.WriteRestoreChunkMap(
+	if err = restoreStorage.WriteRestoreChunkMap(
 		ctx,
 		t.request.SnapshotId,
 		execCtx.GetTaskID(),
@@ -129,18 +159,17 @@ func (t *restoreSnapshotDataTask) Run(
 		return err
 	}
 
-	return t.storage.SnapshotRestored(ctx, t.request.SnapshotId, execCtx.GetTaskID())
+	return restoreStorage.SnapshotRestored(
+		ctx, t.request.SnapshotId, execCtx.GetTaskID(),
+	)
 }
 
 func (t *restoreSnapshotDataTask) Cancel(
-	ctx context.Context,
-	execCtx tasks.ExecutionContext,
+	context.Context,
+	tasks.ExecutionContext,
 ) error {
 
-	return t.storage.CancelRestore(
-		ctx,
-		t.request.SnapshotId,
-		execCtx.GetTaskID(),
-		max(t.batchSize, 1),
-	)
+	// Temporary metadata belongs to the recovery and remains available for
+	// inspection even if an individual restore task fails or is cancelled.
+	return nil
 }

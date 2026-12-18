@@ -3,7 +3,6 @@ package dataplane
 import (
 	"fmt"
 
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
@@ -12,28 +11,15 @@ import (
 
 func RegisterSnapshotRecovery(
 	registry *tasks.Registry,
-	snapshotStorage storage.Storage,
-	backupStore *backup.S3,
+	syncStorage *storage.BackupSyncStorage,
+	backupFactory recoveryBackupFactory,
 	batchSize int,
 	scheduler tasks.Scheduler,
 	inflightLimit int,
 ) error {
 
-	restoreStorage, ok := snapshotStorage.(storage.RestoreStorage)
-
-	if !ok {
-		return fmt.Errorf("snapshot storage does not support recovery")
-	}
-
 	if batchSize <= 0 {
 		return fmt.Errorf("restore batch size must be positive")
-	}
-
-	masterStorage, ok := snapshotStorage.(storage.SnapshotsRestoreStorage)
-	if !ok {
-		return fmt.Errorf(
-			"snapshot storage must implement storage.SnapshotsRestoreStorage",
-		)
 	}
 
 	if inflightLimit <= 0 {
@@ -44,8 +30,18 @@ func RegisterSnapshotRecovery(
 		"dataplane.RestoreSnapshotsDataplaneData",
 		func() tasks.Task {
 			return &restoreSnapshotsDataplaneDataTask{
-				backup:        backupStore,
-				storage:       masterStorage,
+				backupFactory: backupFactory,
+				storageFactory: func(recoveryID string) (
+					storage.SnapshotsRestoreStorage, error,
+				) {
+
+					st, err := syncStorage.TemporaryStorage(recoveryID)
+					if err != nil {
+						return nil, err
+					}
+
+					return st.(storage.SnapshotsRestoreStorage), nil
+				},
 				scheduler:     scheduler,
 				batchSize:     batchSize,
 				inflightLimit: inflightLimit,
@@ -60,9 +56,19 @@ func RegisterSnapshotRecovery(
 		"dataplane.RestoreSnapshotDataTask",
 		func() tasks.Task {
 			return &restoreSnapshotDataTask{
-				backupReader: backupStore,
-				storage:      restoreStorage,
-				batchSize:    batchSize,
+				backupFactory: backupFactory,
+				storageFactory: func(recoveryID string) (
+					storage.RestoreStorage, error,
+				) {
+
+					st, err := syncStorage.TemporaryStorage(recoveryID)
+					if err != nil {
+						return nil, err
+					}
+
+					return st.(storage.RestoreStorage), nil
+				},
+				batchSize: batchSize,
 			}
 		},
 	)

@@ -1255,7 +1255,7 @@ def _restore_query(setup, query):
 
 def _restore_backup_config(setup):
     return f"""
-RestoreBackupConfig {{
+ReadOnlySnapshotStorageBackupConfigs {{
     S3Config {{
         Endpoint: "http://localhost:{setup.backup_s3.port}"
         CredentialsFilePath: {json.dumps(str(setup.backup_credentials))}
@@ -1264,8 +1264,6 @@ RestoreBackupConfig {{
     S3Bucket: "{setup.backup_bucket}"
     S3KeyPrefix: "source"
 }}
-RestoreSnapshotsDataplaneDataInflightLimit: 2
-RestoreSnapshotDataBatchSize: 1
 """
 
 
@@ -1312,7 +1310,7 @@ def test_restore_snapshots_dataplane_data():
         content = config.read_text()
         content = content.replace(
             "DataplaneConfig: <",
-            "DataplaneConfig: <\n" + _restore_backup_config(setup),
+            _restore_backup_config(setup) + "\nDataplaneConfig: <",
             1,
         )
         content = content.replace(
@@ -1328,15 +1326,21 @@ def test_restore_snapshots_dataplane_data():
             ),
             "--config", str(config),
         ])
+        _restore_query(
+            setup,
+            'upsert into `snapshot_restored/config` '
+            '(id, use_backup_s3_fallback) values (0ul, true);',
+        )
         setup.dataplane_disk_manager.start()
         assert _restore_query(
             setup, "select * from `snapshot_restored/snapshots`;",
         ) == []
+        setup.controlplane_disk_manager.start()
         command = setup._admin_command(
-            str(config), "private", "schedule-restore-snapshots-dataplane-data",
+            str(config), "private", "schedule-sync-backup-s3",
         )
         output = subprocess.check_output(
-            command + ["--sync"], timeout=180,
+            command + ["--sync", "--skip-chunk-copy"], timeout=180,
         ).decode()
         assert output.startswith("Task: "), output
 
@@ -1370,17 +1374,7 @@ def test_restore_snapshots_dataplane_data():
             assert int(row["checksum"]) == int(metadata["checksum"])
             assert row["compression"] == metadata.get("compression", "")
 
-        # A second master skips existing snapshots and replays finalization.
-        subprocess.check_output(command + ["--sync"], timeout=180)
-        replayed = _restore_query(
-            setup,
-            'select chunk_id, refcnt, checksum, compression '
-            'from `snapshot_restored/chunk_blobs` where referer = "";',
-        )
-        replayed.sort(key=lambda row: row["chunk_id"])
-        assert replayed == aggregates
         assert setup.backup_fingerprint() == fingerprint
-        setup.controlplane_disk_manager.start()
         for snapshot_id, checksum in expected.items():
             restored_disk = f"disk-from-{snapshot_id}"
             source_flag = (

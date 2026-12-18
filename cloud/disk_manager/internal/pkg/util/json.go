@@ -27,8 +27,6 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 var requestProtoByTaskType = map[string]func() proto.Message{
-	"dataplane.CopyBackupChunksToNormalS3":    func() proto.Message { return &dataplane_protos.CopyBackupChunksToNormalS3Request{} },
-	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message { return &dataplane_protos.RestoreBackupChunksToNormalS3Request{} },
 	"images.ExportImage": func() proto.Message {
 		return &api.ExportImageRequest{}
 	},
@@ -48,8 +46,8 @@ var requestProtoByTaskType = map[string]func() proto.Message{
 	"dataplane.ReplicateDisk":                       func() proto.Message { return &dataplane_protos.ReplicateDiskTaskRequest{} },
 	"dataplane.TransferFromSnapshotToDisk":          func() proto.Message { return &dataplane_protos.TransferFromSnapshotToDiskRequest{} },
 	"dataplane.TransferFromBackupToDisk":            func() proto.Message { return &dataplane_protos.TransferFromBackupToDiskRequest{} },
-	"dataplane.RestoreSnapshotDataTask":             func() proto.Message { return &dataplane_protos.RestoreSnapshotDataRequest{} },
 	"dataplane.ComputeSnapshotChecksum":             func() proto.Message { return &dataplane_protos.ComputeSnapshotChecksumRequest{} },
+	"dataplane.RestoreSnapshotDataTask":             func() proto.Message { return &dataplane_protos.RestoreSnapshotDataRequest{} },
 	"dataplane.DeleteSnapshot":                      func() proto.Message { return &dataplane_protos.DeleteSnapshotRequest{} },
 	"dataplane.DeleteSnapshotData":                  func() proto.Message { return &dataplane_protos.DeleteSnapshotDataRequest{} },
 	"dataplane.DeleteFilesystemSnapshot":            func() proto.Message { return &filesystem_snapshot_protos.DeleteFilesystemSnapshotRequest{} },
@@ -102,12 +100,18 @@ var requestProtoByTaskType = map[string]func() proto.Message{
 	"dataplane.RestoreSnapshotsDataplaneData": func() proto.Message {
 		return &dataplane_protos.RestoreSnapshotsDataplaneDataRequest{}
 	},
+	"dataplane.SyncBackupS3": func() proto.Message {
+		return &dataplane_protos.SyncBackupS3Request{}
+	},
+	"dataplane.CopyBackupChunksToNormalS3": func() proto.Message {
+		return &dataplane_protos.CopyBackupChunksToNormalS3Request{}
+	},
+	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message {
+		return &dataplane_protos.RestoreBackupChunksToNormalS3Request{}
+	},
 }
 
 var stateProtoByTaskType = map[string]func() proto.Message{
-	"dataplane.CopyBackupChunksToNormalS3":    func() proto.Message { return &dataplane_protos.CopyBackupChunksToNormalS3TaskState{} },
-	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message { return &dataplane_protos.RestoreBackupChunksToNormalS3TaskState{} },
-	"dataplane.RestoreSnapshotsDataplaneData": func() proto.Message { return &dataplane_protos.RestoreSnapshotsDataplaneDataTaskState{} },
 	"images.ExportImage": func() proto.Message {
 		return &images_protos.ExportImageTaskState{}
 	},
@@ -122,8 +126,8 @@ var stateProtoByTaskType = map[string]func() proto.Message{
 	"dataplane.ReplicateDisk":                       func() proto.Message { return &dataplane_protos.ReplicateDiskTaskState{} },
 	"dataplane.TransferFromSnapshotToDisk":          func() proto.Message { return &dataplane_protos.TransferFromSnapshotToDiskTaskState{} },
 	"dataplane.TransferFromBackupToDisk":            func() proto.Message { return &dataplane_protos.TransferFromBackupToDiskTaskState{} },
-	"dataplane.RestoreSnapshotDataTask":             func() proto.Message { return &dataplane_protos.RestoreSnapshotDataTaskState{} },
 	"dataplane.ComputeSnapshotChecksum":             func() proto.Message { return &dataplane_protos.ComputeSnapshotChecksumTaskState{} },
+	"dataplane.RestoreSnapshotDataTask":             func() proto.Message { return &dataplane_protos.RestoreSnapshotDataTaskState{} },
 	"dataplane.DeleteSnapshot":                      func() proto.Message { return &dataplane_protos.DeleteSnapshotTaskState{} },
 	"dataplane.DeleteSnapshotData":                  func() proto.Message { return &dataplane_protos.DeleteSnapshotDataTaskState{} },
 	"dataplane.DeleteFilesystemSnapshot":            func() proto.Message { return &filesystem_snapshot_protos.DeleteFilesystemSnapshotTaskState{} },
@@ -177,8 +181,18 @@ var stateProtoByTaskType = map[string]func() proto.Message{
 	"snapshots.DeleteSnapshot":                      func() proto.Message { return &snapshot_protos.DeleteSnapshotTaskState{} },
 	"dataplane.ScrubFilesystem":                     func() proto.Message { return &filesystem_scrubbing_protos.ScrubFilesystemTaskState{} },
 	"dataplane.RegularScrubFilesystems":             func() proto.Message { return &filesystem_scrubbing_protos.RegularScrubFilesystemsTaskState{} },
+	"dataplane.RestoreSnapshotsDataplaneData":       func() proto.Message { return &dataplane_protos.RestoreSnapshotsDataplaneDataTaskState{} },
 	"snapshots.ExportSnapshot": func() proto.Message {
 		return &snapshot_protos.ExportSnapshotTaskState{}
+	},
+	"dataplane.SyncBackupS3": func() proto.Message {
+		return &dataplane_protos.SyncBackupS3TaskState{}
+	},
+	"dataplane.CopyBackupChunksToNormalS3": func() proto.Message {
+		return &dataplane_protos.CopyBackupChunksToNormalS3TaskState{}
+	},
+	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message {
+		return &dataplane_protos.RestoreBackupChunksToNormalS3TaskState{}
 	},
 }
 

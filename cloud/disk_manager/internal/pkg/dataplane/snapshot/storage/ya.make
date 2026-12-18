@@ -2,6 +2,8 @@ GO_LIBRARY()
 
 SRCS(
     backup_chunks_copy.go
+    backup_sync_common.go
+    backup_sync_tables_import.go
     common.go
     factory.go
     restore.go

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package dataplane;
 
+import "cloud/disk_manager/internal/pkg/dataplane/backup/config/config.proto";
+
 import "cloud/disk_manager/internal/pkg/dataplane/protos/backup_source_kind.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
@@ -12,6 +14,8 @@ message RestoreSnapshotDataRequest {
     string DiskId = 1;
     string SnapshotId = 2;
     BackupSourceKind Kind = 3;
+    string RecoveryId = 4;
+    backup.ReadOnlySnapshotStorageBackupConfig BackupSource = 5;
 }
 
 message RestoreSnapshotDataTaskState {}

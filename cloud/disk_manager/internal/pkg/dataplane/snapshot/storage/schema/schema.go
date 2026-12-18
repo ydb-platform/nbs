@@ -172,15 +172,7 @@ func Create(
 		ctx,
 		config.GetStorageFolder(),
 		"chunk_map",
-		persistence.NewCreateTableDescription(
-			persistence.WithColumn("shard_id", persistence.Optional(persistence.TypeUint64)),
-			persistence.WithColumn("snapshot_id", persistence.Optional(persistence.TypeUTF8)),
-			persistence.WithColumn("chunk_index", persistence.Optional(persistence.TypeUint32)),
-			persistence.WithColumn("chunk_id", persistence.Optional(persistence.TypeUTF8)),
-			persistence.WithColumn("stored_in_s3", persistence.Optional(persistence.TypeBool)),
-			persistence.WithPrimaryKeyColumn("shard_id", "snapshot_id", "chunk_index"),
-			persistence.WithUniformPartitions(config.GetChunkMapTableShardCount()),
-		),
+		chunkMapTableDescription(config),
 		dropUnusedColumns,
 	)
 	if err != nil {
@@ -436,7 +428,6 @@ func createBackupTables(
 	if err != nil {
 		return err
 	}
-
 	logging.Info(ctx, "Created backup_chunk_queue table")
 
 	// Chunks queued for the follower or already copied there, whichever
@@ -484,7 +475,6 @@ func createBackupTables(
 	if err != nil {
 		return err
 	}
-
 	logging.Info(ctx, "Created backup_chunk_delete_queue table")
 
 	// Chunks that could not be copied to the follower: missing or corrupt
@@ -550,4 +540,34 @@ func dropBackupTables(
 	logging.Info(ctx, "Dropped backup_chunk_failures table")
 
 	return nil
+}
+
+func chunkMapTableDescription(
+	config *snapshot_config.SnapshotConfig,
+) persistence.CreateTableDescription {
+
+	return persistence.NewCreateTableDescription(
+		persistence.WithColumn(
+			"shard_id",
+			persistence.Optional(persistence.TypeUint64),
+		),
+		persistence.WithColumn(
+			"snapshot_id",
+			persistence.Optional(persistence.TypeUTF8),
+		),
+		persistence.WithColumn(
+			"chunk_index",
+			persistence.Optional(persistence.TypeUint32),
+		),
+		persistence.WithColumn(
+			"chunk_id",
+			persistence.Optional(persistence.TypeUTF8),
+		),
+		persistence.WithColumn(
+			"stored_in_s3",
+			persistence.Optional(persistence.TypeBool),
+		),
+		persistence.WithPrimaryKeyColumn("shard_id", "snapshot_id", "chunk_index"),
+		persistence.WithUniformPartitions(config.GetChunkMapTableShardCount()),
+	)
 }
