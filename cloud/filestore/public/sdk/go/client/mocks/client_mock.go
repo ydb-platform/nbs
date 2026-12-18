@@ -29,11 +29,10 @@ func (m *ClientInterfaceMock) CreateFileStore(
 	ctx context.Context,
 	fileSystemID string,
 	opts *nfs_client.CreateFileStoreOpts,
-) (*protos.TFileStore, error) {
+) error {
 
 	args := m.Called(ctx, fileSystemID, opts)
-	res, _ := args.Get(0).(*protos.TFileStore)
-	return res, args.Error(1)
+	return args.Error(0)
 }
 
 func (m *ClientInterfaceMock) AlterFileStore(

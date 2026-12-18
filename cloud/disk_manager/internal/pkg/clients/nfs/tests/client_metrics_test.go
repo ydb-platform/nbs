@@ -155,7 +155,7 @@ func TestClientCreateFileStoreSuccess(t *testing.T) {
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On("CreateFileStore", mock.Anything, "fs-1", mock.Anything).
-		Return(&protos.TFileStore{}, nil)
+		Return(nil)
 
 	c := newTestClient(nfsMock, registryMock)
 
@@ -447,7 +447,7 @@ func TestClientCreateFileStoreError(t *testing.T) {
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On("CreateFileStore", mock.Anything, "fs-1", mock.Anything).
-		Return(nil, testError)
+		Return(testError)
 
 	c := newTestClient(nfsMock, registryMock)
 
@@ -1033,7 +1033,7 @@ func TestClientCreateFileStoreWrappedError(t *testing.T) {
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On("CreateFileStore", mock.Anything, mock.Anything, mock.Anything).
-		Return(nil, testNfsClientError)
+		Return(testNfsClientError)
 
 	c := newTestClientWithMetricsMock(nfsMock, metricsMock)
 
@@ -1607,7 +1607,7 @@ func TestClientCreateFileStoreNonRetriableError(t *testing.T) {
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On("CreateFileStore", mock.Anything, mock.Anything, mock.Anything).
-		Return(nil, testNfsClientNonRetriableError)
+		Return(testNfsClientNonRetriableError)
 
 	c := newTestClientWithMetricsMock(nfsMock, metricsMock)
 

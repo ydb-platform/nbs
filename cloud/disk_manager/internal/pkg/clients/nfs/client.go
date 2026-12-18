@@ -224,7 +224,7 @@ func (c *client) Create(
 		return err
 	}
 
-	_, err = c.nfs.CreateFileStore(
+	err = c.nfs.CreateFileStore(
 		c.withFilestoreControlRequestsTimeout(ctx),
 		filesystemID,
 		&nfs_client.CreateFileStoreOpts{

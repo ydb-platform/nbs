@@ -17,7 +17,7 @@ type ClientInterface interface {
 		ctx context.Context,
 		fileSystemID string,
 		opts *CreateFileStoreOpts,
-	) (*protos.TFileStore, error)
+	) error
 
 	AlterFileStore(
 		ctx context.Context,

@@ -235,8 +235,7 @@ message TCreateFileStoreResponse
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
 
-    // FileStore information.
-    TFileStore FileStore = 2;
+    reserved 2;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

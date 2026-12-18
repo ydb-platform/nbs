@@ -178,7 +178,7 @@ func (client *Client) CreateFileStore(
 	ctx context.Context,
 	fileSystemID string,
 	opts *CreateFileStoreOpts,
-) (*protos.TFileStore, error) {
+) error {
 
 	req := &protos.TCreateFileStoreRequest{
 		FileSystemId: fileSystemID,
@@ -195,12 +195,8 @@ func (client *Client) CreateFileStore(
 		req.ShardCount = opts.ShardCount
 	}
 
-	resp, err := client.Impl.CreateFileStore(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.FileStore, nil
+	_, err := client.Impl.CreateFileStore(ctx, req)
+	return err
 }
 
 func (client *Client) AlterFileStore(
