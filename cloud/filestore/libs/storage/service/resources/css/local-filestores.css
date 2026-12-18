@@ -1,0 +1,44 @@
+/* Page style sets display: none for [hidden], which hides text from browser
+   search too. */
+table.local-filestores .local-filestore-cell[hidden='until-found'] {
+    display: block;
+    content-visibility: hidden;
+}
+
+table.local-filestores > tbody > tr.local-filestore-collapsed > td {
+    padding: 0;
+    border-width: 0;
+    border-top-style: hidden;
+}
+
+table.local-filestores tr.tablesorter-hasChildRow {
+    cursor: pointer;
+}
+
+table.local-filestores tr.tablesorter-hasChildRow >
+    td:first-child::after {
+    content: ' \25B8';
+}
+
+table.local-filestores tr.local-filestores-open >
+    td:first-child::after {
+    content: ' \25BE';
+}
+
+table.local-filestores > tbody > tr.tablesorter-childRow > td:first-child {
+    padding-left: 24px;
+}
+
+/* Main tablet of these shards runs on another node. */
+table.local-filestores > tbody > tr.local-main-missing > td {
+    color: #777;
+}
+
+/* Page script stripes rows on screen. */
+table.local-filestores > tbody > tr > td {
+    background-color: #fff;
+}
+
+table.local-filestores > tbody > tr.local-stripe > td {
+    background-color: #f2f2f2;
+}

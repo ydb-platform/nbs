@@ -280,6 +280,7 @@ void TStorageServiceState::RegisterLocalFileStore(
     ui64 tablet,
     ui32 generation,
     bool isShard,
+    const TString& mainFileSystemId,
     NProtoPrivate::TFileSystemConfig config)
 {
     // in case new instance registered before old unregistered or config was updated
@@ -299,6 +300,7 @@ void TStorageServiceState::RegisterLocalFileStore(
             tablet,
             generation,
             isShard,
+            mainFileSystemId,
             std::move(config)));
 }
 

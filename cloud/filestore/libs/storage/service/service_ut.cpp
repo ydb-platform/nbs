@@ -26,8 +26,10 @@
 #include <contrib/ydb/core/base/tablet_pipe.h>
 
 #include <contrib/ydb/library/actors/core/events.h>
+#include <contrib/ydb/library/actors/core/mon.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
+#include <library/cpp/monlib/service/mon_service_http_request.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -37,6 +39,24 @@ using namespace NKikimr;
 using namespace NMonitoring;
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// GET request with no parameters.
+struct TTestHttpRequest: IHttpRequest
+{
+    TCgiParameters Params;
+    THttpHeaders Headers;
+
+    const char* GetURI() const override { return ""; }
+    const char* GetPath() const override { return ""; }
+    const TCgiParameters& GetParams() const override { return Params; }
+    const TCgiParameters& GetPostParams() const override { return Params; }
+    TStringBuf GetPostContent() const override { return {}; }
+    HTTP_METHOD GetMethod() const override { return HTTP_METHOD_GET; }
+    const THttpHeaders& GetHeaders() const override { return Headers; }
+    TString GetRemoteAddr() const override { return {}; }
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -4903,6 +4923,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             1, // tablet id
             1, // generation
             false, // isShard
+            "test", // main filesystem id
             {});
 
         env.GetRuntime().AdvanceCurrentTime(TDuration::Seconds(15));
@@ -5002,6 +5023,41 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             requestCountWithoutLogDataOrErrorCounter->GetAtomic());
+    }
+
+    Y_UNIT_TEST(ShouldRenderLocalFileStoresOnMonPage)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        // Node runs main tablet with shard, and shard of filesystem whose
+        // main tablet is on another node.
+        service.RegisterLocalFileStore("fs", 1, 1, false, "fs", {});
+        service.RegisterLocalFileStore("fs_s1", 2, 1, true, "fs", {});
+        service.RegisterLocalFileStore("other_s1", 3, 1, true, "other", {});
+
+        TTestHttpRequest httpRequest;
+        TMonService2HttpRequest monRequest(
+            nullptr,   // out
+            &httpRequest,
+            nullptr,   // monService
+            nullptr,   // monPage
+            "",        // pathInfo
+            nullptr);  // parent
+        service.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<NMon::TEvHttpInfo>(monRequest));
+
+        // Page lists every local tablet and names missing main tablet.
+        auto response = service.RecvResponse<NMon::TEvHttpInfoRes>();
+        UNIT_ASSERT_STRING_CONTAINS(response->Answer, "fs_s1");
+        UNIT_ASSERT_STRING_CONTAINS(response->Answer, "other_s1");
+        UNIT_ASSERT_STRING_CONTAINS(
+            response->Answer,
+            "main tablet is not local");
     }
 
     Y_UNIT_TEST(ShouldUseThreeStageWriteAndTwoStageReadForHandlelessIO)

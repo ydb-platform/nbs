@@ -118,6 +118,7 @@ struct TEvService
         const ui64 TabletId;
         const ui64 Generation;
         const bool IsShard;
+        const TString MainFileSystemId;
         NProtoPrivate::TFileSystemConfig Config;
 
         TRegisterLocalFileStore(
@@ -125,11 +126,13 @@ struct TEvService
                 ui64 tablet,
                 ui64 generation,
                 bool isShard,
+                TString mainFileSystemId,
                 NProtoPrivate::TFileSystemConfig config)
             : FileStoreId(std::move(fileStoreId))
             , TabletId(tablet)
             , Generation(generation)
             , IsShard(isShard)
+            , MainFileSystemId(std::move(mainFileSystemId))
             , Config(std::move(config))
         {}
     };

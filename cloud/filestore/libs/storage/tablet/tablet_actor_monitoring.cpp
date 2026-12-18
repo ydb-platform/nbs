@@ -2,8 +2,10 @@
 
 #include <cloud/filestore/libs/diagnostics/config.h>
 #include <cloud/filestore/libs/storage/tablet/tablet_state.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/format.h>
+#include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/kikimr/tenant.h>
 #include <cloud/storage/core/libs/throttling/tablet_throttler.h>
 #include <cloud/storage/core/libs/viewer/tablet_monitoring.h>
@@ -18,8 +20,11 @@
 #include <util/generic/overloaded.h>
 #include <util/generic/xrange.h>
 #include <util/stream/str.h>
+#include <util/string/builder.h>
 #include <util/string/join.h>
 #include <util/system/hostname.h>
+
+#include <utility>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -38,6 +43,46 @@ enum class EAlertLevel
     WARNING,
     DANGER
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+TStringBuf FormatShardType(NProtoPrivate::TShardTopology::EShardType type)
+{
+    switch (type) {
+        case NProtoPrivate::TShardTopology::E_ORDINARY:
+            return "ordinary";
+        case NProtoPrivate::TShardTopology::E_FASTSHARD:
+            return "fast";
+        default:
+            return "unknown";
+    }
+}
+
+TString FormatShardRoles(ui32 roleMask)
+{
+    using NProtoPrivate::TShardTopology;
+
+    static constexpr std::pair<TShardTopology::EShardRole, TStringBuf> Roles[] = {
+        {TShardTopology::E_FILE, "file"},
+        {TShardTopology::E_DIRECTORY, "directory"},
+    };
+
+    TStringBuilder out;
+    for (const auto& [role, name]: Roles) {
+        if (!HasProtoFlag(roleMask, role)) {
+            continue;
+        }
+        if (out) {
+            out << "|";
+        }
+        out << name;
+    }
+
+    if (!out) {
+        return "none";
+    }
+    return out;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1175,14 +1220,16 @@ void TIndexTabletActor::RenderHttpInfo_OverviewTab(
                 << "&action=diagnostics'>Diagnostic Metrics</a>";
         }
 
-        const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
-        if (shardIds.size()) {
+        const auto& shards = GetFileSystem().GetShardTopology().GetShards();
+        if (shards.size()) {
             TAG(TH3) { out << "Shards"; }
             TABLE_SORTABLE_CLASS("table table-bordered") {
                 TABLEHEAD() {
                     TABLER() {
                         TABLEH() { out << "ShardNo"; }
                         TABLEH() { out << "FileSystemId"; }
+                        TABLEH() { out << "Type"; }
+                        TABLEH() { out << "Role"; }
                         TABLEH() { out << "UsedBytesCount"; }
                         TABLEH() { out << "UsedNodesCount"; }
                         TABLEH() { out << "FreeBytesCount"; }
@@ -1192,7 +1239,8 @@ void TIndexTabletActor::RenderHttpInfo_OverviewTab(
                 }
 
                 ui32 shardNo = 0;
-                for (const auto& shardId: shardIds) {
+                for (const auto& shard: shards) {
+                    const auto& shardId = shard.GetShardId();
                     NProtoPrivate::TShardStats ss;
                     if (shardNo < CachedAggregateStats.ShardStatsSize()) {
                         ss = CachedAggregateStats.GetShardStats(shardNo);
@@ -1204,6 +1252,8 @@ void TIndexTabletActor::RenderHttpInfo_OverviewTab(
                                 << "&Filesystem=" << shardId << "'>"
                                 << shardId << "</a>";
                         }
+                        TABLED() { out << FormatShardType(shard.GetType()); }
+                        TABLED() { out << FormatShardRoles(shard.GetRoleMask()); }
                         TABLED() {
                             out << ss.GetUsedBlocksCount() * GetBlockSize();
                         }

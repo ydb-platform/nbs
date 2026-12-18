@@ -254,6 +254,7 @@ void TStorageServiceActor::HandleRegisterLocalFileStore(
             msg->TabletId,
             msg->Generation,
             msg->IsShard,
+            msg->MainFileSystemId,
             std::move(msg->Config));
     }
 }
