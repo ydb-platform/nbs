@@ -1,7 +1,7 @@
 LIBRARY(filestore-libs-storage-testlib)
 
 SRCS(
-    compaction_compressor.cpp
+    compressed_blobs.cpp
     helpers.cpp
     service_client.cpp
     ss_proxy_client.cpp

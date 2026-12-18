@@ -127,6 +127,7 @@ struct TCompactionBlob
 {
     TPartialBlobId BlobId;
     TVector<TBlockDataRef> Blocks;
+    std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
 
     TCompactionBlob() = default;
 

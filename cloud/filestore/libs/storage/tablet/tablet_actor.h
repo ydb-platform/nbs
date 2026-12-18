@@ -51,14 +51,6 @@
 
 #include <atomic>
 
-namespace NBlockCodecs {
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct ICodec;
-
-}   // namespace NBlockCodecs
-
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -245,8 +237,6 @@ private:
 
     ui32 BackpressureErrorCount = 0;
     TInstant BackpressurePeriodStart;
-
-    const NBlockCodecs::ICodec* BlobCodec;
 
     TVector<ui32> RangesWithEmptyCompactionScore;
 
