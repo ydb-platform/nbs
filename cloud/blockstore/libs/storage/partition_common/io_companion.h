@@ -1,6 +1,7 @@
 #pragma once
 
 #include "blob_compressor.h"
+#include "blob_error.h"
 
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
@@ -56,9 +57,9 @@ private:
 
     TPartitionChannelsState& ChannelsState;
 
-    ui32 WriteBlobErrorCount = 0;
-
-    ui32 ReadBlobErrorCount = 0;
+    TBlobErrorCounter WriteBlobErrors;
+    TBlobErrorCounter ReadBlobErrors;
+    TBlobErrorCounter PatchBlobErrors;
 
     TLogTitle& LogTitle;
 

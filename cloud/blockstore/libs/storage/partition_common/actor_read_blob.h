@@ -57,7 +57,7 @@ private:
     TInstant RequestSent;
     TInstant ResponseReceived;
 
-    bool DeadlineSeen = false;
+    std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
 
 public:
     TReadBlobActor(

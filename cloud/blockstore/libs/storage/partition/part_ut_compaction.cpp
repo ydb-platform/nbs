@@ -1480,7 +1480,9 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 ->Val());
     }
 
-    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    void DoTestOnlyKillTabletOnBlobStoragePatchErrors(
+        ui32 maxPatchBlobErrors,
+        NKikimrProto::EReplyStatus finalStatus)
     {
         const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
 
@@ -1492,6 +1494,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         config.SetCompactionGarbageThreshold(999);
         config.SetCompactionRangeGarbageThreshold(999);
         config.SetMaxIORequestsInFlight(1);
+        config.SetMaxPatchBlobErrorsBeforeSuicide(maxPatchBlobErrors);
         auto runtime = PrepareTestActorRuntime(config, MaxPartitionBlocksCount);
 
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
@@ -1506,9 +1509,13 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 2);
         partition.WriteBlocks(TBlockRange32::WithLength(0, 256), 3);
 
+        constexpr ui32 statusFlags = NKikimrBlobStorage::StatusIsValid |
+                                     NKikimrBlobStorage::StatusDiskSpaceCyan;
+        constexpr float freeSpaceShare = 0.25f;
+
         UNIT_ASSERT_VALUES_EQUAL(0, contractViolationErrors->Val());
         ui64 expectedContractViolationErrors = 0;
-        bool blobStorageError = false;
+        auto patchStatus = NKikimrProto::OK;
         bool suicideHappened = false;
         ui32 patchRequests = 0;
         ui32 patchResponses = 0;
@@ -1524,12 +1531,11 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 // An OK status with an invalid blob id violates the contract.
                 auto response =
                     std::make_unique<TEvBlobStorage::TEvPatchResult>(
-                        blobStorageError ? NKikimrProto::ERROR
-                                         : NKikimrProto::OK,
+                        patchStatus,
                         TLogoBlobID(),
-                        0,
+                        statusFlags,
                         TGroupId::FromValue(0),
-                        0);
+                        freeSpaceShare);
                 runtime->Schedule(
                     new IEventHandle(
                         ev->Sender,
@@ -1551,7 +1557,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         UNIT_ASSERT(HasError(msg->GetError()));
                         UNIT_ASSERT(
                             msg->ErrorSource ==
-                            (blobStorageError
+                            (patchStatus != NKikimrProto::OK
                                  ? EErrorSource::BlobStorage
                                  : EErrorSource::ContractViolation));
                         ++patchResponses;
@@ -1561,9 +1567,15 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         const auto* msg = ev->Get<
                             TEvPartitionCommonPrivate::TEvPatchBlobCompleted>();
                         UNIT_ASSERT(HasError(msg->GetError()));
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            statusFlags,
+                            msg->StorageStatusFlags.Raw);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            freeSpaceShare,
+                            msg->ApproximateFreeSpaceShare);
                         UNIT_ASSERT(
                             msg->ErrorSource ==
-                            (blobStorageError
+                            (patchStatus != NKikimrProto::OK
                                  ? EErrorSource::BlobStorage
                                  : EErrorSource::ContractViolation));
                         ++patchCompletions;
@@ -1582,23 +1594,50 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 return TTestActorRuntime::DefaultObserverFunc(ev);
             });
 
-        for (ui32 i = 0; i < 3; ++i) {
+        ui32 expectedRequests = 0;
+        auto failPatch =
+            [&](NKikimrProto::EReplyStatus status, bool expectRestart)
+        {
+            patchStatus = status;
             partition.SendCompactionRequest();
             auto response = partition.RecvCompactionResponse();
             UNIT_ASSERT(FAILED(response->GetStatus()));
-            UNIT_ASSERT(!suicideHappened);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchRequests);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchResponses);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchCompletions);
+            ++expectedRequests;
+            UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchRequests);
+            UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchCompletions);
+            UNIT_ASSERT_VALUES_EQUAL(expectRestart, suicideHappened);
+            if (!expectRestart) {
+                UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchResponses);
+            }
+        };
+
+        for (ui32 i = 0; i <= maxPatchBlobErrors; ++i) {
+            failPatch(NKikimrProto::OK, false);
+        }
+        if (finalStatus == NKikimrProto::ERROR) {
+            for (ui32 i = 1; i < maxPatchBlobErrors; ++i) {
+                failPatch(NKikimrProto::ERROR, false);
+            }
         }
 
-        blobStorageError = true;
-        partition.SendCompactionRequest();
-        auto response = partition.RecvCompactionResponse();
-        UNIT_ASSERT(FAILED(response->GetStatus()));
-        UNIT_ASSERT_VALUES_EQUAL(4, patchRequests);
-        UNIT_ASSERT_VALUES_EQUAL(4, patchCompletions);
-        UNIT_ASSERT(suicideHappened);
+        // A full group must neither advance nor reset the error count.
+        failPatch(NKikimrProto::OUT_OF_SPACE, false);
+        failPatch(finalStatus, true);
+    }
+
+    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(1, NKikimrProto::ERROR);
+    }
+
+    Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxPatchBlobErrorsHappen)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(5, NKikimrProto::ERROR);
+    }
+
+    Y_UNIT_TEST(ShouldRestartImmediatelyOnBlockedPatchBlob)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(5, NKikimrProto::BLOCKED);
     }
 
     Y_UNIT_TEST(WritingBlobsInsteadOfPatchingIfDiffIsGreaterThanThreshold)

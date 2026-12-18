@@ -54,6 +54,7 @@ private:
 
     TInstant RequestSent;
     TInstant ResponseReceived;
+    std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
     TStorageStatusFlags StorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
     TVector<ui32> BlockChecksums;
@@ -239,6 +240,7 @@ void TWriteBlobActor::NotifyCompleted(
             ResponseReceived - RequestSent,
             BSGroupOperationId);
     request->ErrorSource = response.ErrorSource;
+    request->BlobStorageStatus = BlobStorageStatus;
 
     NCloud::Send(ctx, TabletActorId, std::move(request));
 }
@@ -311,6 +313,7 @@ void TWriteBlobActor::HandlePutResult(
     ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     if (msg->Status != NKikimrProto::OK) {
+        BlobStorageStatus = msg->Status;
         ReplyError(ctx, *msg, msg->ErrorReason, EErrorSource::BlobStorage);
         return;
     }
@@ -471,18 +474,21 @@ void TIOCompanion::HandleWriteBlobCompleted(
             FormatError(msg->GetError()).c_str());
 
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
-            ++WriteBlobErrorCount >=
-                Config->GetMaxWriteBlobErrorsBeforeSuicide())
+            WriteBlobErrors.RegisterError(
+                msg->BlobStorageStatus,
+                msg->StorageStatusFlags,
+                Config->GetMaxWriteBlobErrorsBeforeSuicide()))
         {
             ReportTabletBSFailure(
                 PartitionConfig.GetDiskId(),
                 PartitionConfig.GetCloudId(),
                 PartitionConfig.GetFolderId(),
-                TStringBuilder()
-                    << "Stop tablet because of too many WriteBlob errors"
-                    << FormatError(msg->GetError()),
-                {{"actor", ev->Sender.ToString()},
-                 {"group", groupId}});
+                TStringBuilder() << "Stop tablet because of "
+                                 << GetBlobErrorRestartReason(
+                                        "WriteBlob",
+                                        msg->BlobStorageStatus)
+                                 << ": " << FormatError(msg->GetError()),
+                {{"actor", ev->Sender.ToString()}, {"group", groupId}});
             Client.Poison(ctx);
             return;
         }

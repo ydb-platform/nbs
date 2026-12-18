@@ -213,10 +213,7 @@ void TReadBlobActor::NotifyCompleted(
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
     request->IsBackgroundRequest = Request->IsBackgroundRequest;
-
-    if (DeadlineSeen) {
-        request->DeadlineSeen = true;
-    }
+    request->BlobStorageStatus = BlobStorageStatus;
 
     NCloud::Send(ctx, PartitionActorId, std::move(request));
 }
@@ -267,10 +264,6 @@ void TReadBlobActor::ReplyError(
         PartitionTabletId,
         FormatError(error).data(),
         response ? response->Print(false).data() : "");
-
-    if (response && response->Status == NKikimrProto::DEADLINE) {
-        DeadlineSeen = true;
-    }
 
     auto reply = std::make_unique<TResponse>(std::move(error));
     reply->ErrorSource = errorSource;
@@ -520,6 +513,7 @@ void TReadBlobActor::HandleGetResult(
     RequestInfo->CallContext->LWOrbit = std::move(msg->Orbit);
 
     if (msg->Status != NKikimrProto::OK) {
+        BlobStorageStatus = msg->Status;
         ReplyError(ctx, msg->ErrorReason, EErrorSource::BlobStorage, msg);
         return;
     }
@@ -593,6 +587,7 @@ void TReadBlobActor::HandleGetResult(
 
         for (auto& response: responsesToProcess) {
             if (response.Status != NKikimrProto::OK) {
+                BlobStorageStatus = response.Status;
                 ReplyError(
                     ctx,
                     "TEvBlobStorage::TEvGet failed: read error",
