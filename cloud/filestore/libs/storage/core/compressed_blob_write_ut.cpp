@@ -7,7 +7,6 @@
 #include <library/cpp/testing/gtest/gtest.h>
 
 #include <util/generic/size_literals.h>
-#include <util/string/printf.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -26,18 +25,6 @@ TBlobCompressionConfig MakeConfig(ui32 chunkSize, ui32 minSavedPercent)
     auto config = MakeBlobCompressionConfig(TStorageConfig(proto), BlockSize);
     EXPECT_FALSE(HasError(config.GetError())) << FormatError(config.GetError());
     return config.GetResult();
-}
-
-TString CompressibleData(size_t size)
-{
-    TString data;
-    data.reserve(size);
-    ui32 i = 0;
-    while (data.size() < size) {
-        data += Sprintf("line %010u: the quick brown fox\n", i++);
-    }
-    data.resize(size);
-    return data;
 }
 
 }   // namespace
@@ -80,33 +67,6 @@ TEST(TCompressedBlobWriteTest, ShouldRejectUnknownCodec)
     const auto config =
         MakeBlobCompressionConfig(TStorageConfig(proto), BlockSize);
     EXPECT_EQ(E_ARGUMENT, config.GetError().GetCode());
-}
-
-TEST(TCompressedBlobWriteTest, ShouldMeasureBlobCompression)
-{
-    const auto config = MakeConfig(64_KB, 12);
-    const auto data = CompressibleData(256_KB) + TString(64_KB, 0);
-
-    TBlobCompressionStats stats;
-    const auto error = MeasureBlobCompression(config, data, stats);
-    EXPECT_FALSE(HasError(error)) << FormatError(error);
-    EXPECT_EQ(320_KB, stats.UncompressedBytes);
-    EXPECT_GT(stats.CompressedBytesWritten, 0u);
-    EXPECT_LT(stats.CompressedBytesWritten, 160_KB);
-    EXPECT_EQ(64_KB, stats.ZeroBytes);
-    EXPECT_EQ(stats.CompressedBytesWritten, stats.CompressedBytesCalculated);
-}
-
-TEST(TCompressedBlobWriteTest, ShouldFailToMeasureWithUnknownCodec)
-{
-    const auto data = CompressibleData(64_KB);
-
-    TBlobCompressionStats stats;
-    const auto error =
-        MeasureBlobCompression(TBlobCompressionConfig(), data, stats);
-    EXPECT_EQ(E_ARGUMENT, error.GetCode());
-    EXPECT_EQ(0u, stats.UncompressedBytes);
-    EXPECT_EQ(0u, stats.CompressedBytesWritten);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

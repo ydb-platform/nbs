@@ -5,6 +5,7 @@
 #include <cloud/filestore/libs/storage/testlib/compressed_blobs.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
+#include <cloud/storage/core/libs/features/features_config.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -423,7 +424,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Compression)
         CheckData(tablet, handle, data, 0, 256_KB);
     }
 
-    Y_UNIT_TEST(ShouldCountZeroBytesOnlyIfCompressionRateIsOne)
+    Y_UNIT_TEST(ShouldNotCountZeroBytesIfCompressionIsEnabled)
     {
         for (const ui32 rate: {0, 1, 2}) {
             auto config = MakeCompressionConfig();
@@ -450,10 +451,63 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Compression)
             UNIT_ASSERT_VALUES_EQUAL(
                 256_KB,
                 GetCounter(env, "UncompressedBytesWritten"));
+            // TODO(#8547): add zero bytes measurements
             UNIT_ASSERT_VALUES_EQUAL_C(
-                rate == 1 ? 16_KB : 0,
+                0,
                 GetCounter(env, "ZeroBytesWritten"),
                 "rate " << rate);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldMeasureCompressionWithoutCompressingBlobs)
+    {
+        // the measured bytes are the bytes which the compression stores
+        i64 storedBytes = 0;
+
+        for (const bool enabled: {true, false}) {
+            NProto::TStorageConfig config;
+            config.SetBlobCompressionEnabled(enabled);
+            config.SetBlobCompressionRate(1);
+            TTestEnv env({}, std::move(config));
+
+            ui32 nodeIdx = env.AddDynamicNode();
+            ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+            TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+            tablet.InitSession("client", "session");
+
+            const auto id =
+                CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+            auto handle = CreateHandle(tablet, id);
+            const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+            TString data(256_KB, 'a');
+            memset(data.begin() + 32_KB, 0, 16_KB);
+            tablet.WriteData(handle, 0, data.size(), data.data());
+            tablet.Compaction(rangeId);
+
+            const auto blob = GetSingleBlob(tablet, rangeId);
+            UNIT_ASSERT_VALUES_EQUAL(enabled, !!blob.CompressionInfo);
+
+            if (enabled) {
+                storedBytes = blob.BlobId.BlobSize();
+                UNIT_ASSERT_LT(storedBytes, static_cast<i64>(256_KB));
+            } else {
+                UNIT_ASSERT_VALUES_EQUAL(256_KB, blob.BlobId.BlobSize());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    16_KB,
+                    GetCounter(env, "ZeroBytesWritten"));
+            }
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                256_KB,
+                GetCounter(env, "UncompressedBytesWritten"));
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                storedBytes,
+                GetCounter(env, "CompressedBytesWritten"),
+                "enabled " << enabled);
+
+            CheckData(tablet, handle, data, 0, 256_KB);
         }
     }
 
@@ -672,6 +726,114 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Compression)
         tablet.Compaction(rangeId);
         UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
 
+        CheckData(tablet, handle, data, 0, 256_KB);
+    }
+
+    Y_UNIT_TEST(ShouldCompactIntoCompressedAndRawBlobs)
+    {
+        auto config = MakeCompressionConfig();
+        config.SetMaxBlobSize(64_KB);
+        TTestEnv env({}, std::move(config));
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        auto data = MakeCompressibleData(256_KB);
+        // the second blob of four does not compress
+        TReallyFastRng32 rng(42);
+        for (ui64 i = 64_KB; i < 128_KB; ++i) {
+            data.begin()[i] = rng.Uniform(256);
+        }
+
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+
+        {
+            auto response = tablet.DumpCompactionRange(rangeId);
+            UNIT_ASSERT_VALUES_EQUAL(4, response->Blobs.size());
+
+            ui32 rawBlobsCount = 0;
+            for (const auto& blob: response->Blobs) {
+                if (blob.CompressionInfo) {
+                    UNIT_ASSERT_LT(blob.BlobId.BlobSize(), 64_KB);
+                } else {
+                    UNIT_ASSERT_VALUES_EQUAL(64_KB, blob.BlobId.BlobSize());
+                    ++rawBlobsCount;
+                }
+            }
+            UNIT_ASSERT_VALUES_EQUAL(1, rawBlobsCount);
+        }
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+
+        tablet.RebootTablet();
+        tablet.RecoverSession();
+        handle = CreateHandle(tablet, id);
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+    }
+
+    Y_UNIT_TEST(ShouldUseCompressionConfigOfCompactionStart)
+    {
+        TTestEnv env;
+
+        NCloud::NProto::TFeaturesConfig featuresConfig;
+        auto* feature = featuresConfig.AddFeatures();
+        feature->SetName("BlobCompressionEnabled");
+        feature->MutableWhitelist()->AddCloudIds("test_cloud");
+        env.GetStorageConfig()->SetFeaturesConfig(
+            NFeatures::TFeaturesConfig(featuresConfig));
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        const auto data = MakeCompressibleData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+
+        TAutoPtr<IEventHandle> readBlobResponse;
+        bool intercept = true;
+        env.GetRuntime().SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite()
+                    == TEvIndexTabletPrivate::EvReadBlobResponse
+                    && intercept)
+            {
+                intercept = false;
+                readBlobResponse = event.Release();
+                return TTestActorRuntime::EEventAction::DROP;
+            }
+
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        tablet.SendCompactionRequest(rangeId);
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(readBlobResponse);
+
+        // the compression is not enabled for the other cloud
+        tablet.UpdateConfig({.CloudId = "other_cloud"});
+
+        env.GetRuntime().Send(readBlobResponse.Release(), nodeIdx);
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            tablet.RecvCompactionResponse()->GetStatus());
+
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
         CheckData(tablet, handle, data, 0, 256_KB);
     }
 

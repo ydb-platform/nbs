@@ -44,6 +44,45 @@ TVector<ui32> GetSplitByNodeSizes(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TCompactionCompression
+{
+    TBlobCompressionConfig Config;
+    // blobs are stored compressed, otherwise the compression is only measured
+    bool Enabled = false;
+    ui32 MeasureRate = 0;
+    ui32 MinBlobSize = 0;
+};
+
+std::optional<TCompactionCompression> MakeCompactionCompression(
+    const TActorContext& ctx,
+    const TString& logTag,
+    const TStorageConfig& config,
+    ui32 blockSize)
+{
+    if (!config.GetBlobCompressionEnabled()
+            && !config.GetBlobCompressionRate())
+    {
+        return std::nullopt;
+    }
+
+    auto compressionConfig = MakeBlobCompressionConfig(config, blockSize);
+    if (HasError(compressionConfig)) {
+        LOG_WARN(ctx, TFileStoreComponents::TABLET,
+            "%s Compaction: blobs are not compressed: %s",
+            logTag.c_str(),
+            FormatError(compressionConfig.GetError()).c_str());
+        return std::nullopt;
+    }
+
+    return TCompactionCompression{
+        .Config = compressionConfig.ExtractResult(),
+        .Enabled = config.GetBlobCompressionEnabled(),
+        .MeasureRate = config.GetBlobCompressionRate(),
+        .MinBlobSize = config.GetBlobCompressionMinBlobSize()};
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TCompactionActor final
     : public TActorBootstrapped<TCompactionActor>
 {
@@ -59,11 +98,7 @@ private:
 
     TVector<TMixedBlobMeta> SrcBlobs;
     TVector<TCompactionBlob> DstBlobs;
-    // by index of a dst blob, null for a blob which is written raw
-    TVector<std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>>
-        DstBlobCompressionInfos;
-    const TStorageConfigPtr Config;
-    std::optional<TBlobCompressionConfig> CompressionConfig;
+    const std::optional<TCompactionCompression> Compression;
     TBlobCompressionStats CompressionStats;
     ui32 OperationSize = 0;
 
@@ -85,7 +120,7 @@ public:
         IProfileLogPtr profileLog,
         TVector<TMixedBlobMeta> srcBlobs,
         TVector<TCompactionBlob> dstBlobs,
-        TStorageConfigPtr config,
+        std::optional<TCompactionCompression> compression,
         NProto::TProfileLogRequestInfo profileLogRequest);
 
     void Bootstrap(const TActorContext& ctx);
@@ -98,16 +133,11 @@ private:
         const TEvIndexTabletPrivate::TEvReadBlobResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    void InitCompression(const TActorContext& ctx);
-
     void WriteBlob(const TActorContext& ctx);
     void CompressBlob(
         const TActorContext& ctx,
-        size_t blobIndex,
+        TCompactionBlob& blob,
         TString& blobContent);
-    void MeasureCompression(
-        const TActorContext& ctx,
-        const TString& blobContent);
     void HandleWriteBlobResponse(
         const TEvIndexTabletPrivate::TEvWriteBlobResponse::TPtr& ev,
         const TActorContext& ctx);
@@ -139,7 +169,7 @@ TCompactionActor::TCompactionActor(
         IProfileLogPtr profileLog,
         TVector<TMixedBlobMeta> srcBlobs,
         TVector<TCompactionBlob> dstBlobs,
-        TStorageConfigPtr config,
+        std::optional<TCompactionCompression> compression,
         NProto::TProfileLogRequestInfo profileLogRequest)
     : LogTag(std::move(logTag))
     , FileSystemId(std::move(fileSystemId))
@@ -151,8 +181,7 @@ TCompactionActor::TCompactionActor(
     , ProfileLog(std::move(profileLog))
     , SrcBlobs(std::move(srcBlobs))
     , DstBlobs(std::move(dstBlobs))
-    , DstBlobCompressionInfos(DstBlobs.size())
-    , Config(std::move(config))
+    , Compression(std::move(compression))
     , ProfileLogRequest(std::move(profileLogRequest))
 {
     for (const auto& b: SrcBlobs) {
@@ -172,7 +201,6 @@ void TCompactionActor::Bootstrap(const TActorContext& ctx)
     AddBlobsInfo(BlockSize, SrcBlobs, ProfileLogRequest);
 
     if (DstBlobs) {
-        InitCompression(ctx);
         ReadBlob(ctx);
 
         if (!RequestsInFlight) {
@@ -181,26 +209,6 @@ void TCompactionActor::Bootstrap(const TActorContext& ctx)
     } else {
         AddBlob(ctx);
     }
-}
-
-void TCompactionActor::InitCompression(const TActorContext& ctx)
-{
-    if (!Config->GetBlobCompressionEnabled()
-            && !Config->GetBlobCompressionRate())
-    {
-        return;
-    }
-
-    auto config = MakeBlobCompressionConfig(*Config, BlockSize);
-    if (HasError(config)) {
-        LOG_WARN(ctx, TFileStoreComponents::TABLET_WORKER,
-            "%s Compaction: blobs are not compressed: %s",
-            LogTag.c_str(),
-            FormatError(config.GetError()).c_str());
-        return;
-    }
-
-    CompressionConfig = config.ExtractResult();
 }
 
 void TCompactionActor::ReadBlob(const TActorContext& ctx)
@@ -262,8 +270,7 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
         RequestInfo->CallContext);
     request->Mode = TEvIndexTabletPrivate::EWriteBlobMode::Compaction;
 
-    for (size_t i = 0; i < DstBlobs.size(); ++i) {
-        auto& blob = DstBlobs[i];
+    for (auto& blob: DstBlobs) {
         TString blobContent(Reserve(BlockSize * blob.Blocks.size()));
 
         for (const auto& block: blob.Blocks) {
@@ -271,17 +278,12 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
             blobContent.append(buffer->GetBlock(block.BlobOffset));
         }
 
-        if (CompressionConfig
-                && blobContent.size()
-                    >= Config->GetBlobCompressionMinBlobSize())
-        {
-            if (Config->GetBlobCompressionEnabled()) {
-                CompressBlob(ctx, i, blobContent);
-            } else if (blob.BlobId.GetHash()
-                    % Config->GetBlobCompressionRate() == 0)
-            {
-                // TODO(#8547): split measurements and real compression
-                MeasureCompression(ctx, blobContent);
+        if (Compression && blobContent.size() >= Compression->MinBlobSize) {
+            // TODO(#8547): split measurements and real compression
+            const bool measured = Compression->MeasureRate
+                && blob.BlobId.GetHash() % Compression->MeasureRate == 0;
+            if (Compression->Enabled || measured) {
+                CompressBlob(ctx, blob, blobContent);
             }
         }
 
@@ -294,11 +296,10 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
 
 void TCompactionActor::CompressBlob(
     const TActorContext& ctx,
-    size_t blobIndex,
+    TCompactionBlob& blob,
     TString& blobContent)
 {
-    auto& blob = DstBlobs[blobIndex];
-    const auto& config = *CompressionConfig;
+    const auto& config = Compression->Config;
     const auto chunkSize = static_cast<ui32>(config.ChunkSize);
 
     const auto minSavingsPercent = static_cast<ui32>(config.MinSavingsPercent);
@@ -339,6 +340,11 @@ void TCompactionActor::CompressBlob(
     CompressionStats.CompressedBytesWritten +=
         keepCompressed ? compressed.Content.size() : blobContent.size();
     CompressionStats.CompressedBytesCalculated += calculatedSize;
+
+    if (!Compression->Enabled) {
+        CompressionStats.ZeroBytes += Count(blobContent, '\0');
+        return;
+    }
     // TODO(#8547): add zero bytes measurements
 
     if (!keepCompressed) {
@@ -354,25 +360,9 @@ void TCompactionActor::CompressBlob(
         blobContent.size(),
         blob.BlobId.Cookie(),
         blob.BlobId.PartId());
-    DstBlobCompressionInfos[blobIndex] =
+    blob.CompressionInfo =
         std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
             std::move(compressed.Info));
-}
-
-void TCompactionActor::MeasureCompression(
-    const TActorContext& ctx,
-    const TString& blobContent)
-{
-    const auto error = MeasureBlobCompression(
-        *CompressionConfig,
-        blobContent,
-        CompressionStats);
-    if (HasError(error)) {
-        LOG_ERROR(ctx, TFileStoreComponents::TABLET_WORKER,
-            "%s Compaction: blob compression is not measured: %s",
-            LogTag.c_str(),
-            FormatError(error).c_str());
-    }
 }
 
 void TCompactionActor::HandleWriteBlobResponse(
@@ -397,8 +387,7 @@ void TCompactionActor::AddBlob(const TActorContext& ctx)
     request->Mode = EAddBlobMode::Compaction;
     request->SrcBlobs = std::move(SrcBlobs);
 
-    for (size_t i = 0; i < DstBlobs.size(); ++i) {
-        const auto& blob = DstBlobs[i];
+    for (auto& blob: DstBlobs) {
         TVector<TBlock> blocks(Reserve(blob.Blocks.size()));
         for (const auto& block: blob.Blocks) {
             blocks.emplace_back(block);
@@ -407,7 +396,7 @@ void TCompactionActor::AddBlob(const TActorContext& ctx)
         request->MixedBlobs.emplace_back(
             blob.BlobId,
             std::move(blocks),
-            std::move(DstBlobCompressionInfos[i]));
+            std::move(blob.CompressionInfo));
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));
@@ -994,7 +983,7 @@ void TIndexTabletActor::CompleteTx_Compaction(
         ProfileLog,
         std::move(args.CompactionBlobs),
         std::move(dstBlobs),
-        Config,
+        MakeCompactionCompression(ctx, LogTag, *Config, GetBlockSize()),
         std::move(args.ProfileLogRequest));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
