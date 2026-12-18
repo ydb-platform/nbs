@@ -1,4 +1,5 @@
 import pytest
+import socket
 
 import cloud.storage.core.tools.testing.fio.lib as fio
 
@@ -20,6 +21,10 @@ ALIGNED_TESTS = fio.generate_tests(
 
 @pytest.mark.parametrize("name", ALIGNED_TESTS.keys())
 def test_fio_aligned(name):
+    for index, iface in socket.if_nameindex():
+        print("network interface name: ", iface)
+
+
     mount_dir = get_filestore_mount_path()
     file_name = fio.get_file_name(mount_dir, name)
 
