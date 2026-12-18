@@ -17,8 +17,10 @@ struct TCreateRootKmsClientParams
     TDuration RequestTimeout;
 };
 
+// Reports ExpireTs of the client certificate if |monitoring| is set.
 IRootKmsClientPtr CreateRootKmsClient(
     ILoggingServicePtr logging,
+    IMonitoringServicePtr monitoring,
     TCreateRootKmsClientParams params);
 
 }   // namespace NCloud::NBlockStore
