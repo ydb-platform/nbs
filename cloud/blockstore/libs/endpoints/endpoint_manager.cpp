@@ -9,6 +9,7 @@
 #include <cloud/blockstore/libs/client/metric.h>
 #include <cloud/blockstore/libs/client/session.h>
 #include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/common/volume_error.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/nbd/device.h>
@@ -28,8 +29,6 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/endpoints/iface/endpoints.h>
 #include <cloud/storage/core/protos/error.pb.h>
-
-#include <contrib/ydb/core/protos/flat_tx_scheme.pb.h>
 
 #include <util/generic/guid.h>
 #include <util/generic/hash.h>
@@ -1177,10 +1176,7 @@ NProto::TStopEndpointResponse TEndpointManager::StopEndpointFallback(
     const auto& removeClientResponse = Executor->WaitFor(removeClientFuture);
     const auto& error = removeClientResponse.GetError();
 
-    if (HasError(error) &&
-        error.GetCode() !=
-            MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist))
-    {
+    if (HasError(error) && !NStorage::IsNotFoundSchemeShardError(error)) {
         return TErrorResponse(removeClientResponse.GetError());
     }
 
@@ -1967,9 +1963,7 @@ void TEndpointManager::HandleRestoredEndpoint(
     if (HasError(error)) {
         STORAGE_ERROR("Failed to start endpoint " << socketPath.Quote()
             << ", error:" << FormatError(error));
-        if (error.GetCode() ==
-            MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist))
-        {
+        if (NStorage::IsNotFoundSchemeShardError(error)) {
             STORAGE_INFO(
                 "Remove endpoint for non-existing volume. endpoint id: "
                 << endpointId.Quote());

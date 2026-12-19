@@ -3,13 +3,14 @@
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/common/volume_error.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
-#include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
 #include <cloud/blockstore/libs/service/service.h>
+#include <cloud/blockstore/libs/storage/model/volume_label.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/scheduler.h>
@@ -18,6 +19,7 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/algorithm.h>
 #include <util/generic/yexception.h>
 #include <util/system/hostname.h>
 
@@ -49,13 +51,21 @@ struct TCellHostInfo
     IBlockStorePtr Client;
 };
 
+// Each host records its final lookup failure so the retry decision
+// does not depend on which host responds last.
+enum class EDescribeFailure : ui8
+{
+    NonRetriable,
+    RetriableInitial,
+    RetriableFollowUp,
+};
+
 struct TCellInfo
 {
     const TString CellId;
     TVector<TCellHostInfo> Hosts;
 
-    // TODO: align to avoid false sharing
-    TVector<NProto::TError> DescribeResults;
+    TVector<EDescribeFailure> DescribeResults;
 
     TCellInfo(
             TString cellId,
@@ -66,6 +76,22 @@ struct TCellInfo
         Hosts.reserve(clientCount);
     }
 };
+
+bool ShouldRetryCellLookup(const TCellInfo& cell)
+{
+    bool allRetriable = true;
+    for (const auto failure: cell.DescribeResults) {
+        // A follow-up means this host saw the follower. A stale NotFound
+        // from another host must not override a temporary failure here.
+        if (failure == EDescribeFailure::RetriableFollowUp) {
+            return true;
+        }
+        if (failure == EDescribeFailure::NonRetriable) {
+            allRetriable = false;
+        }
+    }
+    return allRetriable;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -96,10 +122,7 @@ ECellDescribeStatus ClassifyResponse(
         return ECellDescribeStatus::Found;
     }
 
-    const auto code = response.GetError().GetCode();
-    if (code == E_NOT_FOUND ||
-        code == MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist))
-    {
+    if (NStorage::IsVolumeNotFoundError(response.GetError())) {
         return ECellDescribeStatus::NotFound;
     }
     return ECellDescribeStatus::Failed;
@@ -109,6 +132,8 @@ ECellDescribeStatus ClassifyResponse(
 
 struct TMultiCellDescribeHandler;
 
+// Follow-up lookups stay on the host that found the follower.
+// See doc/blockstore/endpoints/restore-during-copy.md for the lookup diagram.
 class TDescribeResponseHandler
     : public std::enable_shared_from_this<TDescribeResponseHandler>
 {
@@ -119,7 +144,11 @@ class TDescribeResponseHandler
     NProto::TDescribeVolumeRequest Request;
     TLog Log;
 
-    TFuture<NProto::TDescribeVolumeResponse> Future;
+    // True when describing the source volume referenced by the
+    // source-disk-id tag of the initially requested volume.
+    bool IsFollowingSourceDiskIdTag = false;
+
+    NProto::TError UnexpectedError;
 
 public:
     TDescribeResponseHandler(
@@ -132,7 +161,20 @@ public:
 
     void Start();
 
+    const NProto::TError& GetUnexpectedError() const
+    {
+        return UnexpectedError;
+    }
+
 private:
+    bool ShouldDescribeCopySource(
+        const NProto::TVolume& volume,
+        const TString& sourceId) const;
+
+    bool ShouldRejectFollowUpResponse(
+        const NProto::TDescribeVolumeResponse& response,
+        ECellDescribeStatus status) const;
+
     void HandleResponse(const auto& future);
 };
 
@@ -146,7 +188,7 @@ struct TMultiCellDescribeHandler
     std::atomic<ui64> RequestCount{0};
     TVector<TCellInfo> Cells;
     NProto::TDescribeVolumeRequest Request;
-    bool HasUnavailableCells;
+    const bool HasUnavailableCells;
 
     TPromise<NProto::TDescribeVolumeResponse> Promise;
     TVector<std::shared_ptr<TDescribeResponseHandler>> Handlers;
@@ -160,7 +202,7 @@ public:
         bool hasUnavailableCells);
 
     TFuture<NProto::TDescribeVolumeResponse> Start(TDuration describeTimeout);
-    void HandleResponse(NProto::TDescribeVolumeResponse response);
+    void HandleFailedLookup();
     void Reply(NProto::TDescribeVolumeResponse response);
 
 private:
@@ -216,8 +258,9 @@ TFuture<NProto::TDescribeVolumeResponse> TMultiCellDescribeHandler::Start(
 
             ++hostIndex;
 
-            handler->Start();
+            // The last host can complete inline and inspect all handlers.
             Handlers.push_back(std::move(handler));
+            Handlers.back()->Start();
         }
     }
 
@@ -249,46 +292,35 @@ void TMultiCellDescribeHandler::HandleTimeout()
     Reply(std::move(response));
 }
 
-void TMultiCellDescribeHandler::HandleResponse(
-    NProto::TDescribeVolumeResponse response)
+void TMultiCellDescribeHandler::HandleFailedLookup()
 {
-    auto now = RequestCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
-    if (now == 0) {
-        // If we ended up in that place, then all cells have responded
-        // with either fatal or retriable errors. If there is at least one
-        // cell that responded with a retriable errors only, it’s possible that
-        // the volume exists but is currently unavailable. In that case, we
-        // return a retriable error so that the user can retry the
-        // endpoint start operation. Otherwise, the volume is not present in
-        // any cell, and we can return any non-retriable error.
-        for (auto& cell: Cells) {
-            const bool allRetriable = std::all_of(
-                cell.DescribeResults.begin(),
-                cell.DescribeResults.end(),
-                [] (const auto& result) {
-                    return EErrorKind::ErrorRetriable == GetErrorKind(result);
-                });
-            if (allRetriable) {
-                HasUnavailableCells = true;
-                break;
+    // Each host writes its own result before decrementing the counter.
+    // Only the last handler reads the results from all hosts.
+    if (RequestCount.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;
+    }
+
+    NProto::TDescribeVolumeResponse response;
+    if (HasUnavailableCells || AnyOf(Cells, ShouldRetryCellLookup)) {
+        *response.MutableError() =
+            MakeError(E_REJECTED, "Not all cells available");
+    } else {
+        // A failed lookup (e.g. access denied) does not prove absence.
+        for (const auto& handler: Handlers) {
+            const auto& error = handler->GetUnexpectedError();
+            if (HasError(error)) {
+                *response.MutableError() = error;
+                Reply(std::move(response));
+                return;
             }
         }
-        if (HasUnavailableCells) {
-            *response.MutableError() =
-                std::move(MakeError(E_REJECTED, "Not all cells available"));
-            Reply(std::move(response));
-            return;
-        }
 
-        *response.MutableError() =
-            std::move(MakeError(
-                E_NOT_FOUND,
-                TStringBuilder()
-                    << "Volume "
-                    << Request.GetDiskId().Quote()
-                    << " not found in cells"));
-        Reply(std::move(response));
+        *response.MutableError() = MakeError(
+            E_NOT_FOUND,
+            TStringBuilder() << "Volume " << Request.GetDiskId().Quote()
+                             << " not found in cells");
     }
+    Reply(std::move(response));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -313,9 +345,11 @@ void TDescribeResponseHandler::Start()
     auto callContext = MakeIntrusive<TCallContext>();
     auto req = PrepareCellDescribeRequest(Request, Cell.CellId);
 
+    // A ready future can start the next lookup inline.
     auto weak = weak_from_this();
-    Future = HostInfo.Client->DescribeVolume(callContext, std::move(req));
-    Future.Subscribe(
+    auto describe =
+        HostInfo.Client->DescribeVolume(callContext, std::move(req));
+    describe.Subscribe(
         [weak = std::move(weak)](const auto& future)
         {
             if (auto self = weak.lock(); self != nullptr) {
@@ -324,35 +358,85 @@ void TDescribeResponseHandler::Start()
         });
 }
 
+// During disk-copy -> disk, the follower occupies the requested name, so
+// SSProxy never falls back to disk-copy. Look up the paired source explicitly.
+bool TDescribeResponseHandler::ShouldDescribeCopySource(
+    const NProto::TVolume& volume,
+    const TString& sourceId) const
+{
+    // Do not redirect exact requests or follow a fallback a second time.
+    const auto& diskId = Request.GetDiskId();
+    if (Request.GetHeaders().GetExactDiskIdMatch() ||
+        volume.GetDiskId() != diskId)
+    {
+        return false;
+    }
+
+    return !sourceId.empty() && sourceId == NStorage::GetNextDiskId(diskId);
+}
+
+// During handover, even a successful lookup may return a follower.
+// Only accept the requested disk without the source-disk-id tag.
+bool TDescribeResponseHandler::ShouldRejectFollowUpResponse(
+    const NProto::TDescribeVolumeResponse& response,
+    ECellDescribeStatus status) const
+{
+    if (!IsFollowingSourceDiskIdTag || HasError(response)) {
+        return false;
+    }
+
+    const auto& volume = response.GetVolume();
+    return volume.GetDiskId() != Request.GetDiskId() ||
+           status == ECellDescribeStatus::MigrationDestination;
+}
+
 void TDescribeResponseHandler::HandleResponse(const auto& future)
 {
     auto owner = Owner.lock();
-    if (!owner) {
+    if (!owner || owner->Promise.HasValue()) {
         return;
     }
 
-    if (owner->Promise.HasValue()) {
-        return;
-    }
     auto response = future.GetValue();
-    if (IsMigrationDestinationResponse(response)) {
+    const auto& volume = response.GetVolume();
+    const auto status = ClassifyResponse(response);
+
+    if (!IsFollowingSourceDiskIdTag &&
+        status == ECellDescribeStatus::MigrationDestination)
+    {
+        const auto& sourceId = volume.GetTags().at(SourceDiskIdTagName);
+        if (ShouldDescribeCopySource(volume, sourceId)) {
+            IsFollowingSourceDiskIdTag = true;
+            Request.SetDiskId(sourceId);
+            Request.MutableHeaders()->SetExactDiskIdMatch(true);
+            Start();
+            return;
+        }
+
         STORAGE_DEBUG(
-            TStringBuilder() << "DescribeVolume: got response for disk "
-                             << Request.GetDiskId().Quote()
-                             << " with source disk id "
-                             << response.GetVolume()
-                                    .GetTags()
-                                    .at(SourceDiskIdTagName)
-                                    .Quote()
-                             << " from " << HostInfo.Fqdn
-                             << " but it will be ignored since volume has "
-                                "source disk id tag");
+            TStringBuilder()
+            << "DescribeVolume: got response for disk "
+            << Request.GetDiskId().Quote() << " with source disk id "
+            << sourceId.Quote() << " from " << HostInfo.Fqdn
+            << " but it will be ignored since volume has "
+               "source disk id tag");
 
         const auto* msg =
             "DescribeVolume response ignored since volume has source disk "
             "id tag";
         *response.MutableError() = MakeError(E_NOT_FOUND, msg);
-    } else if (!HasError(response)) {
+    }
+
+    if (ShouldRejectFollowUpResponse(response, status)) {
+        const bool tagged = status == ECellDescribeStatus::MigrationDestination;
+        *response.MutableError() = MakeError(
+            E_REJECTED,
+            TStringBuilder() << (tagged ? "Returned tagged disk "
+                                       : "Returned unexpected disk ")
+                             << volume.GetDiskId().Quote());
+    }
+
+    if (!HasError(response)) {
         STORAGE_DEBUG(
             TStringBuilder() << "DescribeVolume: got success for disk "
                              << Request.GetDiskId().Quote() << " from "
@@ -362,22 +446,33 @@ void TDescribeResponseHandler::HandleResponse(const auto& future)
         return;
     }
 
-    STORAGE_DEBUG(
-        TStringBuilder() << "DescribeVolume: got error "
-                         << response.GetError().GetMessage().Quote() << " from "
-                         << HostInfo.Fqdn);
+    const auto& error = response.GetError();
+    const auto priority =
+        IsFollowingSourceDiskIdTag ? TLOG_WARNING : TLOG_DEBUG;
+    STORAGE_LOG(
+        priority,
+        TStringBuilder() << (IsFollowingSourceDiskIdTag ? "Copy source lookup"
+                                                        : "DescribeVolume")
+                         << " for " << Request.GetDiskId().Quote() << " on "
+                         << HostInfo.Fqdn << " failed: " << FormatError(error));
 
-    if (EErrorKind::ErrorRetriable != GetErrorKind(response.GetError())) {
-        auto code = response.GetError().GetCode();
-        const bool volumeNotFoundError =
-            code == E_NOT_FOUND ||
-            code ==
-                MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist);
-        Y_DEBUG_ABORT_UNLESS(volumeNotFoundError);
+    auto& failure = Cell.DescribeResults[CellResultIndex];
+    const bool retriable = GetErrorKind(error) == EErrorKind::ErrorRetriable;
+    if (IsFollowingSourceDiskIdTag &&
+        (retriable || status == ECellDescribeStatus::NotFound))
+    {
+        // Handover may have removed the source. Retry from the logical ID.
+        failure = EDescribeFailure::RetriableFollowUp;
+    } else if (retriable) {
+        failure = EDescribeFailure::RetriableInitial;
+    } else {
+        failure = EDescribeFailure::NonRetriable;
+        if (status == ECellDescribeStatus::Failed) {
+            UnexpectedError = error;
+        }
     }
-    Cell.DescribeResults[CellResultIndex] = std::move(response.GetError());
 
-    owner->HandleResponse(std::move(response));
+    owner->HandleFailedLookup();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
