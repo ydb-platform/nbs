@@ -1480,6 +1480,13 @@ void TStorageServiceActor::HandleWriteData(
         msg->Record.SetFileSystemId(fsId);
     }
 
+    if (!msg->Record.GetIovecs().empty() && !msg->Record.GetBuffer().empty()) {
+        auto response = std::make_unique<TEvService::TEvWriteDataResponse>(
+            ErrorInvalidArgument(
+                "The Buffer option is not compatible with Iovecs"));
+        return NCloud::Reply(ctx, *ev, std::move(response));
+    }
+
     if (!msg->Record.GetIovecs().empty() && msg->Record.GetBufferOffset() != 0)
     {
         auto response = std::make_unique<TEvService::TEvWriteDataResponse>(

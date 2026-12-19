@@ -5177,6 +5177,38 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(data2, buffer.substr(3_KB, 1_KB));
     }
 
+    PARAMETRIZED_TEST(ShouldRejectWriteDataWithBufferAndIovecs)
+    {
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        TTestEnv env({}, storageConfig);
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+        auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        const TVector<TString> iovecs = {TString(4_KB, 'a')};
+        auto request =
+            service
+                .CreateWriteDataRequest(headers, fs, nodeId, handle, 0, iovecs);
+        request->Record.SetBuffer(TString(4_KB, 'b'));
+        service.SendRequest(MakeStorageServiceId(), std::move(request));
+        auto response = service.RecvWriteDataResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_FS_INVAL,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
     void TestZeroCopyWrite(
         const NProto::TStorageConfig& config,
         ui64 offset,
