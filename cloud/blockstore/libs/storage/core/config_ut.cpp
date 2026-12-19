@@ -107,6 +107,40 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_C(!HasError(error), error.GetMessage());
     }
 
+    Y_UNIT_TEST(ShouldMapPoolKindsToErasureSpecies)
+    {
+        using TErasure = NKikimr::TErasureType;
+        const TStorageConfig defaults({}, nullptr);
+        const auto mapping = defaults.GetPoolKindToErasureSpeciesMapping();
+        UNIT_ASSERT_VALUES_EQUAL(4, mapping.size());
+        UNIT_ASSERT_EQUAL(TErasure::Erasure4Plus2Block, mapping.at("ssd"));
+        UNIT_ASSERT_EQUAL(TErasure::Erasure4Plus2Block, mapping.at("rot"));
+        UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("ssdmirror"));
+        UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("rotmirror"));
+    }
+
+    Y_UNIT_TEST(ShouldOverrideErasureSpeciesPerPoolKind)
+    {
+        using TErasure = NKikimr::TErasureType;
+        TStorageProto proto;
+        auto* pool = proto.AddPoolKindToErasureSpeciesMapping();
+        pool->SetPoolKind("ssd");
+        pool->SetErasureSpecies("mirror-3of4");
+        pool = proto.AddPoolKindToErasureSpeciesMapping();
+        pool->SetPoolKind("custom");
+        pool->SetErasureSpecies("block-4-2");
+        pool = proto.AddPoolKindToErasureSpeciesMapping();
+        pool->SetPoolKind("rot");
+        pool->SetErasureSpecies("invalid");
+
+        const TStorageConfig config(proto, nullptr);
+        const auto mapping = config.GetPoolKindToErasureSpeciesMapping();
+        UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("ssd"));
+        UNIT_ASSERT_EQUAL(TErasure::Erasure4Plus2Block, mapping.at("custom"));
+        UNIT_ASSERT(!mapping.contains("rot"));
+        UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("rotmirror"));
+    }
+
     // Check changed and unchanged ui32 defaults, including an explicit zero.
     Y_UNIT_TEST(ShouldUpdateDefaultsForUint32)
     {

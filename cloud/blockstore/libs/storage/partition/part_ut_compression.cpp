@@ -906,6 +906,106 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldUsePoolErasureForMergedWritesAndCompaction)
+    {
+        const auto range = TBlockRange32::WithLength(0, 8);
+        for (const TString pool: {"rot", "rotmirror", "custom"}) {
+            NProto::TStorageServiceConfig config;
+            config.SetHDDMergedChannelPoolKind(pool);
+            config.SetWriteBlobThreshold(1);
+            config.SetCompactionMergedBlobThresholdHDD(1);
+            config.SetMergedBlobsCompressionEnabled(true);
+            config.SetMergedBlobsCompressionChunkSize(32_KB);
+            // A 32 KiB blob has 8 KiB parts in block-4-2. Mirrored parts
+            // are huge and cannot move to a smaller slot.
+            config.SetMinHugeBlobPartSizeHDD(16_KB);
+            config.AddHugeBlobSlotSizes(64_KB);
+            auto* mapping = config.AddPoolKindToErasureSpeciesMapping();
+            mapping->SetPoolKind("custom");
+            mapping->SetErasureSpecies("block-4-2");
+            for (const auto* kind: {"rot", "rotmirror", "custom"}) {
+                auto* media = config.AddPoolKindToMediaKindMapping();
+                media->SetPoolKind(kind);
+                media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_HDD);
+            }
+
+            TPartitionWithRuntime env(
+                config,
+                {},
+                NCloud::NProto::STORAGE_MEDIA_HDD);
+            auto checkCompression = [&]
+            {
+                const auto response = env.Partition.DescribeBlocks(range);
+                UNIT_ASSERT_VALUES_EQUAL(1, response->Record.BlobPiecesSize());
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    pool != "rotmirror",
+                    response->Record.GetBlobPieces(0).HasCompressedMetadata(),
+                    pool);
+            };
+
+            env.Partition.WriteBlocks(range, 'a');
+            checkCompression();
+            env.Partition.Compaction(
+                0,
+                TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+            checkCompression();
+        }
+    }
+
+    void CheckInvalidCompressionPoolSettings(bool missingMediaKind)
+    {
+        NProto::TStorageServiceConfig config;
+        if (missingMediaKind) {
+            config.SetHDDFreshChannelPoolKind("custom");
+            auto* mapping = config.AddPoolKindToErasureSpeciesMapping();
+            mapping->SetPoolKind("custom");
+            mapping->SetErasureSpecies("block-4-2");
+        } else {
+            config.SetHDDMergedChannelPoolKind("custom");
+            for (const auto* kind: {"rot", "custom"}) {
+                auto* media = config.AddPoolKindToMediaKindMapping();
+                media->SetPoolKind(kind);
+                media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_HDD);
+            }
+        }
+        config.SetMergedBlobsCompressionEnabled(true);
+        config.SetWriteBlobThreshold(1);
+        config.SetCompactionMergedBlobThresholdHDD(1);
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        auto settingsErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionSettings(),
+            true);
+
+        TPartitionWithRuntime env(
+            config,
+            {},
+            NCloud::NProto::STORAGE_MEDIA_HDD);
+        UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
+        const auto range = TBlockRange32::WithLength(0, 8);
+        env.Partition.WriteBlocks(range, 'a');
+        env.Partition.Compaction(
+            0,
+            TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+        const auto response = env.Partition.DescribeBlocks(range);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.BlobPiecesSize());
+        UNIT_ASSERT(response->Record.GetBlobPieces(0).HasNotCompressedMarker());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlocksContent('a', range.Size()),
+            GetBlocksContent(env.Partition.ReadBlocks(range)));
+        UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
+    }
+
+    Y_UNIT_TEST(ShouldReportUnknownPoolErasureAtStartupAndWritePlainBlobs)
+    {
+        CheckInvalidCompressionPoolSettings(false);
+    }
+
+    Y_UNIT_TEST(ShouldReportUnknownPoolMediaAtStartupAndWritePlainBlobs)
+    {
+        CheckInvalidCompressionPoolSettings(true);
+    }
+
     Y_UNIT_TEST(ShouldRecoverCompressedUserWritesBeforeDeferredIndexing)
     {
         for (const bool local: {false, true}) {
@@ -1175,11 +1275,9 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         constexpr ui32 blockCount = 2 * blocksPerChunk + 1;
         constexpr ui32 chunkSize = blocksPerChunk * DefaultBlockSize;
         const auto range = TBlockRange32::WithLength(0, blockCount);
-        const bool expectCompression =
-            compressionEnabled && minSavingsPercent < 100 &&
-            (poolKind.empty() || poolKind == "rot" ||
-             (poolKind == "unmapped" &&
-              mediaKind != NCloud::NProto::STORAGE_MEDIA_SSD));
+        const bool expectCompression = compressionEnabled &&
+                                       minSavingsPercent < 100 &&
+                                       (poolKind.empty() || poolKind == "rot");
 
         NProto::TStorageServiceConfig config;
         config.SetVerifyBlobCompressionMetadata(true);
@@ -1195,6 +1293,12 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             config.SetHDDMergedChannelPoolKind(poolKind);
             config.SetHybridMergedChannelPoolKind(poolKind);
             config.SetSSDMergedChannelPoolKind(poolKind);
+            // This pool has a known erasure but no configured media kind.
+            if (poolKind == "unmapped") {
+                auto* mapping = config.AddPoolKindToErasureSpeciesMapping();
+                mapping->SetPoolKind(poolKind);
+                mapping->SetErasureSpecies("block-4-2");
+            }
             config.SetMinHugeBlobPartSizeSSD(DefaultBlockSize);
             config.SetMinHugeBlobPartSizeHDD(1_MB);
             // Huge blobs stay in this slot, so only HDD destinations benefit.

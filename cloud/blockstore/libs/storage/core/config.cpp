@@ -228,6 +228,14 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
             {"ssd", NCloud::NProto::STORAGE_MEDIA_SSD},                        \
             {"ssdmirror", NCloud::NProto::STORAGE_MEDIA_SSD},                  \
         }})                                                                   )\
+    xxx(PoolKindToErasureSpeciesMapping,                                       \
+        TPoolKindToErasureSpeciesMapping,                                      \
+        (TPoolKindToErasureSpeciesMapping{                                     \
+            {"ssd", TErasureType::Erasure4Plus2Block},                         \
+            {"rot", TErasureType::Erasure4Plus2Block},                         \
+            {"ssdmirror", TErasureType::ErasureMirror3of4},                    \
+            {"rotmirror", TErasureType::ErasureMirror3of4},                    \
+        })                                                                    )\
     xxx(FreshBlocksWriterEnabled,             bool,        false              )\
     xxx(ShapingThrottlerConfig,           NProto::TShapingThrottlerConfig, {} )\
 /* Safety-critical section of settings that must not be changed at runtime. */ \
@@ -1003,6 +1011,25 @@ THashMap<TString, NCloud::NProto::EStorageMediaKind> ConvertValue(
     return res;
 }
 
+template <>
+TPoolKindToErasureSpeciesMapping ConvertValue(
+    const google::protobuf::RepeatedPtrField<
+        NProto::TPoolKindToErasureSpeciesMapping>& value)
+{
+    auto result = DefaultPoolKindToErasureSpeciesMapping;
+    for (const auto& pool: value) {
+        const auto erasure =
+            TErasureType::ErasureSpeciesByName(pool.GetErasureSpecies());
+        if (erasure != TErasureType::ErasureSpeciesCount) {
+            result[pool.GetPoolKind()] = erasure;
+        } else {
+            // An invalid override must not silently restore a built-in value.
+            result.erase(pool.GetPoolKind());
+        }
+    }
+    return result;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 IOutputStream& operator <<(
@@ -1094,10 +1121,7 @@ void DumpImpl(
     }
 }
 
-template <>
-void DumpImpl(
-    const TPoolKindToMediaKindMapping& value,
-    IOutputStream& os)
+void DumpPoolKindMapping(const auto& value, IOutputStream& os, auto getName)
 {
     ui32 i = 0;
     os << "{ ";
@@ -1105,13 +1129,24 @@ void DumpImpl(
         if (i++) {
             os << ",<br>";
         }
-        os << "{ "
-            << pool
-            << ", "
-            << NCloud::NProto::EStorageMediaKind_Name(kind)
-            << " }";
+        os << "{ " << pool << ", " << getName(kind) << " }";
     }
     os << "}";
+}
+
+template <>
+void DumpImpl(const TPoolKindToMediaKindMapping& value, IOutputStream& os)
+{
+    DumpPoolKindMapping(
+        value,
+        os,
+        [](auto kind) { return NCloud::NProto::EStorageMediaKind_Name(kind); });
+}
+
+template <>
+void DumpImpl(const TPoolKindToErasureSpeciesMapping& value, IOutputStream& os)
+{
+    DumpPoolKindMapping(value, os, TErasureType::ErasureSpeciesName);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

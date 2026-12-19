@@ -19,7 +19,6 @@
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/algorithm.h>
-#include <util/generic/hash_set.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -172,8 +171,6 @@ private:
     TVector<TPartialBlobId> BlobsToReadBlobMetas;
     TPartialBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
     const TBlobCompressorPtr BlobCompressor;
-    const TTabletStorageInfoPtr TabletInfo;
-    const THashSet<ui32> SsdChannels;
 
     EReadBlobInfosState ReadBlobInfosState = EReadBlobInfosState::Initial;
 
@@ -227,9 +224,7 @@ public:
         TVector<TPartialBlobId> blobsToReadBlobMetas,
         TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata,
         bool verifyBlobCompressionMetadata,
-        TBlobCompressorPtr blobCompressor,
-        TTabletStorageInfoPtr tabletInfo,
-        THashSet<ui32> ssdChannels);
+        TBlobCompressorPtr blobCompressor);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -310,9 +305,7 @@ TCompactionActor::TCompactionActor(
     TVector<TPartialBlobId> blobsToReadBlobMetas,
     TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata,
     bool verifyBlobCompressionMetadata,
-    TBlobCompressorPtr blobCompressor,
-    TTabletStorageInfoPtr tabletInfo,
-    THashSet<ui32> ssdChannels)
+    TBlobCompressorPtr blobCompressor)
     : RequestInfo(std::move(requestInfo))
     , TabletId(tabletId)
     , VolumeLabels(std::move(volumeLabels))
@@ -334,8 +327,6 @@ TCompactionActor::TCompactionActor(
     , BlobsToReadBlobMetas(std::move(blobsToReadBlobMetas))
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , BlobCompressor(std::move(blobCompressor))
-    , TabletInfo(std::move(tabletInfo))
-    , SsdChannels(std::move(ssdChannels))
     , CompactionTxTime(compactionTxTime)
 {}
 
@@ -738,8 +729,7 @@ void TCompactionActor::CompressBlobsIfNeeded()
             std::get<TGuardedBuffer<TBlockBuffer>>(rc.BlobContent)
                 .Get()
                 .GetBlocks(),
-            SsdChannels.contains(rc.DataBlobId.Channel()),
-            TabletInfo->ChannelInfo(rc.DataBlobId.Channel())->Type,
+            rc.DataBlobId.Channel(),
             NKikimr::TErasureType::CrcModeNone,
             false /* calculateChecksums */);
         if (compressed.GetError().GetCode() == S_ALREADY) {
@@ -2586,25 +2576,6 @@ void TPartitionActor::CompleteCompaction(
             ? ECompactionType::Forced
             : ECompactionType::Tablet;
 
-    THashSet<ui32> ssdChannels;
-    const auto poolKindToMediaKind = Config->GetPoolKindToMediaKindMapping();
-    for (const auto& rc: rangeCompactionInfos) {
-        if (!rc.DataBlobId) {
-            continue;
-        }
-        const auto channel = rc.DataBlobId.Channel();
-        const auto& poolKind =
-            PartitionConfig.GetExplicitChannelProfiles(channel).GetPoolKind();
-        const auto it = poolKindToMediaKind.find(poolKind);
-        // Fall back to the disk media kind if the pool media is unknown.
-        const auto mediaKind = it != poolKindToMediaKind.end()
-                                   ? it->second
-                                   : PartitionConfig.GetStorageMediaKind();
-        if (mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD) {
-            ssdChannels.insert(channel);
-        }
-    }
-
     auto actor = NCloud::Register<TCompactionActor>(
         ctx,
         args.RequestInfo,
@@ -2632,9 +2603,7 @@ void TPartitionActor::CompleteCompaction(
             args.BlobsToReadBlobMetas.end()),
         std::move(args.BlobId2CompressionMetadata),
         Config->GetVerifyBlobCompressionMetadata(),
-        IsMergedBlobsCompressionEnabled() ? BlobCompressor : nullptr,
-        Info(),
-        std::move(ssdChannels));
+        IsMergedBlobsCompressionEnabled() ? BlobCompressor : nullptr);
     LOG_DEBUG(
         ctx,
         TBlockStoreComponents::PARTITION,

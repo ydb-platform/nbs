@@ -43,7 +43,6 @@ public:
     {
         TPartialBlobId BlobId;
         const TBlockRange32 WriteRange;
-        const bool IsSsd;
         TVector<ui32> Checksums;
         std::variant<TGuardedSgList, TString> Content;
         TBlobCompressionMetadata CompressionMetadata;
@@ -51,11 +50,9 @@ public:
 
         TWriteBlobRequest(
             const TPartialBlobId& blobId,
-            const TBlockRange32& writeRange,
-            bool isSsd)
+            const TBlockRange32& writeRange)
             : BlobId(blobId)
             , WriteRange(writeRange)
-            , IsSsd(isSsd)
             , CompressionMetadata(TNotCompressedBlobMarker{})
         {}
 
@@ -80,7 +77,6 @@ private:
     const IWriteBlocksHandlerPtr WriteHandler;
     const ui32 BlockSizeForChecksums;
     const TBlobCompressorPtr BlobCompressor;
-    const TTabletStorageInfoPtr TabletInfo;
 
     TVector<IProfileLog::TBlockInfo> AffectedBlockInfos;
     size_t WriteBlobRequestsCompleted = 0;
@@ -102,8 +98,7 @@ public:
         bool shouldAddUnconfirmedBlobs,
         IWriteBlocksHandlerPtr writeHandler,
         ui32 blockSizeForChecksums,
-        TBlobCompressorPtr blobCompressor,
-        TTabletStorageInfoPtr tabletInfo);
+        TBlobCompressorPtr blobCompressor);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -156,8 +151,7 @@ TWriteMergedBlocksActor::TWriteMergedBlocksActor(
     bool shouldAddUnconfirmedBlobs,
     IWriteBlocksHandlerPtr writeHandler,
     ui32 blockSizeForChecksums,
-    TBlobCompressorPtr blobCompressor,
-    TTabletStorageInfoPtr tabletInfo)
+    TBlobCompressorPtr blobCompressor)
     : TabletId(tabletId)
     , Tablet(tablet)
     , BlockDigestGenerator(std::move(blockDigestGenerator))
@@ -169,7 +163,6 @@ TWriteMergedBlocksActor::TWriteMergedBlocksActor(
     , WriteHandler(std::move(writeHandler))
     , BlockSizeForChecksums(blockSizeForChecksums)
     , BlobCompressor(std::move(blobCompressor))
-    , TabletInfo(std::move(tabletInfo))
 {}
 
 void TWriteMergedBlocksActor::Bootstrap(const TActorContext& ctx)
@@ -225,8 +218,7 @@ NProto::TError TWriteMergedBlocksActor::PrepareBlob(TWriteBlobRequest& request)
 
     auto compressedBlob = BlobCompressor->CompressBlobIfNeeded(
         sgList,
-        request.IsSsd,
-        TabletInfo->ChannelInfo(request.BlobId.Channel())->Type,
+        request.BlobId.Channel(),
         NKikimr::TErasureType::CrcModeNone,
         BlockSizeForChecksums != 0);
     if (compressedBlob.GetError().GetCode() == S_ALREADY) {
@@ -631,22 +623,7 @@ void TPartitionActor::WriteMergedBlocks(
             range.Size() * State->GetBlockSize(),
             blobIndex++);
 
-        const auto poolKindToMediaKind =
-            Config->GetPoolKindToMediaKindMapping();
-        const auto& poolKind =
-            PartitionConfig.GetExplicitChannelProfiles(blobId.Channel())
-                .GetPoolKind();
-        const auto mediaKind = poolKindToMediaKind.find(poolKind);
-        // Fall back to the disk media kind if the pool media is unknown.
-        bool isSsd = PartitionConfig.GetStorageMediaKind() ==
-                     NCloud::NProto::STORAGE_MEDIA_SSD;
-        if (mediaKind != poolKindToMediaKind.end() &&
-            (mediaKind->second == NCloud::NProto::STORAGE_MEDIA_SSD ||
-             mediaKind->second == NCloud::NProto::STORAGE_MEDIA_HDD))
-        {
-            isSsd = mediaKind->second == NCloud::NProto::STORAGE_MEDIA_SSD;
-        }
-        requests.emplace_back(blobId, range, isSsd);
+        requests.emplace_back(blobId, range);
     }
 
     Y_ABORT_UNLESS(requests);
@@ -684,8 +661,7 @@ void TPartitionActor::WriteMergedBlocks(
         shouldAddUnconfirmedBlobs,
         std::move(requestInBuffer.Data.Handler),
         checksumsEnabled ? State->GetBlockSize() : 0,
-        BlobCompressor,
-        Info());
+        BlobCompressor);
     Actors.Insert(actor);
 }
 

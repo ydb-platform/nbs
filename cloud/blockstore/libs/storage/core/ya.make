@@ -75,6 +75,7 @@ PEERDIR(
     contrib/ydb/core/base
     contrib/ydb/core/control
     contrib/ydb/core/engine/minikql
+    contrib/ydb/core/erasure
     contrib/ydb/core/mon
     contrib/ydb/core/protos
     contrib/ydb/core/tablet

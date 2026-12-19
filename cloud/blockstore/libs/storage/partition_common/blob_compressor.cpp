@@ -2,6 +2,8 @@
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/storage/core/config.h>
+#include <cloud/blockstore/libs/storage/protos/part.pb.h>
 
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/common/zeroes.h>
@@ -302,21 +304,63 @@ TError DecompressBlob(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TBlobCompressor::TBlobCompressor(TCompressionConfig compressionConfig)
+TBlobCompressor::TBlobCompressor(
+    TBlobCompressionConfig compressionConfig,
+    TVector<TChannel> channels)
     : CompressionConfig(std::move(compressionConfig))
+    , Channels(std::move(channels))
 {}
 
 TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
     NCloud::NProto::ECompressionCodec codec,
-    TCompressionConfig compressionConfig)
+    const TStorageConfig& storageConfig,
+    const NProto::TPartitionConfig& partitionConfig,
+    ui32 hugeBlobHeaderSize)
 {
+    TBlobCompressionConfig compressionConfig{
+        partitionConfig.GetBlockSize(),
+        storageConfig.GetMergedBlobsCompressionChunkSize(),
+        storageConfig.GetHugeBlobSlotSizes(),
+        hugeBlobHeaderSize,
+        storageConfig.GetMinHugeBlobPartSizeHDD(),
+        storageConfig.GetMinHugeBlobPartSizeSSD(),
+        storageConfig.GetMergedBlobsCompressionMinSavingsPercent()};
     compressionConfig.Codec = codec;
-    const auto error = NormalizeBlobCompressionConfig(compressionConfig);
-    if (HasError(error)) {
+    if (auto error = NormalizeBlobCompressionConfig(compressionConfig);
+        HasError(error))
+    {
         return error;
     }
+
+    const auto mediaKinds = storageConfig.GetPoolKindToMediaKindMapping();
+    const auto erasures = storageConfig.GetPoolKindToErasureSpeciesMapping();
+    TVector<TChannel> channels(
+        Reserve(partitionConfig.ExplicitChannelProfilesSize()));
+    for (const auto& profile: partitionConfig.GetExplicitChannelProfiles()) {
+        const auto& pool = profile.GetPoolKind();
+        const auto* erasure = erasures.FindPtr(pool);
+        if (!erasure) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "Unknown erasure for pool kind '" << pool
+                                 << "' on channel " << channels.size());
+        }
+
+        const auto* media = mediaKinds.FindPtr(pool);
+        if (!media || (*media != NCloud::NProto::STORAGE_MEDIA_SSD &&
+                       *media != NCloud::NProto::STORAGE_MEDIA_HDD))
+        {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "Unknown media kind for pool kind '" << pool
+                                 << "' on channel " << channels.size());
+        }
+        channels.push_back(
+            {.IsSsd = *media == NCloud::NProto::STORAGE_MEDIA_SSD,
+             .GroupType = NKikimr::TBlobStorageGroupType(*erasure)});
+    }
     return TBlobCompressorPtr(
-        new TBlobCompressor(std::move(compressionConfig)));
+        new TBlobCompressor(std::move(compressionConfig), std::move(channels)));
 }
 
 TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
@@ -384,15 +428,20 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
 
 TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     std::span<const TBlockDataRef> blobPayload,
-    bool isSsd,
-    const NKikimr::TBlobStorageGroupType& groupType,
+    ui32 channel,
     NKikimr::TErasureType::ECrcMode crcMode,
     bool calculateChecksums) const
 {
+    if (channel >= Channels.size()) {
+        return MakeError(
+            E_ARGUMENT,
+            "Missing compression settings for channel");
+    }
+    const auto& settings = Channels[channel];
     auto compressed = CompressBlob(
         blobPayload,
-        isSsd,
-        groupType,
+        settings.IsSsd,
+        settings.GroupType,
         crcMode,
         calculateChecksums);
     if (HasError(compressed.GetError())) {
@@ -403,8 +452,8 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     if (!ShouldKeepCompressedBlob(
             blobPayload.size() * static_cast<ui64>(CompressionConfig.BlockSize),
             compressedSize,
-            isSsd,
-            groupType,
+            settings.IsSsd,
+            settings.GroupType,
             crcMode,
             CompressionConfig))
     {
