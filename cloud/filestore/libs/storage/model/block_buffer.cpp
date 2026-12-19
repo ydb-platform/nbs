@@ -33,8 +33,8 @@ private:
             // so TRcBuf::Detach() does not detect shared storage and therefore
             // does not copy it.
             //
-            // This is a defensive measure: current payloads use
-            // TRcBufInternalBackend, and the current build uses a copy-on-write
+            // This is a defensive measure: current payloads do not use a
+            // TString-backed TRcBuf, and the current build uses a copy-on-write
             // TString.
             if (Buffer.template ContainsNativeType<TString>()) {
                 // TRcBuf::Copy replaces the TString backend with
