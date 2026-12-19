@@ -220,16 +220,11 @@ void TStorageServiceActor::ForwardRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
 
-    auto event = std::make_unique<IEventHandle>(
-        MakeIndexTabletProxyServiceId(),
-        SelfId(),
-        ev->ReleaseBase().Release(),
-        0,          // flags
-        cookie,     // cookie
-        // forwardOnNondelivery
-        nullptr);
-
-    ctx.Send(event.release());
+    TabletClient.Send<TMethod>(
+        ctx,
+        std::unique_ptr<typename TMethod::TRequest>(ev->Release().Release()),
+        cookie,
+        MaxRdmaMetadataResponseBytes);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -354,16 +349,11 @@ void TStorageServiceActor::ForwardRequestToShard(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
 
-    auto event = std::make_unique<IEventHandle>(
-        MakeIndexTabletProxyServiceId(),
-        SelfId(),
-        ev->ReleaseBase().Release(),
-        0,          // flags
-        cookie,     // cookie
-        // forwardOnNondelivery
-        nullptr);
-
-    ctx.Send(event.release());
+    TabletClient.Send<TMethod>(
+        ctx,
+        std::unique_ptr<typename TMethod::TRequest>(ev->Release().Release()),
+        cookie,
+        MaxRdmaMetadataResponseBytes);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

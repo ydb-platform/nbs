@@ -13,6 +13,7 @@
 #include <cloud/filestore/libs/storage/api/service.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
+#include <cloud/filestore/libs/storage/core/tablet_client.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 
 #include <cloud/storage/core/libs/diagnostics/public.h>
@@ -33,6 +34,10 @@ namespace NCloud::NFileStore::NProto {
 namespace NCloud::NFileStore::NStorage {
 
 enum class EControlNamespaceEntry;
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr size_t MaxRdmaMetadataResponseBytes = 4_KB;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -75,8 +80,7 @@ private:
     TReadDataActorPool ReadDataActorPool;
     TWriteDataActorPool WriteDataActorPool;
 
-    THashMap<TString, NCloud::NStorage::NRdma::IClientEndpointPtr>
-        RdmaEndpoints;
+    TTabletClient TabletClient;
 
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 

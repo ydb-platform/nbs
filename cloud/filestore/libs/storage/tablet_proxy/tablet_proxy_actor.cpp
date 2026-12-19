@@ -430,7 +430,8 @@ void TIndexTabletProxyActor::ResetRdma(
             MakeStorageServiceId(),
             0 /* cookie */,
             conn.FileSystemId,
-            nullptr /* endpoint */);
+            nullptr /* endpoint */,
+            0 /* fileSystemEventSourceId */);
     }
 }
 
@@ -674,7 +675,8 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
         MakeStorageServiceId(),
         0 /* cookie */,
         conn->FileSystemId,
-        conn->RdmaEndpoint);
+        conn->RdmaEndpoint,
+        GetFileSystemEventSourceId(conn->TabletId));
 }
 
 template <typename TMethod>

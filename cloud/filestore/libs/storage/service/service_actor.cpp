@@ -281,11 +281,10 @@ void TStorageServiceActor::HandleUpdateRdmaConnection(
         msg->FileSystemId.c_str(),
         msg->Endpoint ? "set" : "removed");
 
-    if (msg->Endpoint) {
-        RdmaEndpoints[msg->FileSystemId] = msg->Endpoint;
-    } else {
-        RdmaEndpoints.erase(msg->FileSystemId);
-    }
+    TabletClient.UpdateRdmaConnection(
+        msg->FileSystemId,
+        msg->Endpoint,
+        msg->FileSystemEventSourceId);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

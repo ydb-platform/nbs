@@ -264,40 +264,4 @@ bool SendRdmaTabletRequest(
     return true;
 }
 
-// Sends the request of an actor to the tablet: through the RDMA endpoint, if
-// possbile and tablet proxy otherwise. A request that the RDMA endpoint does
-// not take gets a payload of its own.
-template <typename TMethod>
-void SendTabletRequest(
-    const NActors::TActorContext& ctx,
-    const NCloud::NStorage::NRdma::IClientEndpointPtr& rdmaEndpoint,
-    bool skipRdma,
-    std::unique_ptr<typename TMethod::TRequest> request,
-    ui64 cookie,
-    size_t maxRdmaResponseBytes)
-{
-    const bool useRdma = !skipRdma && rdmaEndpoint;
-    const bool sent = useRdma &&
-                      SendRdmaTabletRequest<TMethod>(
-                          ctx.ActorSystem(),
-                          rdmaEndpoint,
-                          request,
-                          ctx.SelfID,
-                          cookie,
-                          Min(maxRdmaResponseBytes,
-                              GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
-
-    if (!sent) {
-        if (useRdma) {
-            DeepCopyIovecsToPayload(*request);
-        }
-
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            cookie);
-    }
-}
-
 }   // namespace NCloud::NFileStore::NStorage

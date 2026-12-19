@@ -24,6 +24,7 @@ namespace {
 struct TRdmaEnv
 {
     const TString FileSystemId = "test";
+    const ui64 FileSystemEventSourceId = 111;
 
     TTestEnv Env;
     TTestActorRuntime& Runtime;
@@ -41,6 +42,8 @@ struct TRdmaEnv
     ui32 ProxyRequests = 0;
     // the requests of the read path that IndexTabletProxy gets
     ui32 ProxyReadRequests = 0;
+    // all the events that IndexTabletProxy gets
+    THashMap<ui32, ui32> EventTypeToProxyEventCount;
 
     explicit TRdmaEnv(const NProto::TStorageConfig& storageConfig = {})
         : Env({}, storageConfig)
@@ -73,6 +76,8 @@ struct TRdmaEnv
                     return false;
                 }
 
+                ++EventTypeToProxyEventCount[event->GetTypeRewrite()];
+
                 switch (event->GetTypeRewrite()) {
                     case TEvService::EvWriteDataRequest:
                     case TEvIndexTablet::EvGenerateBlobIdsRequest:
@@ -90,11 +95,23 @@ struct TRdmaEnv
 
     void UpdateRdmaConnection(IClientEndpointPtr endpoint)
     {
+        UpdateRdmaConnection(
+            FileSystemId,
+            std::move(endpoint),
+            FileSystemEventSourceId);
+    }
+
+    void UpdateRdmaConnection(
+        const TString& fileSystemId,
+        IClientEndpointPtr endpoint,
+        ui64 fileSystemEventSourceId)
+    {
         Service.SendRequest(
             MakeStorageServiceId(),
             std::make_unique<TEvService::TEvUpdateRdmaConnection>(
-                FileSystemId,
-                std::move(endpoint)));
+                fileSystemId,
+                std::move(endpoint),
+                fileSystemEventSourceId));
     }
 
     void WriteData(ui64 offset, const TString& data)
@@ -151,6 +168,16 @@ struct TRdmaEnv
         return Service.RecvReadDataResponse()->GetError().GetCode();
     }
 };
+
+// The last request of the method that the endpoint has got
+template <typename TMethod>
+auto GetRequest(TTestRdmaClientEndpoint& endpoint)
+{
+    typename TMethod::TRequest::ProtoRecordType request;
+    UNIT_ASSERT(request.ParseFromString(
+        endpoint.MethodIdToRequestBody[TMethod::TRequest::EventType]));
+    return request;
+}
 
 }   // namespace
 
@@ -627,6 +654,263 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
             env.Endpoint->MaxResponseBufferSize,
             env.Endpoint->MethodIdToResponseBufferSize
                 [TEvIndexTablet::EvDescribeDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendMetadataRequestsOverRdma)
+    {
+        TRdmaEnv env;
+
+        NProto::TGetNodeAttrResponse getNodeAttr;
+        getNodeAttr.MutableNode()->SetSize(12345);
+        env.Endpoint->SetResponse<TEvService::TGetNodeAttrMethod>(getNodeAttr);
+
+        NProto::TCreateNodeResponse createNode;
+        createNode.MutableNode()->SetId(777);
+        env.Endpoint->SetResponse<TEvService::TCreateNodeMethod>(createNode);
+
+        NProto::TGetNodeXAttrResponse getNodeXAttr;
+        getNodeXAttr.SetValue("value");
+        env.Endpoint->SetResponse<TEvService::TGetNodeXAttrMethod>(
+            getNodeXAttr);
+
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.EventTypeToProxyEventCount.clear();
+
+        // the tablet has none of that: the responses come from the endpoint
+
+        // forwarded by the service to the tablet of the node
+        UNIT_ASSERT_VALUES_EQUAL(
+            12345,
+            env.Service
+                .GetNodeAttr(env.Headers, env.FileSystemId, env.NodeId, "")
+                ->Record.GetNode()
+                .GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "",
+            GetRequest<TEvService::TGetNodeAttrMethod>(*env.Endpoint)
+                .GetName());
+
+        // sent by a worker actor
+        UNIT_ASSERT_VALUES_EQUAL(
+            12345,
+            env.Service
+                .GetNodeAttr(env.Headers, env.FileSystemId, RootNodeId, "file")
+                ->Record.GetNode()
+                .GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "file",
+            GetRequest<TEvService::TGetNodeAttrMethod>(*env.Endpoint)
+                .GetName());
+
+        // forwarded by the service to the tablet of the filesystem
+        UNIT_ASSERT_VALUES_EQUAL(
+            777,
+            env.Service
+                .CreateNode(
+                    env.Headers,
+                    TCreateNodeArgs::File(RootNodeId, "file2"))
+                ->Record.GetNode()
+                .GetId());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            "value",
+            env.Service
+                .GetNodeXAttr(
+                    env.Headers,
+                    env.FileSystemId,
+                    env.NodeId,
+                    "user.name")
+                ->Record.GetValue());
+
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvCreateNodeRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeXAttrRequest]);
+
+        // IndexTabletProxy sets it in the requests that it sends
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemEventSourceId,
+            GetRequest<TEvService::TGetNodeAttrMethod>(*env.Endpoint)
+                .GetHeaders()
+                .GetFileSystemEventSourceId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemEventSourceId,
+            GetRequest<TEvService::TCreateNodeMethod>(*env.Endpoint)
+                .GetHeaders()
+                .GetFileSystemEventSourceId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemEventSourceId,
+            GetRequest<TEvService::TGetNodeXAttrMethod>(*env.Endpoint)
+                .GetHeaders()
+                .GetFileSystemEventSourceId());
+
+        // the connection is gone
+        env.UpdateRdmaConnection(nullptr /* endpoint */);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Service
+                .GetNodeAttr(env.Headers, env.FileSystemId, env.NodeId, "")
+                ->Record.GetNode()
+                .GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EventTypeToProxyEventCount[TEvService::EvGetNodeAttrRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldRejectMetadataRequestIfRdmaRequestFails)
+    {
+        TRdmaEnv env;
+        env.Endpoint->Failing = true;
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.EventTypeToProxyEventCount.clear();
+
+        env.Service.SendGetNodeAttrRequest(
+            env.Headers,
+            env.FileSystemId,
+            env.NodeId,
+            "");
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.Service.RecvGetNodeAttrResponse()->GetError().GetCode());
+
+        env.Service.SendGetNodeAttrRequest(
+            env.Headers,
+            env.FileSystemId,
+            RootNodeId,
+            "file");
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.Service.RecvGetNodeAttrResponse()->GetError().GetCode());
+
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendRequestToShardOverRdmaConnectionOfShard)
+    {
+        TRdmaEnv env;
+
+        const TString shardId = "shard";
+        const ui64 shardFileSystemEventSourceId = 222;
+        auto shardEndpoint = std::make_shared<TTestRdmaClientEndpoint>();
+        env.Service.CreateFileStore(shardId, 1000);
+
+        // the shard is known only from the response of the leader
+        NProto::TGetNodeAttrResponse leaderResponse;
+        leaderResponse.MutableNode()->SetShardFileSystemId(shardId);
+        leaderResponse.MutableNode()->SetShardNodeName("shard-node");
+        env.Endpoint->SetResponse<TEvService::TGetNodeAttrMethod>(
+            leaderResponse);
+
+        NProto::TGetNodeAttrResponse shardResponse;
+        shardResponse.MutableNode()->SetSize(12345);
+        shardEndpoint->SetResponse<TEvService::TGetNodeAttrMethod>(
+            shardResponse);
+
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.UpdateRdmaConnection(
+            shardId,
+            shardEndpoint,
+            shardFileSystemEventSourceId);
+        env.EventTypeToProxyEventCount.clear();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            12345,
+            env.Service
+                .GetNodeAttr(env.Headers, env.FileSystemId, RootNodeId, "file")
+                ->Record.GetNode()
+                .GetSize());
+
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            shardEndpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+
+        const auto leaderRequest =
+            GetRequest<TEvService::TGetNodeAttrMethod>(*env.Endpoint);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemId,
+            leaderRequest.GetFileSystemId());
+        UNIT_ASSERT_VALUES_EQUAL("file", leaderRequest.GetName());
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemEventSourceId,
+            leaderRequest.GetHeaders().GetFileSystemEventSourceId());
+
+        const auto shardRequest =
+            GetRequest<TEvService::TGetNodeAttrMethod>(*shardEndpoint);
+        UNIT_ASSERT_VALUES_EQUAL(shardId, shardRequest.GetFileSystemId());
+        UNIT_ASSERT_VALUES_EQUAL("shard-node", shardRequest.GetName());
+        UNIT_ASSERT_VALUES_EQUAL(
+            shardFileSystemEventSourceId,
+            shardRequest.GetHeaders().GetFileSystemEventSourceId());
+
+        // the shard has lost its connection: its tablet has no such session
+        env.UpdateRdmaConnection(
+            shardId,
+            nullptr /* endpoint */,
+            0 /* fileSystemEventSourceId */);
+
+        env.Service.SendGetNodeAttrRequest(
+            env.Headers,
+            env.FileSystemId,
+            RootNodeId,
+            "file");
+        UNIT_ASSERT(
+            HasError(env.Service.RecvGetNodeAttrResponse()->GetError()));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EventTypeToProxyEventCount[TEvService::EvGetNodeAttrRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            shardEndpoint
+                ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendListNodesThroughTabletProxy)
+    {
+        TRdmaEnv env;
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.EventTypeToProxyEventCount.clear();
+
+        const auto response =
+            env.Service.ListNodes(env.Headers, env.FileSystemId, RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.NamesSize());
+        UNIT_ASSERT_VALUES_EQUAL("file", response->Record.GetNames(0));
+
+        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EventTypeToProxyEventCount[TEvService::EvListNodesRequest]);
     }
 
     Y_UNIT_TEST(ShouldPassThrottlingOfRdmaServerToClient)
