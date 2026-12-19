@@ -72,6 +72,8 @@ class FilestoreDaemonConfigGenerator:
         use_fast_shard_port=False,
         enable_external_data_channel=False,
         rdma_config=None,
+        use_ic_rdma=False,
+        rdma_interface="",
     ):
         self.__binary_path = binary_path
         self.__working_dir, self.__configs_dir = get_directories()
@@ -90,6 +92,8 @@ class FilestoreDaemonConfigGenerator:
         self.__diag_config = diag_config or TDiagnosticsConfig()
         self.__bs_failure_probability = bs_failure_probability
         self.__enable_external_data_channel = enable_external_data_channel
+        self.__use_ic_rdma = use_ic_rdma
+        self.__rdma_interface = rdma_interface
 
         self.__profile_log_path = self.__profile_file_path(profile_log)
 
@@ -294,6 +298,14 @@ class FilestoreDaemonConfigGenerator:
         auth_config.AccessServiceType = self.__access_service_type.access_service_type
         return auth_config
 
+    def __generate_ic_txt(self):
+        ic_config = TInterconnectConfig()
+        ic_config.EnableExternalDataChannel = self.__enable_external_data_channel
+        ic_config.UseRdma = self.__use_ic_rdma
+        if self.__use_ic_rdma:
+            ic_config.RdmaInterface = self.__rdma_interface
+        return ic_config
+
     def __generate_bs_txt(self, bs_failure_probability):
         blob_storage_config = TBlobStorageConfig()
         failure_injection_config = (
@@ -344,12 +356,10 @@ class FilestoreDaemonConfigGenerator:
                     "storage-nolocal.txt": self.__generate_storage_txt(True),
                     "dyn_ns.txt": self.__generate_dyn_ns_txt(),
                     "auth.txt": self.__generate_auth_txt(self.__access_service_port),
+                    "ic.txt": self.__generate_ic_txt(),
                 }
             )
-            if self.__enable_external_data_channel:
-                ic_config = TInterconnectConfig()
-                ic_config.EnableExternalDataChannel = True
-                self.__proto_configs["ic.txt"] = ic_config
+
             if self.__bs_failure_probability:
                 self.__proto_configs["bs.txt"] = self.__generate_bs_txt(self.__bs_failure_probability)
         self.__write_configs()
@@ -398,7 +408,7 @@ class FilestoreDaemonConfigGenerator:
                 "localhost:{}".format(self.__kikimr_port),
             ]
 
-            if self.__enable_external_data_channel:
+            if self.__enable_external_data_channel or self.__use_ic_rdma:
                 command += ["--ic-file", self.__config_file_path("ic.txt")]
 
             if self.__use_secure_registration:
@@ -488,6 +498,8 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
         use_fast_shard_port=False,
         enable_external_data_channel=False,
         rdma_config=None,
+        use_ic_rdma=False,
+        rdma_interface="",
     ):
         super().__init__(
             binary_path,
@@ -513,6 +525,8 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
             use_fast_shard_port=use_fast_shard_port,
             enable_external_data_channel=enable_external_data_channel,
             rdma_config=rdma_config,
+            use_ic_rdma=use_ic_rdma,
+            rdma_interface=rdma_interface,
         )
 
 
@@ -537,6 +551,8 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
         bs_failure_probability=None,
         enable_external_data_channel=False,
         rdma_config=None,
+        use_ic_rdma=False,
+        rdma_interface="",
     ):
         super().__init__(
             binary_path,
@@ -560,6 +576,8 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
             bs_failure_probability=bs_failure_probability,
             enable_external_data_channel=enable_external_data_channel,
             rdma_config=rdma_config,
+            use_ic_rdma=use_ic_rdma,
+            rdma_interface=rdma_interface,
         )
 
         self.__local_service_port = self._port_manager.reserve_port()

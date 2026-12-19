@@ -25,6 +25,11 @@ SET(
 )
 
 SET(QEMU_VIRTIO fs)
+# enable for ARM after upgrade to 25.2 ydbd binary
+IF (ARCH_X86_64)
+    SET(NFS_USE_IC_RDMA yes)
+    SET(NFS_RDMA_INTERFACE "eth0")
+ENDIF()
 
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/service-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-kikimr.inc)

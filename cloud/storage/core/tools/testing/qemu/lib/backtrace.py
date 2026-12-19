@@ -50,6 +50,8 @@ def _process_coredumps_script(gdb, backtrace_dir):
             | tail -n 200 \\
             | sudo tee "$backtrace_dir/guest-dmesg.txt"
 
+        sudo cp /var/log/soft-roce.log "$backtrace_dir/soft-roce.log" 2>/dev/null || true
+
         run_test_command=''
         if sudo test -f /tmp/run_test.command.txt; then
             run_test_command=$(sudo cat /tmp/run_test.command.txt)
