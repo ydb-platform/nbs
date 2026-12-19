@@ -1032,11 +1032,10 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
         }
     }
 
-    static void TestCpuLackHysteresis(
-        NProto::TStorageServiceConfig config,
-        ui64 pullThreshold)
+    static TVolumeBalancerStateTestEnv CreateCpuLackTestEnv(
+        NProto::TStorageServiceConfig config)
     {
-        TVolumeBalancerStateTestEnv env = {
+        return {
             CreateStorageConfig(
                 NProto::PREEMPTION_MOVE_MOST_HEAVY,
                 /*volumeBalancerEnabled=*/true,
@@ -1049,6 +1048,13 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 {.DiskId = "local", .SufferCount = 1},
                 {.DiskId = "remote", .IsLocal = false},
             }};
+    }
+
+    static void TestCpuLackHysteresis(
+        NProto::TStorageServiceConfig config,
+        ui64 pullThreshold)
+    {
+        auto env = CreateCpuLackTestEnv(std::move(config));
 
         auto check = [&](ui64 cpuLack, const TString& push, const TString& pull)
         {
@@ -1078,23 +1084,10 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
 
     Y_UNIT_TEST(ShouldHandleDeltaExceedingCpuLackThreshold)
     {
-        for (ui32 delta: {70u, 71u}) {
+        for (ui32 delta: {71u, 100u}) {
             NProto::TStorageServiceConfig config;
             config.SetCpuLackThresholdDelta(delta);
-
-            TVolumeBalancerStateTestEnv env = {
-                CreateStorageConfig(
-                    NProto::PREEMPTION_MOVE_MOST_HEAVY,
-                    /*volumeBalancerEnabled=*/true,
-                    DefaultCpuThreshold,
-                    nullptr,
-                    UpdateCountersInterval,
-                    std::move(config)),
-                CreateDiagnosticsConfig(),
-                {
-                    {.DiskId = "local", .SufferCount = 1},
-                    {.DiskId = "remote", .IsLocal = false},
-                }};
+            auto env = CreateCpuLackTestEnv(std::move(config));
 
             env.Simulate(UpdateCountersInterval, 0);
             UNIT_ASSERT(!env.GetVolumeToPush());

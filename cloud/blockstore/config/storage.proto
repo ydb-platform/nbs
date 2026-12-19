@@ -1899,5 +1899,6 @@ message TStorageServiceConfig
     // Hysteresis margin for CPU wait, in percentage points.
     // In ENABLE mode, the balancer pulls volumes only when CPU wait is below
     // CpuLackThreshold - CpuLackThresholdDelta.
+    // A delta that is greater than CpuLackThreshold is ignored.
     optional uint32 CpuLackThresholdDelta = 581 [(NMarkers.AllowRuntimeUpdate) = true];
 }
