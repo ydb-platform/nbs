@@ -144,6 +144,6 @@ func TestS3ResumeRejectsChangedDestination(t *testing.T) {
 		func(context.Context) error { return fmt.Errorf("unexpected save") },
 	)
 	require.ErrorContains(t, err, "destination changed")
-	require.Zero(t, source.readyCalls)
+	require.Zero(t, source.readyCalls.Load())
 	require.Empty(t, destination.uploads)
 }

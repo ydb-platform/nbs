@@ -48,7 +48,8 @@ func TestExportImageStartsCopyOnlyWhenReady(t *testing.T) {
 
 			if ready {
 				execCtx.On("GetTaskID").Return("export-task").Once()
-				execCtx.On("SaveState", mock.Anything).Return(nil).Once()
+				// The request is saved before the copy is scheduled.
+				execCtx.On("SaveState", mock.Anything).Return(nil).Twice()
 				scheduler.On(
 					"ScheduleTask", mock.Anything,
 					"dataplane.ExportImageToS3", "",
@@ -59,7 +60,10 @@ func TestExportImageStartsCopyOnlyWhenReady(t *testing.T) {
 						return req.SnapshotId == "image" &&
 							req.ImageId == "image" &&
 							req.FolderId == "folder" &&
-							req.ComputeTaskId == "compute-export-task"
+							req.ComputeTaskId == "compute-export-task" &&
+							// The task does not hold the resource, so the copy
+							// locks the snapshot.
+							!req.SkipSnapshotLock
 					}),
 				).Return("copy-task", nil).Once()
 				scheduler.On(
@@ -81,8 +85,14 @@ func TestExportImageStartsCopyOnlyWhenReady(t *testing.T) {
 			if ready {
 				require.ErrorIs(t, err, errors.NewInterruptExecutionError())
 				require.Equal(t, "copy-task", task.state.DataplaneTaskId)
+				require.NotNil(t, task.state.DataplaneRequest)
 			} else {
-				require.ErrorContains(t, err, "is absent or not ready")
+				require.Equal(t, codes.Aborted, status.Code(err))
+				require.Equal(
+					t,
+					"The image is being deleted or does not exist.",
+					status.Convert(err).Message(),
+				)
 				require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
 				require.Empty(t, task.state.DataplaneTaskId)
 				scheduler.AssertNotCalled(
@@ -159,6 +169,53 @@ func TestExportImageResumesExistingCopy(t *testing.T) {
 	scheduler.AssertNotCalled(t, "ScheduleTask", mock.Anything,
 		mock.Anything, mock.Anything, mock.Anything)
 	mock.AssertExpectationsForObjects(t, scheduler, execCtx)
+}
+
+// After a restart, the task schedules the saved request again without reading
+// the image, which the deletion may have marked: the copy may already run, and
+// the scheduler returns it by the idempotency key.
+func TestExportImageSchedulesSavedRequestAgain(t *testing.T) {
+	ctx := context.Background()
+	// The storage mock fails the test if the task reads the image.
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	request := &dataplane_protos.ExportSnapshotRequest{
+		SnapshotId:    "image",
+		ImageId:       "image",
+		ComputeTaskId: "compute-export-task",
+	}
+
+	execCtx.On("GetTaskID").Return("export-task").Once()
+	scheduler.On(
+		"ScheduleTask",
+		mock.MatchedBy(func(ctx context.Context) bool {
+			return headers.GetIdempotencyKey(ctx) == "export-task_export"
+		}),
+		"dataplane.ExportImageToS3",
+		"",
+		request,
+	).Return("copy-task", nil).Once()
+	execCtx.On("SaveState", ctx).Return(nil).Once()
+	scheduler.On("WaitTask", ctx, execCtx, "copy-task").Return(
+		nil,
+		errors.NewInterruptExecutionError(),
+	).Once()
+
+	task := &exportImageTask{
+		scheduler: scheduler,
+		storage:   storage,
+		config:    &server_config.ExportConfig{},
+		request: &api.ExportImageRequest{
+			ImageId:  "image",
+			FolderId: "folder",
+		},
+		state: &protos.ExportImageTaskState{DataplaneRequest: request},
+	}
+	err := task.Run(ctx, execCtx)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.Equal(t, "copy-task", task.state.DataplaneTaskId)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
 }
 
 func TestExportImageRequiresComputeTaskID(t *testing.T) {

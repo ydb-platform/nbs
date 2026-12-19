@@ -48,7 +48,8 @@ func TestExportSnapshotStartsCopyOnlyWhenReady(t *testing.T) {
 
 			if ready {
 				execCtx.On("GetTaskID").Return("export-task").Once()
-				execCtx.On("SaveState", mock.Anything).Return(nil).Once()
+				// The request is saved before the copy is scheduled.
+				execCtx.On("SaveState", mock.Anything).Return(nil).Twice()
 				scheduler.On(
 					"ScheduleTask", mock.Anything,
 					"dataplane.ExportSnapshotToS3", "",
@@ -58,7 +59,10 @@ func TestExportSnapshotStartsCopyOnlyWhenReady(t *testing.T) {
 
 						return req.SnapshotId == "snapshot" &&
 							req.FolderId == "folder" &&
-							req.ComputeTaskId == "compute-export-task"
+							req.ComputeTaskId == "compute-export-task" &&
+							// The task does not hold the resource, so the copy
+							// locks the snapshot.
+							!req.SkipSnapshotLock
 					}),
 				).Return("copy-task", nil).Once()
 				scheduler.On(
@@ -80,8 +84,14 @@ func TestExportSnapshotStartsCopyOnlyWhenReady(t *testing.T) {
 			if ready {
 				require.ErrorIs(t, err, errors.NewInterruptExecutionError())
 				require.Equal(t, "copy-task", task.state.DataplaneTaskId)
+				require.NotNil(t, task.state.DataplaneRequest)
 			} else {
-				require.ErrorContains(t, err, "is absent or not ready")
+				require.Equal(t, codes.Aborted, status.Code(err))
+				require.Equal(
+					t,
+					"The snapshot is being deleted or does not exist.",
+					status.Convert(err).Message(),
+				)
 				require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
 				require.Empty(t, task.state.DataplaneTaskId)
 				scheduler.AssertNotCalled(
@@ -94,6 +104,52 @@ func TestExportSnapshotStartsCopyOnlyWhenReady(t *testing.T) {
 			mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
 		})
 	}
+}
+
+// After a restart, the task schedules the saved request again without reading
+// the snapshot, which the deletion may have marked: the copy may already run, and
+// the scheduler returns it by the idempotency key.
+func TestExportSnapshotSchedulesSavedRequestAgain(t *testing.T) {
+	ctx := context.Background()
+	// The storage mock fails the test if the task reads the snapshot.
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	request := &dataplane_protos.ExportSnapshotRequest{
+		SnapshotId:    "snapshot",
+		ComputeTaskId: "compute-export-task",
+	}
+
+	execCtx.On("GetTaskID").Return("export-task").Once()
+	scheduler.On(
+		"ScheduleTask",
+		mock.MatchedBy(func(ctx context.Context) bool {
+			return headers.GetIdempotencyKey(ctx) == "export-task_export"
+		}),
+		"dataplane.ExportSnapshotToS3",
+		"",
+		request,
+	).Return("copy-task", nil).Once()
+	execCtx.On("SaveState", ctx).Return(nil).Once()
+	scheduler.On("WaitTask", ctx, execCtx, "copy-task").Return(
+		nil,
+		errors.NewInterruptExecutionError(),
+	).Once()
+
+	task := &exportSnapshotTask{
+		scheduler: scheduler,
+		storage:   storage,
+		config:    &server_config.ExportConfig{},
+		request: &api.ExportSnapshotRequest{
+			SnapshotId: "snapshot",
+			FolderId:   "folder",
+		},
+		state: &protos.ExportSnapshotTaskState{DataplaneRequest: request},
+	}
+	err := task.Run(ctx, execCtx)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.Equal(t, "copy-task", task.state.DataplaneTaskId)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
 }
 
 func TestExportSnapshotRequiresComputeTaskID(t *testing.T) {

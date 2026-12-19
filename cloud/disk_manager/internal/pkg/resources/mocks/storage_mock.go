@@ -738,3 +738,43 @@ func (s *StorageMock) UnlockDisk(
 
 	return s.Called(ctx, tx, diskID, taskID).Error(0)
 }
+
+func (s *StorageMock) HoldSnapshotForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+	taskID string,
+) error {
+
+	return s.Called(ctx, tx, snapshotID, taskID).Error(0)
+}
+
+func (s *StorageMock) ReleaseSnapshotForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+	taskID string,
+) error {
+
+	return s.Called(ctx, tx, snapshotID, taskID).Error(0)
+}
+
+func (s *StorageMock) HoldImageForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	imageID string,
+	taskID string,
+) error {
+
+	return s.Called(ctx, tx, imageID, taskID).Error(0)
+}
+
+func (s *StorageMock) ReleaseImageForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	imageID string,
+	taskID string,
+) error {
+
+	return s.Called(ctx, tx, imageID, taskID).Error(0)
+}

@@ -3,6 +3,8 @@ GO_LIBRARY()
 SRCS(
     common.go
     disks.go
+    errors.go
+    export_hold.go
     filesystems.go
     filesystem_snapshots.go
     images.go
@@ -14,6 +16,7 @@ SRCS(
 GO_TEST_SRCS(
     common_test.go
     disks_test.go
+    export_hold_test.go
     filesystems_test.go
     filesystem_snapshots_test.go
     images_test.go

@@ -7,6 +7,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
+	services_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/images/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
@@ -95,7 +96,13 @@ func deleteImage(
 		return err
 	}
 
-	return storage.ImageDeleted(ctx, imageID, time.Now())
+	return services_common.FinishDeletionCancellingExport(
+		ctx,
+		scheduler,
+		func() error {
+			return storage.ImageDeleted(ctx, imageID, time.Now())
+		},
+	)
 }
 
 func scheduleRetireBaseDisks(
