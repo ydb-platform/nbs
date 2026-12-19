@@ -48,6 +48,8 @@ constexpr bool HasUnreleasedData(const TNodeTableSlot& slot)
     return slot.AllocatedSize > slot.Size;
 }
 
+NProto::TError MakeNodeGrowthError(const TNodeTableSlot& slot, ui64 newSize);
+
 // Node flags are bit numbers in TNodeTableSlot::Flags.
 constexpr bool HasNodeFlag(ui32 flags, ui32 flag)
 {

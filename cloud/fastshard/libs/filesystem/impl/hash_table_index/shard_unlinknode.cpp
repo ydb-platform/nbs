@@ -2,17 +2,6 @@
 
 namespace NCloud::NFastShard {
 
-namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-// Limits of a single log record which releases the page clusters of a node.
-
-constexpr ui64 MaxReleasedPageClusterCount = 1024;
-constexpr ui64 MaxReleaseLookupCount = 16384;
-constexpr ui64 MaxReleasePageGroupCount = 64;
-
-}   // namespace
-
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError THashTableIndexShardImpl::ReleasePageClusters(
