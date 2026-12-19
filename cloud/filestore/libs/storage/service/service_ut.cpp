@@ -5386,11 +5386,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         storageConfig.SetZeroCopyWriteEnabled(true);
         storageConfig.SetExternalWriteDataPayloadEnabled(true);
         storageConfig.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(
-            storageConfig,
-            4_KB,
-            std::vector<ui64>(64, 4_KB),
-            true /* expectCopiedExternalPayload */);
+
+        for (bool enableRdmaForWrites: {false, true}) {
+            storageConfig.SetEnableRdmaForWrites(enableRdmaForWrites);
+            TestZeroCopyWrite(
+                storageConfig,
+                4_KB,
+                std::vector<ui64>(64, 4_KB),
+                true /* expectCopiedExternalPayload */);
+        }
     }
 
     PARAMETRIZED_TEST(TestUnalignedZeroCopyWriteCopiesExternalPayload)
@@ -5400,11 +5404,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         storageConfig.SetZeroCopyWriteEnabled(true);
         storageConfig.SetExternalWriteDataPayloadEnabled(true);
         storageConfig.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(
-            storageConfig,
-            111,
-            std::vector<ui64>(64, 4_KB),
-            true /* expectCopiedExternalPayload */);
+
+        for (bool enableRdmaForWrites: {false, true}) {
+            storageConfig.SetEnableRdmaForWrites(enableRdmaForWrites);
+            TestZeroCopyWrite(
+                storageConfig,
+                111,
+                std::vector<ui64>(64, 4_KB),
+                true /* expectCopiedExternalPayload */);
+        }
     }
 
     PARAMETRIZED_TEST(TestThreeStageWriteFallbackCopiesExternalPayload)
@@ -5414,12 +5422,16 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         storageConfig.SetZeroCopyWriteEnabled(true);
         storageConfig.SetExternalWriteDataPayloadEnabled(true);
         storageConfig.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(
-            storageConfig,
-            0,
-            std::vector<ui64>(64, 4_KB),
-            true /* expectCopiedExternalPayload */,
-            true /* forceThreeStageFallback */);
+
+        for (bool enableRdmaForWrites: {false, true}) {
+            storageConfig.SetEnableRdmaForWrites(enableRdmaForWrites);
+            TestZeroCopyWrite(
+                storageConfig,
+                0,
+                std::vector<ui64>(64, 4_KB),
+                true /* expectCopiedExternalPayload */,
+                true /* forceThreeStageFallback */);
+        }
     }
 
     PARAMETRIZED_TEST(TestZeroCopyWriteWithEmptyIovecs)
