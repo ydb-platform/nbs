@@ -287,6 +287,8 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     //
 
     EXPECT_FALSE(html.Str().Contains("{{")) << html.Str();
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
@@ -311,6 +313,8 @@ TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
     auto capacity = config;
     capacity.MutablePersistentConfig()->SetExpectedGroupCapacity(128_MB);
     EXPECT_EQ(E_ARGUMENT, shard->ValidateConfigUpdate(config, capacity).GetCode());
+
+    shard->TearDown().Wait();
 }
 
 TEST(StorageGroupFactoryTest, ChecksDeviceCount)

@@ -369,6 +369,8 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
         EXPECT_EQ(S_OK, response.GetError().GetCode())
             << FormatError(response.GetError());
     }
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
@@ -405,6 +407,8 @@ TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
     ASSERT_FALSE(links.empty());
     EXPECT_EQ(42U, links.front().Lsn);
     EXPECT_EQ(41U, links.front().PrevLsn);
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
@@ -458,6 +462,8 @@ TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
     EXPECT_EQ(links[1].Lsn, links[0].Lsn + 1);
     EXPECT_EQ(links[2].Lsn, links[1].Lsn + 1);
     EXPECT_GT(links[3].Lsn, links[2].Lsn + 1);
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
