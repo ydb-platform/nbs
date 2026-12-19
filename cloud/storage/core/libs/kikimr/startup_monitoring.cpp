@@ -45,6 +45,12 @@ THttpServerOptions MakeListenerOptions(
         config.GetMonitoringAddress(),
         config.GetMonitoringThreads());
 
+    // Shutdown() closes the startup listener's sockets asynchronously.
+    // Kikimr monitoring can try to bind the same port before they close and
+    // get EADDRINUSE. Both listeners need SO_REUSEPORT to bind during this
+    // overlap.
+    options.EnableReusePort(true);
+
     // At handover, Shutdown() signals the listener to stop accepting new
     // connections and returns without waiting for active scrapes. Later,
     // Stop() waits for those scrapes to finish. Disable keep-alive so
