@@ -995,6 +995,42 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
                 ->Val());
     }
 
+    Y_UNIT_TEST(ShouldSkipBalancingOnCpuWaitReadError)
+    {
+        TVolumeBalancerTestEnv testEnv;
+        TVolumeBalancerConfigBuilder config;
+        config.WithEnabled(true).WithInitialPullDelay(UpdateCountersInterval);
+        const auto actorId = testEnv.Register(CreateVolumeBalancerActor(
+            config,
+            testEnv.VolumeStats,
+            testEnv.Fetcher,
+            testEnv.GetEdgeActor()));
+        testEnv.DispatchEvents();
+
+        auto poll = [&](TResultOrError<double> cpuWait,
+                        TMaybe<EChangeBindingOp> expected)
+        {
+            return RunState(
+                testEnv,
+                actorId,
+                {
+                    {.DiskId = "local"},
+                    {.DiskId = "remote",
+                     .IsLocal = false,
+                     .Source = NProto::SOURCE_BALANCER},
+                },
+                {{"local", 1}},
+                cpuWait,
+                expected,
+                UpdateCountersInterval);
+        };
+
+        poll(0.0, {});
+        poll(MakeError(E_INVALID_STATE), {});
+        const auto diskId = poll(0.0, EChangeBindingOp::ACQUIRE_FROM_HIVE);
+        UNIT_ASSERT_VALUES_EQUAL("remote", diskId);
+    }
+
     Y_UNIT_TEST(ShouldRespectInProgressLimitDisabled)
     {
         TVolumeBalancerTestEnv testEnv;

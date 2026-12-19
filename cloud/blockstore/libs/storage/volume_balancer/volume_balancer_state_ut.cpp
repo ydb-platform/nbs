@@ -24,7 +24,7 @@ namespace {
 
 constexpr ui64 DefaultCpuThreshold = 70;
 constexpr ui64 CpuOverload = 80;
-constexpr ui64 CpuUnderload = 40;
+constexpr ui64 CpuUnderload = 10;
 constexpr TDuration InitialPullDelay = TDuration::Minutes(1);
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -732,9 +732,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 CreateVolumeStats({.DiskId = "vol0", .IsLocal = false}),
                 CreateVolumeStats({.DiskId = "vol1", .IsLocal = false})};
 
-            state.UpdateVolumeStats(vols, perfMap, 40, now);
+            state.UpdateVolumeStats(vols, perfMap, CpuUnderload, now);
             now += storageConfig->GetInitialPullDelay();
-            state.UpdateVolumeStats(vols, std::move(perfMap), 40, now);
+            state.UpdateVolumeStats(vols, perfMap, CpuUnderload, now);
 
             UNIT_ASSERT(!state.GetVolumeToPush());
             UNIT_ASSERT(!state.GetVolumeToPull());
@@ -1029,6 +1029,72 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 test.ExpectedPushSuppressed,
                 testEnv.IsPushSuppressed(),
                 test.Name);
+        }
+    }
+
+    static TVolumeBalancerStateTestEnv CreateCpuLackTestEnv(
+        NProto::TStorageServiceConfig config)
+    {
+        return {
+            CreateStorageConfig(
+                NProto::PREEMPTION_MOVE_MOST_HEAVY,
+                /*volumeBalancerEnabled=*/true,
+                DefaultCpuThreshold,
+                nullptr,
+                UpdateCountersInterval,
+                std::move(config)),
+            CreateDiagnosticsConfig(),
+            {
+                {.DiskId = "local", .SufferCount = 1},
+                {.DiskId = "remote", .IsLocal = false},
+            }};
+    }
+
+    static void TestCpuLackHysteresis(
+        NProto::TStorageServiceConfig config,
+        ui64 pullThreshold)
+    {
+        auto env = CreateCpuLackTestEnv(std::move(config));
+
+        auto check = [&](ui64 cpuLack, const TString& push, const TString& pull)
+        {
+            env.Simulate(UpdateCountersInterval, cpuLack);
+            UNIT_ASSERT_VALUES_EQUAL_C(push, env.GetVolumeToPush(), cpuLack);
+            UNIT_ASSERT_VALUES_EQUAL_C(pull, env.GetVolumeToPull(), cpuLack);
+        };
+
+        check(DefaultCpuThreshold, "local", "");
+        check(DefaultCpuThreshold - 1, "", "");
+        check(pullThreshold, "", "");
+        check(pullThreshold - 1, "", "remote");
+        check(pullThreshold, "", "");
+    }
+
+    Y_UNIT_TEST(ShouldRespectDefaultCpuLackHysteresis)
+    {
+        TestCpuLackHysteresis({}, /*pullThreshold=*/20);
+    }
+
+    Y_UNIT_TEST(ShouldRespectCpuLackHysteresis)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetCpuLackThresholdDelta(5);
+        TestCpuLackHysteresis(std::move(config), /*pullThreshold=*/65);
+    }
+
+    Y_UNIT_TEST(ShouldHandleDeltaExceedingCpuLackThreshold)
+    {
+        for (ui32 delta: {71u, 100u}) {
+            NProto::TStorageServiceConfig config;
+            config.SetCpuLackThresholdDelta(delta);
+            auto env = CreateCpuLackTestEnv(std::move(config));
+
+            env.Simulate(UpdateCountersInterval, 0);
+            UNIT_ASSERT(!env.GetVolumeToPush());
+            UNIT_ASSERT_VALUES_EQUAL(env.GetVolumeToPull(), "remote");
+
+            env.Simulate(UpdateCountersInterval, DefaultCpuThreshold);
+            UNIT_ASSERT_VALUES_EQUAL("local", env.GetVolumeToPush());
         }
     }
 }

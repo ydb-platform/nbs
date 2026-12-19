@@ -83,7 +83,7 @@ TVolumeBalancerState::TVolumeBalancerState(
 void TVolumeBalancerState::UpdateVolumeStats(
     TVector<NProto::TVolumeBalancerDiskStats> stats,
     const TPerfGuaranteesMap& perfMap,
-    ui64 cpuLack,
+    std::optional<ui64> cpuLack,
     TInstant now)
 {
     CpuLack = cpuLack;
@@ -103,19 +103,30 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     SwitchToWarningIfNeeded();
 
-    // Push the volume, if balancer is in ENABLE state and if the CPU is in
-    // emergency state. Otherwise, pull the volume
-    const bool pushVolume =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        cpuLack >= StorageConfig->GetCpuLackThreshold();
+    VolumeToPush = {};
+    VolumeToPull = {};
+    PushSuppressedByLoad = false;
 
-    PushSuppressedByLoad = pushVolume && SuppressPushByLoad();
+    // Preempted volumes suffer: pull them back whatever the CPU wait is
+    if (Status == NPrivateProto::EBalancerOpStatus::WARNING) {
+        UpdateVolumeToPull(now);
+        return;
+    }
 
-    if (pushVolume) {
-        VolumeToPull = {};
+    // Otherwise act only in ENABLE state and only on a known CPU wait
+    if (Status != NPrivateProto::EBalancerOpStatus::ENABLE || !cpuLack) {
+        return;
+    }
+    const ui32 pushThreshold = StorageConfig->GetCpuLackThreshold();
+
+    const ui32 delta = StorageConfig->GetCpuLackThresholdDelta();
+    const ui32 pullThreshold =
+        pushThreshold < delta ? pushThreshold : pushThreshold - delta;
+
+    if (*cpuLack >= pushThreshold) {
+        PushSuppressedByLoad = SuppressPushByLoad();
         UpdateVolumeToPush();
-    } else {
-        VolumeToPush = {};
+    } else if (*cpuLack < pullThreshold) {
         UpdateVolumeToPull(now);
     }
 }
@@ -320,6 +331,12 @@ void TVolumeBalancerState::RenderConfig(TStringStream& out) const
                     TABLED() { out << StorageConfig->GetCpuLackThreshold(); }
                 }
                 TABLER() {
+                    TABLED() { out << "CpuLackThresholdDelta"; }
+                    TABLED() {
+                        out << StorageConfig->GetCpuLackThresholdDelta();
+                    }
+                }
+                TABLER() {
                     TABLED() { out << "Initial pull delay"; }
                     TABLED() { out << StorageConfig->GetInitialPullDelay(); }
                 }
@@ -362,7 +379,13 @@ void TVolumeBalancerState::RenderState(TStringStream& out) const
                 }
                 TABLER() {
                     TABLED() { out << "CPUs needed"; }
-                    TABLED() { out << CpuLack; }
+                    TABLED() {
+                        if (CpuLack) {
+                            out << *CpuLack;
+                        } else {
+                            out << "Undefined";
+                        }
+                    }
                 }
             }
         }
@@ -405,7 +428,6 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
-    VolumeToPush = {};
     if (PushSuppressedByLoad) {
         return;
     }
@@ -443,8 +465,6 @@ void TVolumeBalancerState::UpdateVolumeToPush()
 
 void TVolumeBalancerState::UpdateVolumeToPull(TInstant now)
 {
-    VolumeToPull = {};
-
     for (const auto& v: Volumes) {
         if (IsVolumePreemptibleToPull(v.first, v.second, now)) {
             VolumeToPull = v.first;
@@ -489,11 +509,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
     const TVolumeInfo& volume,
     TInstant now) const
 {
-    const bool isPullEnabled =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE ||
-        Status == NPrivateProto::EBalancerOpStatus::WARNING;
-
-    return isPullEnabled && IsPreemptionEnabled(diskId, volume) &&
+    return IsPreemptionEnabled(diskId, volume) &&
            volume.IsPreemptedByBalancer() && volume.NextPullAttempt <= now &&
            !VolumesInProgress.contains(diskId);
 }
