@@ -161,11 +161,11 @@ struct TWriteRequestContext
 
 TRcBuf AllocateBuffer(
     const TActorContext& ctx,
-    const TWriteRequestContext& requestContext,
+    const bool enableRdmaForWrites,
     ui64 bufferSize)
 {
     TRcBuf putData;
-    if (requestContext.EnableRdmaForWrites) {
+    if (enableRdmaForWrites) {
         return ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
             bufferSize,
             0,
@@ -236,7 +236,10 @@ void PrepareWriteDataRequestPayload(
     };
 
     if (requestContext.ExternalWriteDataPayloadEnabled) {
-        auto buffer = AllocateBuffer(ctx, requestContext, bytesToCopy);
+        auto buffer = AllocateBuffer(
+            ctx,
+            requestContext.EnableRdmaForWrites,
+            bytesToCopy);
         copyTo(buffer.GetDataMut());
         request.AddPayload(TRope(std::move(buffer)));
     } else {
@@ -674,11 +677,11 @@ private:
             if (!iovecs.empty()) {
                 TRcBuf putData = AllocateBuffer(
                     ctx,
-                    state.RequestContext,
+                    state.RequestContext.EnableRdmaForWrites,
                     blobId.BlobSize());
 
                 auto bytesCopied = TRopeUtils::SafeMemcpy(
-                    &putData[0],
+                    putData.GetDataMut(),
                     ropeIt,
                     blobId.BlobSize());
                 SERVICE_VERIFY(bytesCopied == blobId.BlobSize());
