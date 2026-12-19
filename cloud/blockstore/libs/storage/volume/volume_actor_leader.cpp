@@ -194,7 +194,8 @@ void TVolumeActor::HandleLinkLeaderVolumeToFollower(
         ctx,
         LogTitle.GetBrief(),
         SelfId(),
-        createFollowerRequest.Link);
+        createFollowerRequest.Link,
+        TFollowerDiskInfo::EState::None);
 
     createFollowerRequest.CreateVolumeLinkActor = actor;
 }
@@ -206,7 +207,7 @@ void TVolumeActor::HandleUnlinkLeaderVolumeFromFollower(
     const auto* msg = ev->Get();
 
     auto link = TLeaderFollowerLink{
-        .LinkUUID = "",
+        .LinkUUID = msg->Record.GetLinkUUID(),
         .LeaderDiskId = msg->Record.GetDiskId(),
         .LeaderCellId = msg->Record.GetLeaderCellId(),
         .FollowerDiskId = msg->Record.GetFollowerDiskId(),

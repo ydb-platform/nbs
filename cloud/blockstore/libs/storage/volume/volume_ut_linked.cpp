@@ -850,8 +850,20 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// These fixtures forward both volumes through one local VolumeProxy.
+// Cross-cell routing is covered by the link actor and service tests.
 Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 {
+    TLeaderFollowerLink MakeLocalLink()
+    {
+        return {
+            .LinkUUID = "",
+            .LeaderDiskId = "vol1",
+            .LeaderCellId = "su1",
+            .FollowerDiskId = "vol2",
+            .FollowerCellId = "su1"};
+    }
+
     Y_UNIT_TEST(ShouldKeepOneRetryTimerForRetriableLinkErrors)
     {
         auto runtime = PrepareTestActorRuntime();
@@ -1122,12 +1134,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         runtime->SetEventFilter(volumeProxyRequestHandler);
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         {
             // Create link
             auto response = volume1.LinkLeaderVolumeToFollower(link);
@@ -1319,12 +1326,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         runtime->SetEventFilter(volumeProxyRequestHandler);
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
 
         // Create link
         volume1.LinkLeaderVolumeToFollower(link);
@@ -1417,12 +1419,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         runtime->SetEventFilter(volumeProxyRequestHandler);
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
 
         // Create link
         volume1.SendLinkLeaderVolumeToFollowerRequest(link);
@@ -1575,12 +1572,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
         }
 
         // Link volumes
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         {
             volume1.SendLinkLeaderVolumeToFollowerRequest(link);
             auto response = volume1.RecvLinkLeaderVolumeToFollowerResponse();
@@ -1887,12 +1879,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
         }
 
         // Link volumes
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         {
             auto response = volume1.LinkLeaderVolumeToFollower(link);
             link.LinkUUID = response->Record.GetLinkUUID();
@@ -2146,12 +2133,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         // Link volumes
         {
-            TLeaderFollowerLink link{
-                .LinkUUID = "",
-                .LeaderDiskId = "vol1",
-                .LeaderCellId = "su1",
-                .FollowerDiskId = "vol2",
-                .FollowerCellId = "su2"};
+            auto link = MakeLocalLink();
 
             auto response = volume1.LinkLeaderVolumeToFollower(link);
             link.LinkUUID = response->Record.GetLinkUUID();
@@ -2315,12 +2297,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         // Link volumes
         {
-            TLeaderFollowerLink link{
-                .LinkUUID = "",
-                .LeaderDiskId = "vol1",
-                .LeaderCellId = "su1",
-                .FollowerDiskId = "vol2",
-                .FollowerCellId = "su2"};
+            auto link = MakeLocalLink();
 
             auto response = volume1.LinkLeaderVolumeToFollower(link);
             link.LinkUUID = response->Record.GetLinkUUID();
@@ -2427,12 +2404,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
 
         // Link volumes
         {
-            TLeaderFollowerLink link{
-                .LinkUUID = "",
-                .LeaderDiskId = "vol1",
-                .LeaderCellId = "su1",
-                .FollowerDiskId = "vol2",
-                .FollowerCellId = "su2"};
+            auto link = MakeLocalLink();
 
             auto response = volume1.LinkLeaderVolumeToFollower(link);
             link.LinkUUID = response->Record.GetLinkUUID();
@@ -2943,12 +2915,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             clientInfo1.GetClientId(),
             'a');
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         auto linkResponse = volume1.LinkLeaderVolumeToFollower(link);
         link.LinkUUID = linkResponse->Record.GetLinkUUID();
 
@@ -3054,7 +3021,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                          .LeaderDiskId = "vol1",
                          .LeaderCellId = "leader-cell",
                          .FollowerDiskId = "vol2",
-                         .FollowerCellId = "follower-cell"},
+                         .FollowerCellId = "leader-cell"},
                     .CreatedAt = TInstant::Now(),
                     .State = persistedState,
                     .MediaKind = NProto::STORAGE_MEDIA_SSD}});
@@ -3406,7 +3373,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                              .LeaderDiskId = "vol1",
                              .LeaderCellId = "leader-cell",
                              .FollowerDiskId = "vol2",
-                             .FollowerCellId = "follower-cell"},
+                             .FollowerCellId = "leader-cell"},
                         .CreatedAt = TInstant::Now(),
                         .State = persistedState,
                         .MediaKind = NProto::STORAGE_MEDIA_SSD}}));
@@ -3637,12 +3604,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             .VolumeClient = &volume2,
             .VolumeClientInfo = nullptr};
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         volume1.LinkLeaderVolumeToFollower(link);
         UNIT_ASSERT_EQUAL(TFollowerDiskInfo::EState::Preparing, followerState);
 
@@ -3790,12 +3752,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             .VolumeClient = &volume2,
             .VolumeClientInfo = nullptr};
 
-        TLeaderFollowerLink link{
-            .LinkUUID = "",
-            .LeaderDiskId = "vol1",
-            .LeaderCellId = "su1",
-            .FollowerDiskId = "vol2",
-            .FollowerCellId = "su2"};
+        auto link = MakeLocalLink();
         volume1.LinkLeaderVolumeToFollower(link);
         UNIT_ASSERT_EQUAL(TFollowerDiskInfo::EState::Preparing, followerState);
 

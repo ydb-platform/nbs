@@ -13,6 +13,8 @@ namespace NCloud::NBlockStore::NStorage {
 // These events are local: the proxy and its callers belong to the same node.
 struct TEvCellProxy
 {
+    static constexpr auto DefaultRequestTimeout = TDuration::Seconds(30);
+
     struct TInitializeRequest
     {
         NCells::ICellManagerPtr CellManager;

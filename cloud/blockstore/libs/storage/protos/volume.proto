@@ -867,6 +867,15 @@ message TLinkLeaderVolumeToFollowerResponse
     TResponseHeaders Headers = 1000;
 }
 
+// Controls which links GetLinkStatus can return. Regular status queries see
+// only persisted links. Cross-cell cancellation also needs the link UUID
+// before the leader persists the link.
+enum ELinkLookupMode
+{
+    LINK_LOOKUP_PERSISTED_ONLY = 0;
+    LINK_LOOKUP_INCLUDE_PENDING_CREATION = 1;
+}
+
 message TGetLinkStatusRequest
 {
     // Optional request headers.
@@ -886,6 +895,8 @@ message TGetLinkStatusRequest
 
     // Follower volume cell.
     string FollowerCellId = 6;
+
+    ELinkLookupMode LookupMode = 7;
 }
 
 message TGetLinkStatusResponse
@@ -932,6 +943,11 @@ message TUnlinkLeaderVolumeFromFollowerRequest
 
     // Follower volume cell Id.
     string FollowerCellId = 5;
+
+    // Cross-cell unlink uses the UUID sent to the follower so a delayed
+    // request cannot remove a link recreated at the same addresses.
+    // Same-cell unlink leaves this empty and matches by disk and cell IDs.
+    string LinkUUID = 6;
 }
 
 message TUnlinkLeaderVolumeFromFollowerResponse
