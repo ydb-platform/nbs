@@ -1,9 +1,12 @@
 #include "null_storage_group.h"
 
+#include <cloud/fastshard/libs/sn/testlib/delay_policy.h>
+
 #include <silk/fibers/fiber.h>
 
 namespace NCloud::NFastShard {
 
+using NCloud::NFastShard::CreateLognormalDelayPolicy;
 using NCloud::NFastShard::IDelayPolicyPtr;
 using NCloud::NFastShard::IStorageGroup;
 using NCloud::NFastShard::TLsnLink;
@@ -14,15 +17,39 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr TDuration UnitDelay = TDuration::Seconds(1);
+
+//
+// Standard deviation of the delays relative to their mean.
+//
+
+constexpr double DelayStdDevShare = 0.1;
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TNullStorageGroup final: public IStorageGroup
 {
 private:
-    const IDelayPolicyPtr DelayPolicy;
+    const TLatencyModel ReadLatency;
+    const TLatencyModel WriteLatency;
     const ui32 PageSize;
 
+    //
+    // Samples the delay relative to the mean: a lognormal variable
+    // multiplied by a constant stays lognormal with the same ratio of the
+    // standard deviation to the mean.
+    //
+
+    const IDelayPolicyPtr UnitDelayPolicy =
+        CreateLognormalDelayPolicy(UnitDelay, UnitDelay * DelayStdDevShare);
+
 public:
-    TNullStorageGroup(IDelayPolicyPtr delayPolicy, ui32 pageSize)
-        : DelayPolicy(std::move(delayPolicy))
+    TNullStorageGroup(
+        TLatencyModel readLatency,
+        TLatencyModel writeLatency,
+        ui32 pageSize)
+        : ReadLatency(readLatency)
+        , WriteLatency(writeLatency)
         , PageSize(pageSize)
     {}
 
@@ -30,13 +57,13 @@ public:
     {
         Y_UNUSED(generation);
 
-        Wait();
+        Wait(ReadLatency, 0 /* blockCount */);
         return {0};
     }
 
     void TearDown() override
     {
-        Wait();
+        Wait(WriteLatency, 0 /* blockCount */);
     }
 
     NCloud::NProto::TError WriteLogRecord(
@@ -44,9 +71,16 @@ public:
         TVector<TPageGroup> pageGroups,
         TLsnLink link) override
     {
-        Y_UNUSED(headers, pageGroups, link);
+        Y_UNUSED(headers, link);
 
-        Wait();
+        ui64 byteCount = 0;
+        for (const auto& pg: pageGroups) {
+            for (const auto& page: pg.Content) {
+                byteCount += page.Size();
+            }
+        }
+
+        Wait(WriteLatency, byteCount / PageSize);
         return {};
     }
 
@@ -57,7 +91,12 @@ public:
     {
         Y_UNUSED(headers);
 
-        Wait();
+        ui64 blockCount = 0;
+        for (const auto& ref: pageGroupRefs) {
+            blockCount += ref.PageCount;
+        }
+
+        Wait(ReadLatency, blockCount);
 
         //
         // Nothing is ever stored, so every read observes zero-filled
@@ -78,9 +117,12 @@ public:
     }
 
 private:
-    void Wait()
+    void Wait(const TLatencyModel& latency, ui64 blockCount)
     {
-        const TDuration delay = DelayPolicy->NextDelay();
+        const TDuration mean = latency.Base + latency.PerBlock * blockCount;
+        const TDuration sample = UnitDelayPolicy->NextDelay();
+        const TDuration delay =
+            mean * (sample.SecondsFloat() / UnitDelay.SecondsFloat());
         if (delay) {
             silk::FiberScheduler::sleep(delay.NanoSeconds());
         }
@@ -92,11 +134,13 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 NCloud::NFastShard::IStorageGroupPtr CreateNullStorageGroup(
-    IDelayPolicyPtr delayPolicy,
+    TLatencyModel readLatency,
+    TLatencyModel writeLatency,
     ui32 pageSize)
 {
     return std::make_shared<TNullStorageGroup>(
-        std::move(delayPolicy),
+        readLatency,
+        writeLatency,
         pageSize);
 }
 

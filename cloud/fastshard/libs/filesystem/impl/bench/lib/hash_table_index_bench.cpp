@@ -5,7 +5,6 @@
 
 #include <cloud/fastshard/libs/bootstrap/core.h>
 #include <cloud/fastshard/libs/fiber/testlib/crash_dumper.h>
-#include <cloud/fastshard/libs/sn/testlib/delay_policy.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
@@ -35,6 +34,20 @@ constexpr ui32 ShardNo = 1U;
 constexpr ui64 NodesPerGroup = 1024U;
 constexpr ui64 GroupCapacity = 1_GB;
 constexpr ui64 MaxCachedDataPages = 64_MB / 4_KB;
+
+//
+// Mean storage latency: Base + PerBlock * the request size in blocks.
+//
+
+constexpr TLatencyModel ReadLatency{
+    .Base = TDuration::MicroSeconds(120),
+    .PerBlock = TDuration::MicroSeconds(2),
+};
+
+constexpr TLatencyModel WriteLatency{
+    .Base = TDuration::MicroSeconds(30),
+    .PerBlock = TDuration::MicroSeconds(2),
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -123,7 +136,8 @@ void EnsureSilk(const TMaybe<cpu_set_t>& cpuMask)
 
 ////////////////////////////////////////////////////////////////////////////////
 // Hash table index shard on top of a null storage group whose responses
-// follow a lognormal latency distribution.
+// follow a lognormal latency distribution. The mean latency grows with the
+// request size, reads are slower than writes.
 
 IFileSystemShardPtr MakeHashTableIndexShard(const TMaybe<cpu_set_t>& cpuMask)
 {
@@ -135,15 +149,14 @@ IFileSystemShardPtr MakeHashTableIndexShard(const TMaybe<cpu_set_t>& cpuMask)
     config.SetMaxCachedDataPages(MaxCachedDataPages);
     config.SetPageSize(4_KB);
 
-    auto delayPolicy = NCloud::NFastShard::CreateLognormalDelayPolicy(
-        NCloud::NFastShard::DefaultStorageDelayMean,
-        NCloud::NFastShard::DefaultStorageDelayStdDev);
-
     return CreateHashTableIndexFileSystemShard(
         "bench-fs",
         ShardNo,
         1 /* generation */,
-        CreateNullStorageGroup(std::move(delayPolicy), config.GetPageSize()),
+        CreateNullStorageGroup(
+            ReadLatency,
+            WriteLatency,
+            config.GetPageSize()),
         config);
 }
 
