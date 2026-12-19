@@ -354,6 +354,13 @@ func schedulesTableDescription() persistence.CreateTableDescription {
 	)
 }
 
+func disabledTaskTypesTableDescription() persistence.CreateTableDescription {
+	return persistence.NewCreateTableDescription(
+		persistence.WithColumn("task_type", persistence.Optional(persistence.TypeUTF8)),
+		persistence.WithPrimaryKeyColumn("task_type"),
+	)
+}
+
 func (s *storageYDB) scanTaskState(res persistence.Result) (state TaskState, err error) {
 	var (
 		errorCode    int64
@@ -576,6 +583,36 @@ func CreateYDBTables(
 	err = db.CreateOrAlterTable(
 		ctx,
 		config.GetStorageFolder(),
+		"disabled_task_types",
+		disabledTaskTypesTableDescription(),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Created disabled_task_types table")
+
+	if len(config.GetLegacyStorageFolder()) != 0 {
+		// Tasks are created in legacy storage too.
+		err = db.CreateOrAlterTable(
+			ctx,
+			config.GetLegacyStorageFolder(),
+			"disabled_task_types",
+			disabledTaskTypesTableDescription(),
+			dropUnusedColumns,
+		)
+		if err != nil {
+			return err
+		}
+		logging.Info(
+			ctx,
+			"Created disabled_task_types table in legacy storage folder",
+		)
+	}
+
+	err = db.CreateOrAlterTable(
+		ctx,
+		config.GetStorageFolder(),
 		"nodes",
 		nodeTableDescription(),
 		dropUnusedColumns,
@@ -656,6 +693,12 @@ func DropYDBTables(
 		return err
 	}
 	logging.Info(ctx, "Dropped schedules table")
+
+	err = db.DropTable(ctx, config.GetStorageFolder(), "disabled_task_types")
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Dropped disabled_task_types table")
 
 	err = db.DropTable(ctx, config.GetStorageFolder(), "nodes")
 	if err != nil {

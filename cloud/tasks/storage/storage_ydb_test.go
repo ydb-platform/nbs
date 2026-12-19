@@ -5463,3 +5463,444 @@ func TestStorageYDBIsTaskEnded(t *testing.T) {
 		nonExistentTaskID,
 	)))
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func newTaskStateWithType(t *testing.T, taskType string) TaskState {
+	return TaskState{
+		IdempotencyKey: getIdempotencyKeyForTest(t),
+		TaskType:       taskType,
+		Description:    "Some task",
+		CreatedAt:      time.Now(),
+		CreatedBy:      "some_user",
+		ModifiedAt:     time.Now(),
+		GenerationID:   0,
+		Status:         TaskStatusReadyToRun,
+		State:          []byte{},
+		Dependencies:   common.NewStringSet(),
+	}
+}
+
+func requireTaskIsNotCreated(
+	t *testing.T,
+	ctx context.Context,
+	storage Storage,
+	task TaskState,
+) *errors.NotFoundError {
+
+	_, err := storage.GetTaskByIdempotencyKey(
+		ctx,
+		task.IdempotencyKey,
+		task.AccountID,
+	)
+	notFoundError := errors.NewEmptyNotFoundError()
+	require.ErrorAs(t, err, &notFoundError)
+	return notFoundError
+}
+
+func requireTaskIDIsNotSaved(
+	t *testing.T,
+	ctx context.Context,
+	storage Storage,
+	task TaskState,
+) {
+
+	notFoundError := requireTaskIsNotCreated(t, ctx, storage, task)
+	require.Equal(t, task.IdempotencyKey, notFoundError.IdempotencyKey)
+	require.Empty(t, notFoundError.TaskID)
+}
+
+func TestStorageYDBDisableTaskType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	taskTypes, err := storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Empty(t, taskTypes)
+
+	err = storage.EnableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	taskTypes, err = storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Empty(t, taskTypes)
+
+	err = storage.DisableTaskType(ctx, "task2")
+	require.NoError(t, err)
+
+	err = storage.DisableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	err = storage.DisableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	taskTypes, err = storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"task1", "task2"}, taskTypes)
+
+	err = storage.EnableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	err = storage.EnableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	taskTypes, err = storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"task2"}, taskTypes)
+}
+
+func TestStorageYDBCreateTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	err = storage.DisableTaskType(ctx, "disabled")
+	require.NoError(t, err)
+
+	disabledTask := newTaskStateWithType(t, "disabled")
+
+	_, err = storage.CreateTask(ctx, disabledTask)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	requireTaskIDIsNotSaved(t, ctx, storage, disabledTask)
+
+	enabledTaskID, err := storage.CreateTask(
+		ctx,
+		newTaskStateWithType(t, "enabled"),
+	)
+	require.NoError(t, err)
+
+	taskInfos, err := storage.ListTasksReadyToRun(ctx, 100500, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []TaskInfo{
+		TaskInfo{
+			ID:           enabledTaskID,
+			GenerationID: 0,
+			TaskType:     "enabled",
+		},
+	}, taskInfos)
+
+	_, err = storage.CreateTask(ctx, disabledTask)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	requireTaskIDIsNotSaved(t, ctx, storage, disabledTask)
+
+	err = storage.EnableTaskType(ctx, "disabled")
+	require.NoError(t, err)
+
+	disabledTaskID, err := storage.CreateTask(ctx, disabledTask)
+	require.NoError(t, err)
+	require.NotZero(t, disabledTaskID)
+
+	taskState, err := storage.GetTaskByIdempotencyKey(
+		ctx,
+		disabledTask.IdempotencyKey,
+		disabledTask.AccountID,
+	)
+	require.NoError(t, err)
+	require.Equal(t, disabledTaskID, taskState.ID)
+	require.Equal(t, "disabled", taskState.TaskType)
+	require.Equal(t, TaskStatusReadyToRun, taskState.Status)
+}
+
+func TestStorageYDBCreateTaskOfDisabledTypeWithSavedTaskID(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	task := newTaskStateWithType(t, "task")
+
+	// As if the type was disabled right after the task id was saved.
+	var taskID string
+	err = db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			taskID, err = storage.(*storageYDB).getTaskID(ctx, session, &task)
+			return err
+		},
+	)
+	require.NoError(t, err)
+
+	err = storage.DisableTaskType(ctx, "task")
+	require.NoError(t, err)
+
+	_, err = storage.CreateTask(ctx, task)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+
+	notFoundError := requireTaskIsNotCreated(t, ctx, storage, task)
+	require.Equal(t, taskID, notFoundError.TaskID)
+
+	err = storage.EnableTaskType(ctx, "task")
+	require.NoError(t, err)
+
+	actualTaskID, err := storage.CreateTask(ctx, task)
+	require.NoError(t, err)
+	require.Equal(t, taskID, actualTaskID)
+}
+
+func TestStorageYDBExistingTaskOfDisabledTypeIsNotAffected(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	task := newTaskStateWithType(t, "task")
+	taskID, err := storage.CreateTask(ctx, task)
+	require.NoError(t, err)
+
+	err = storage.DisableTaskType(ctx, "task")
+	require.NoError(t, err)
+
+	actualTaskID, err := storage.CreateTask(ctx, task)
+	require.NoError(t, err)
+	require.Equal(t, taskID, actualTaskID)
+
+	taskInfos, err := storage.ListTasksReadyToRun(ctx, 100500, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []TaskInfo{
+		TaskInfo{
+			ID:           taskID,
+			GenerationID: 0,
+			TaskType:     "task",
+		},
+	}, taskInfos)
+
+	taskState, err := storage.LockTaskToRun(
+		ctx,
+		taskInfos[0],
+		time.Now(),
+		"host",
+		"runner",
+	)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusRunning, taskState.Status)
+
+	taskState.Status = TaskStatusFinished
+	_, err = storage.UpdateTask(ctx, taskState)
+	require.NoError(t, err)
+
+	actualTaskID, err = storage.CreateTask(ctx, task)
+	require.NoError(t, err)
+	require.Equal(t, taskID, actualTaskID)
+
+	taskState, err = storage.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusFinished, taskState.Status)
+}
+
+func TestStorageYDBDisableTaskTypeWhileCreatingTasks(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	// Make YDB compile the queries, otherwise the first creations take much
+	// longer than disabling of the type.
+	_, err = storage.CreateTask(ctx, newTaskStateWithType(t, "task2"))
+	require.NoError(t, err)
+	err = storage.DisableTaskType(ctx, "task3")
+	require.NoError(t, err)
+
+	// Less than the size of YDB session pool.
+	taskCount := 40
+	tasks := make([]TaskState, 0, taskCount)
+	for i := 0; i < taskCount; i++ {
+		tasks = append(tasks, newTaskStateWithType(t, "task1"))
+	}
+
+	var wg sync.WaitGroup
+	created := make(chan struct{}, taskCount)
+	createErrors := make([]error, taskCount)
+
+	for i := range tasks {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			time.Sleep(time.Duration(i) * 2 * time.Millisecond)
+			_, err := storage.CreateTask(ctx, tasks[i])
+			createErrors[i] = err
+			if err == nil {
+				created <- struct{}{}
+			}
+		}(i)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	for i := 0; i < taskCount/4; i++ {
+		select {
+		case <-created:
+		case <-done:
+		}
+	}
+
+	err = storage.DisableTaskType(ctx, "task1")
+	require.NoError(t, err)
+
+	// No task should be created after the type is disabled.
+	taskInfos, err := storage.ListTasksReadyToRun(
+		ctx,
+		100500,
+		[]string{"task1"},
+	)
+	require.NoError(t, err)
+
+	<-done
+
+	createdTaskCount := 0
+	for i, err := range createErrors {
+		if err == nil {
+			createdTaskCount++
+		} else {
+			require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+			requireTaskIsNotCreated(t, ctx, storage, tasks[i])
+		}
+	}
+	require.Equal(t, len(taskInfos), createdTaskCount)
+
+	logging.Info(
+		ctx,
+		"%v tasks out of %v were created before the type was disabled",
+		createdTaskCount,
+		taskCount,
+	)
+}
+
+func TestStorageYDBDisableTaskTypeWithLegacyStorage(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	legacyFolder := fmt.Sprintf("storage_ydb_test/%v_legacy", t.Name())
+	err = CreateYDBTables(
+		ctx,
+		&tasks_config.TasksConfig{StorageFolder: &legacyFolder},
+		db,
+		false, // dropUnusedColumns
+	)
+	require.NoError(t, err)
+
+	// Legacy tables come from an older version.
+	err = db.DropTable(ctx, legacyFolder, "disabled_task_types")
+	require.NoError(t, err)
+
+	config := &tasks_config.TasksConfig{LegacyStorageFolder: &legacyFolder}
+	storage, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+	require.NoError(t, err)
+	require.IsType(t, &compoundStorage{}, storage)
+
+	folders := []string{legacyFolder, config.GetStorageFolder()}
+
+	newTasks := func(taskType string) []TaskState {
+		tasks := make([]TaskState, 0)
+		for _, folder := range folders {
+			task := newTaskStateWithType(t, taskType)
+			task.StorageFolder = folder
+			tasks = append(tasks, task)
+		}
+		return tasks
+	}
+
+	requireTasksAreCreated := func(tasks []TaskState) {
+		for _, task := range tasks {
+			taskID, err := storage.CreateTask(ctx, task)
+			require.NoError(t, err)
+
+			taskState, err := storage.GetTask(ctx, taskID)
+			require.NoError(t, err)
+			require.Equal(t, task.StorageFolder, taskState.StorageFolder)
+		}
+	}
+
+	requireTasksAreCreated(newTasks("enabled"))
+
+	err = storage.DisableTaskType(ctx, "disabled")
+	require.NoError(t, err)
+
+	taskTypes, err := storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"disabled"}, taskTypes)
+
+	tasks := newTasks("disabled")
+	for _, task := range tasks {
+		_, err = storage.CreateTask(ctx, task)
+		require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	}
+
+	requireTasksAreCreated(newTasks("enabled"))
+
+	err = storage.EnableTaskType(ctx, "disabled")
+	require.NoError(t, err)
+
+	taskTypes, err = storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Empty(t, taskTypes)
+
+	requireTasksAreCreated(tasks)
+}

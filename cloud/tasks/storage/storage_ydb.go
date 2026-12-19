@@ -509,6 +509,49 @@ func (s *storageYDB) ResumeTask(ctx context.Context, taskID string) error {
 	)
 }
 
+func (s *storageYDB) DisableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	return s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			return s.disableTaskType(ctx, session, taskType)
+		},
+	)
+}
+
+func (s *storageYDB) EnableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	return s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			return s.enableTaskType(ctx, session, taskType)
+		},
+	)
+}
+
+func (s *storageYDB) ListDisabledTaskTypes(
+	ctx context.Context,
+) ([]string, error) {
+
+	var taskTypes []string
+
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			taskTypes, err = s.listDisabledTaskTypes(ctx, session)
+			return err
+		},
+	)
+	return taskTypes, err
+}
+
 func (s *storageYDB) IsTaskEnded(
 	ctx context.Context,
 	taskID string,

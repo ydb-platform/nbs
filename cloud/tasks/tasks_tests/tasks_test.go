@@ -2319,3 +2319,302 @@ func TestTasksNonCancellableTaskIsAllowedToFailWithNonCancellableError(
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "nonCancellableFailure")
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Schedules doubler task and waits for it, both in Run and in Cancel.
+// Keeps the number of restarts caused by refused scheduling in its state and
+// passes it to the callback before each attempt.
+type schedulingTask struct {
+	scheduler tasks.Scheduler
+	callback  func(restartCount uint64) error
+	state     *wrappers.UInt64Value
+}
+
+func (t *schedulingTask) Save() ([]byte, error) {
+	return proto.Marshal(t.state)
+}
+
+func (t *schedulingTask) Load(_, state []byte) error {
+	t.state = &wrappers.UInt64Value{}
+	return proto.Unmarshal(state, t.state)
+}
+
+func (t *schedulingTask) scheduleDoublerTask(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	err := t.callback(t.state.Value)
+	if err != nil {
+		return err
+	}
+
+	id, err := scheduleDoublerTask(
+		headers.SetIncomingIdempotencyKey(ctx, execCtx.GetTaskID()),
+		t.scheduler,
+		123,
+	)
+	if err != nil {
+		if errors.Is(err, errors.NewInterruptExecutionError()) {
+			t.state.Value++
+
+			saveErr := execCtx.SaveState(ctx)
+			if saveErr != nil {
+				return saveErr
+			}
+		}
+
+		return err
+	}
+
+	_, err = t.scheduler.WaitTask(ctx, execCtx, id)
+	return err
+}
+
+func (t *schedulingTask) Run(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) Cancel(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) GetMetadata(
+	ctx context.Context,
+) (proto.Message, error) {
+
+	return t.state, nil
+}
+
+func (t *schedulingTask) GetResponse() proto.Message {
+	return t.state
+}
+
+func registerSchedulingTask(
+	registry *tasks.Registry,
+	scheduler tasks.Scheduler,
+	callback func(restartCount uint64) error,
+) error {
+
+	return registry.RegisterForExecution("scheduling", func() tasks.Task {
+		return &schedulingTask{
+			scheduler: scheduler,
+			callback:  callback,
+		}
+	})
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestTasksShouldNotScheduleTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	err = registerUnstableTask(s.registry)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	doublerReqCtx := getRequestContext(t, ctx)
+	_, err = scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.Error(t, err)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.True(t, errors.CanRetry(err))
+
+	reqCtx := getRequestContext(t, ctx)
+	unstableID, err := scheduleUnstableTask(
+		reqCtx,
+		s.scheduler,
+		newDefaultConfig().GetMaxRetriableErrorCount(),
+	)
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, unstableID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, response)
+
+	_, err = scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+
+	err = s.storage.EnableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	doublerID, err := scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+
+	response, err = waitTask(ctx, s.scheduler, doublerID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*123, response)
+}
+
+func TestTasksShouldExecuteScheduledTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	// Runners are not started yet.
+	reqCtx := getRequestContext(t, ctx)
+	id, err := scheduleDoublerTask(reqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	state, err := s.storage.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks_storage.TaskStatusReadyToRun, state.Status)
+	require.EqualValues(t, 0, state.GenerationID)
+
+	// Not refused: the task with this idempotency key is already scheduled.
+	actualID, err := scheduleDoublerTask(reqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+	require.Equal(t, id, actualID)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*123, response)
+
+	taskTypes, err := s.storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"doubler"}, taskTypes)
+}
+
+func TestTasksShouldRetrySchedulingOfTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	// A task with that many retriable errors would fail.
+	expectedRestartCount := newDefaultConfig().GetMaxRetriableErrorCount() + 1
+
+	err = registerSchedulingTask(
+		s.registry,
+		s.scheduler,
+		func(restartCount uint64) error {
+			if restartCount < expectedRestartCount {
+				return nil
+			}
+
+			return s.storage.EnableTaskType(ctx, "doubler")
+		},
+	)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	id, err := s.scheduler.ScheduleTask(
+		reqCtx,
+		"scheduling",
+		"Scheduling task",
+		&empty.Empty{},
+	)
+	require.NoError(t, err)
+
+	restartCount, err := waitTask(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, expectedRestartCount, restartCount)
+}
+
+func TestTasksShouldRetryCancellationThatSchedulesTaskOfDisabledType(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	expectedRestartCount := uint64(3)
+
+	err = registerSchedulingTask(
+		s.registry,
+		s.scheduler,
+		func(restartCount uint64) error {
+			if restartCount < expectedRestartCount {
+				return nil
+			}
+
+			return s.storage.EnableTaskType(ctx, "doubler")
+		},
+	)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	id, err := s.scheduler.ScheduleTask(
+		reqCtx,
+		"scheduling",
+		"Scheduling task",
+		&empty.Empty{},
+	)
+	require.NoError(t, err)
+
+	// Runners are not started yet, so the task is cancelled before it runs.
+	_, err = s.scheduler.CancelTask(ctx, id)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.scheduler.WaitTaskEndedWithTimeout(ctx, id, defaultTimeout)
+	require.NoError(t, err)
+
+	state, err := s.storage.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks_storage.TaskStatusCancelled, state.Status)
+
+	restartCount, err := getTaskMetadata(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, expectedRestartCount, restartCount)
+}

@@ -645,7 +645,7 @@ func (s *scheduler) scheduleTaskImpl(
 		NonCancellable: nonCancellable,
 	})
 	if err != nil {
-		logging.Warn(ctx, "failed to persist task %v: %v", taskType, err)
+		logError(ctx, err, "failed to persist task %v", taskType)
 		return "", err
 	}
 

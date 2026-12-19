@@ -27,6 +27,7 @@ type TaskSchedule struct {
 type Scheduler interface {
 	// Requires "idempotency-key" header in ctx metadata.
 	// Returns id of the task.
+	// Fails with InterruptExecutionError, if the task type is disabled.
 	ScheduleTask(
 		ctx context.Context,
 		taskType string,
