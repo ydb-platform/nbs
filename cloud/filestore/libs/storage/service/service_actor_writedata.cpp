@@ -189,13 +189,15 @@ void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
 /**
  * @brief Prepares a WriteData request to be sent to the tablet.
  *
- * Uses an external payload when enabled in requestContext
+ * If iovecs are present and external payloads are enabled, references their
+ * memory directly when an RDMA endpoint is available. Otherwise, copies the
+ * data into a contiguous external payload, using the actor system's buffer
+ * allocator when IC RDMA writes are enabled. If external payloads are disabled,
+ * copies the iovecs into the request buffer. Clears the iovecs in all cases.
  *
- * If iovecs are present, copies the required data into the selected destination
- * and clears the iovecs. For an external payload, uses the actor system's
- * buffer allocator when IC RDMA writes are enabled and the allocator is
- * available. If no iovecs are present, moves the existing request buffer into
- * an external payload when applicable and clears the buffer.
+ * If no iovecs are present, moves the existing request buffer into an external
+ * payload and clears the buffer when external payloads are enabled. Otherwise,
+ * leaves the request buffer unchanged.
  *
  * @param ctx Actor context providing access to the buffer allocator.
  * @param request Write request whose data representation is prepared in place.
