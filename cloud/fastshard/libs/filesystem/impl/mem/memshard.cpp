@@ -445,9 +445,11 @@ public:
             a.SetSize(size);
         }
 
-        const ui64 now = MicroSeconds();
-        a.SetMTime(now);
-        a.SetCTime(now);
+        if (shouldZero || needExtend) {
+            const ui64 now = MicroSeconds();
+            a.SetMTime(now);
+            a.SetCTime(now);
+        }
 
         return MakeFuture(std::move(response));
     }

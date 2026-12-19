@@ -10,8 +10,6 @@
 
 namespace NCloud::NFastShard {
 
-namespace {
-
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError MakeNodeGrowthError(
@@ -25,9 +23,6 @@ NProto::TError MakeNodeGrowthError(
             << " to " << newSize << " until its data below offset "
             << slot.AllocatedSize << " is released");
 }
-
-}   // namespace
-
 
 ////////////////////////////////////////////////////////////////////////////////
 

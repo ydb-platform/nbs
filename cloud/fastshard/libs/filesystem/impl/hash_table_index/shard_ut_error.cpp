@@ -57,6 +57,9 @@ constexpr ui32 CreateFlag = ProtoFlag(TCreateHandleRequest::E_CREATE);
 constexpr ui32 ExclusiveFlag = ProtoFlag(TCreateHandleRequest::E_EXCLUSIVE);
 constexpr ui32 WriteFlag = ProtoFlag(TCreateHandleRequest::E_WRITE);
 constexpr ui32 TruncateFlag = ProtoFlag(TCreateHandleRequest::E_TRUNCATE);
+constexpr ui32 PunchHoleFlags =
+    ProtoFlag(TAllocateDataRequest::F_PUNCH_HOLE) |
+    ProtoFlag(TAllocateDataRequest::F_KEEP_SIZE);
 
 IFileSystemShardPtr CreateShard(TStorageFixture& fx)
 {
@@ -152,6 +155,21 @@ ui32 Truncate(IFileSystemShard& shard, ui64 nodeId, ui64 size)
     request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
     request.MutableUpdate()->SetSize(size);
     return shard.SetNodeAttr(request).GetValueSync().GetError().GetCode();
+}
+
+ui32 AllocateData(
+    IFileSystemShard& shard,
+    ui64 handle,
+    ui64 offset,
+    ui64 length,
+    ui32 flags)
+{
+    TAllocateDataRequest request;
+    request.SetHandle(handle);
+    request.SetOffset(offset);
+    request.SetLength(length);
+    request.SetFlags(flags);
+    return shard.AllocateData(request).GetValueSync().GetError().GetCode();
 }
 
 TCreateHandleResponse OpenNode(
@@ -821,6 +839,134 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
     ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
     ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, PunchesLargeHoleWithSeveralLogRecords)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    //
+    // More page clusters than a single log record releases.
+    //
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // The first log record is written, the second one is rejected. Only the
+    // start of the range is zeroed.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(
+        E_REJECTED,
+        AllocateData(*shard, handle, 0, fileSize, PunchHoleFlags));
+
+    const auto stats = CollectStats(*shard);
+    ASSERT_LT(0ULL, stats.UsedPageCount);
+    ASSERT_GT(pageCount, stats.UsedPageCount);
+    ASSERT_EQ(TString(PageSize, 0), ReadData(*shard, handle, 0, PageSize));
+    ASSERT_EQ(
+        TString(PageSize, 'a'),
+        ReadData(*shard, handle, fileSize - PageSize, PageSize));
+
+    //
+    // The repeated request zeroes the rest.
+    //
+
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    ASSERT_EQ(S_OK, AllocateData(*shard, handle, 0, fileSize, PunchHoleFlags));
+    ASSERT_EQ(0ULL, CollectStats(*shard).UsedPageCount);
+    ASSERT_EQ(fileSize, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(TString(fileSize, 0), ReadData(*shard, handle, 0, fileSize));
+
+    //
+    // The released pages can be used again: both files do not fit the shard.
+    //
+
+    CreateFile(*shard, "file2", fileSize);
+    ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
+
+    shard->TearDown();
+    shard.reset();
+
+    //
+    // The next generation of the shard sees the same state.
+    //
+
+    shard = CreateShard(fx);
+    ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
+    ASSERT_EQ(fileSize, GetNodeAttr(*shard, "file1").GetSize());
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 1_MB;
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, Max<ui64>()));
+
+    //
+    // Nothing was written past fileSize, so there is nothing to look through.
+    //
+
+    ASSERT_EQ(
+        S_OK,
+        AllocateData(*shard, handle, 0, Max<ui64>(), PunchHoleFlags));
+    ASSERT_EQ(0ULL, CollectStats(*shard).UsedPageCount);
+    ASSERT_EQ(Max<ui64>(), GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(TString(fileSize, 0), ReadData(*shard, handle, 0, fileSize));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pagesPerCluster = PageClusterSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+
+    //
+    // Truncate releases a part of the tail, the background release of the
+    // rest fails.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+    fx.Group->WriteError.Set(MakeError(E_IO), Max<ui64>());
+
+    ASSERT_EQ(E_REJECTED, AllocateData(*shard, handle, 0, fileSize, 0));
+    ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
+
+    //
+    // The file can grow once the tail is released.
+    //
+
+    fx.Group->WriteError.Set({}, 0);
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
+
+    ASSERT_EQ(S_OK, AllocateData(*shard, handle, 0, fileSize, 0));
+    ASSERT_EQ(fileSize, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(
+        TString(PageSize, 0),
+        ReadData(*shard, handle, PageClusterSize, PageSize));
 
     shard->TearDown();
 }
