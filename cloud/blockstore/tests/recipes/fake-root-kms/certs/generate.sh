@@ -58,6 +58,17 @@ openssl x509 -req -sha256 \
     -out client.crt \
     -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth")
 
+# expired client certificate for the same key (needs OpenSSL 3.4+)
+
+openssl x509 -req -sha256 \
+    -not_before 20200101000000Z \
+    -not_after 20200102000000Z \
+    -in client.csr \
+    -CA ca.crt \
+    -CAkey ca.key \
+    -out client-expired.crt \
+    -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth")
+
 # generate RSA key for nbs
 
 openssl genrsa -out nbs.key 4096
