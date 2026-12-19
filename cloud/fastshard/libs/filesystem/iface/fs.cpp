@@ -45,8 +45,10 @@ struct TFileSystemShardStub: IFileSystemShard
         return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
     }
 
-    void TearDown() override
-    {}
+    NThreading::TFuture<NCloud::NProto::TError> TearDown() override
+    {
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
+    }
 
     [[nodiscard]] NThreading::TFuture<NCloud::NProto::TError> CollectStats(
         TFileSystemShardStats* stats) const override

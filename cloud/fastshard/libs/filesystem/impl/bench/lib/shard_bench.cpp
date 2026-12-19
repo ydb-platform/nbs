@@ -234,7 +234,7 @@ public:
 
     ~TShardHolder()
     {
-        Shard->TearDown();
+        Shard->TearDown().Wait();
     }
 
     IFileSystemShard& Get()

@@ -6,7 +6,6 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-#include <silk/fibers/event.h>
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
 #include <silk/util/logger.h>
@@ -141,7 +140,7 @@ private:
     //
 
     mutable TInflightFiberRegistry InflightFibers;
-    silk::FiberEvent TornDown;
+    NThreading::TFuture<NProto::TError> TornDown;
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
@@ -150,7 +149,7 @@ public:
 
     ~TFiberShard() override
     {
-        TearDown();
+        Y_ABORT_UNLESS(TornDown.HasValue());
     }
 
 private:
@@ -283,11 +282,15 @@ private:
     struct TFiberShardTearDownParams
     {
         std::shared_ptr<TFiberShardImpl> Impl;
+        TInflightFiberRegistry* InflightFibers;
+        NThreading::TPromise<NProto::TError> Promise;
     };
 
     static int TearDownFiberMain(TFiberShardTearDownParams* params) noexcept
     {
         params->Impl->TearDown();
+        params->InflightFibers->WaitAll();
+        params->Promise.SetValue(MakeError(S_OK));
         return 0;
     }
 
@@ -377,7 +380,7 @@ public:
         return future;
     }
 
-    void TearDown() override
+    NThreading::TFuture<NCloud::NProto::TError> TearDown() override
     {
         //
         // Stop accepting new requests. If it's already been called, wait till
@@ -385,8 +388,7 @@ public:
         //
 
         if (!InflightFibers.StartDraining()) {
-            TornDown.wait();
-            return;
+            return TornDown;
         }
 
         //
@@ -399,9 +401,15 @@ public:
         // Perform shard-specific teardown.
         //
 
+        auto promise = NThreading::NewPromise<NProto::TError>();
+        TornDown = promise;
         const int r = silk::FiberScheduler::run(
             TearDownFiberMain,
-            TFiberShardTearDownParams{.Impl = Impl});
+            TFiberShardTearDownParams{
+                .Impl = Impl,
+                .InflightFibers = &InflightFibers,
+                .Promise = promise},
+            nullptr /* future */);
         if (r) {
             //
             // Should not happen. Not retrying in order not to overcomplicate
@@ -411,19 +419,12 @@ public:
             SILK_ERROR(
                 "failed to spawn tear-down fiber: %s",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
+            promise.SetValue(MakeError(
+                MAKE_SYSTEM_ERROR(r),
+                "failed to spawn tear-down fiber"));
         }
 
-        //
-        // Drain currently processing requests.
-        //
-
-        InflightFibers.WaitAll();
-
-        //
-        // Signal tear-down completion.
-        //
-
-        TornDown.set();
+        return promise;
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \

@@ -127,7 +127,7 @@ struct TStorageFixture
 
     ~TStorageFixture()
     {
-        Shard->TearDown();
+        Shard->TearDown().Wait();
     }
 };
 
@@ -2104,7 +2104,7 @@ TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
             ->CreateShard("fs0", "fs0:100", config, ShardNo, 1 /* generation */)
             .ExtractResult();
     EXPECT_EQ(E_ARGUMENT, shard->Init().GetValueSync().GetCode());
-    shard->TearDown();
+    shard->TearDown().Wait();
 
     shard.reset();
     server->Stop();

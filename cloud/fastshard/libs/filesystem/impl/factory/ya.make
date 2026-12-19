@@ -2,8 +2,21 @@ LIBRARY()
 
 SRCS(
     group_factory.cpp
-    shard_factory.cpp
 )
+
+IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
+    SRCS(
+        shard_factory.cpp
+    )
+
+    PEERDIR(
+        contrib/libs/silk/src/util
+    )
+ELSE()
+    SRCS(
+        shard_factory_stub.cpp
+    )
+ENDIF()
 
 PEERDIR(
     cloud/fastshard/libs/filesystem/iface

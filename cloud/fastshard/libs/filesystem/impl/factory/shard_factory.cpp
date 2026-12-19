@@ -8,6 +8,8 @@
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
+#include <silk/util/logger.h>
+
 #include <util/system/spinlock.h>
 
 #include <mutex>
@@ -92,13 +94,31 @@ public:
             Stopped = true;
         }
 
+        //
+        // Start tear-down in parallel for all shards.
+        //
+
+        TVector<NThreading::TFuture<NProto::TError>> results;
         for (auto& x: registry) {
             auto shard = x.lock();
             if (!shard) {
                 continue;
             }
 
-            shard->TearDown();
+            results.push_back(shard->TearDown());
+        }
+
+        //
+        // Wait for results.
+        //
+
+        for (auto& f: results) {
+            auto error = f.GetValueSync();
+            if (HasError(error)) {
+                SILK_ERROR(
+                    "Shard teardown failed: %s",
+                    FormatError(error).c_str());
+            }
         }
     }
 

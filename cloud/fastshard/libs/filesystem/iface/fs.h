@@ -102,8 +102,10 @@ struct IFileSystemShard
 
     /**
      * Releases the shard's storage and stops all internal activities.
+     *
+     * @return - Error code future.
      */
-    virtual void TearDown() = 0;
+    virtual NThreading::TFuture<NCloud::NProto::TError> TearDown() = 0;
 
     /**
      * Collects the stats by scanning the shard's persistent data structures.
