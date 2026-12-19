@@ -157,7 +157,8 @@ def test_memory_mapped_io(shard_count, page_size):
         )
         logger.info(f"Created mmap region with ID: {region_id}")
 
-        session_id, node = setup_test_filestore(nfs_client, "fs", shard_count)
+        fs_id = f"fs_mmap_io_{page_size}_{shard_count}"
+        session_id, node = setup_test_filestore(nfs_client, fs_id, shard_count)
         logger.info(f"Created session: {session_id}, node: {node}")
 
         def read_from_shared_memory(offset, length):
@@ -225,7 +226,7 @@ def test_memory_mapped_io(shard_count, page_size):
             io_vecs = generate_io_vecs(length, page_size)
             if operation == Operation.READ:
                 read_data_size = nfs_client.read_data(
-                    "fs",
+                    fs_id,
                     session_id,
                     INVALID_HANDLE_ID,
                     offset,
@@ -259,7 +260,7 @@ def test_memory_mapped_io(shard_count, page_size):
                 ).encode("utf-8")
                 write_to_shared_memory(io_vecs[0][0], data)
                 nfs_client.write_data(
-                    "fs",
+                    fs_id,
                     session_id,
                     INVALID_HANDLE_ID,
                     offset,
