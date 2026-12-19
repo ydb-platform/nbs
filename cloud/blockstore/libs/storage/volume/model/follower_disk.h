@@ -51,6 +51,12 @@ struct TLeaderFollowerLink
     TString FollowerDiskIdForPrint() const;
     TString Describe() const;
 
+    // A link with both cell IDs empty is local.
+    bool IsCrossCell() const
+    {
+        return LeaderCellId != FollowerCellId;
+    }
+
     bool Match(const TLeaderFollowerLink& rhs) const;
 };
 
