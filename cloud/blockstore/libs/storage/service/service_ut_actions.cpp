@@ -585,6 +585,7 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
         UNIT_ASSERT(!restored.GetForce());
 
         backup.SetBackupFilePath("backup.json");
+        backup.MutableLocalDBBackup()->MutableConfig();
         backup.MutableMemoryBackup()->AddDisks()->SetDiskId("memory");
         checkRestore(backup, backup.GetLocalDBBackup());
         backup.MutableLocalDBBackup()->Clear();
@@ -594,8 +595,12 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
 
         NProto::TRestoreDiskRegistryStateRequest forced;
         forced.SetForce(true);
-        forced.MutableLocalDBBackup()->MutableConfig()->SetVersion(42);
+        forced.MutableLocalDBBackup()->MutableConfig();
         *forced.MutableMemoryBackup() = backup.GetMemoryBackup();
+        checkRestore(forced, forced.GetMemoryBackup());
+        UNIT_ASSERT(restored.GetForce());
+
+        forced.MutableLocalDBBackup()->MutableConfig()->SetVersion(42);
         forced.MutableBackup()->AddDisks()->SetDiskId("legacy");
         checkRestore(forced, forced.GetLocalDBBackup());
         UNIT_ASSERT(restored.GetForce());
@@ -607,6 +612,9 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
         checkRestore(legacy, legacy.GetBackup());
         UNIT_ASSERT_VALUES_EQUAL("client", restored.GetHeaders().GetClientId());
         UNIT_ASSERT(restored.GetForce());
+
+        legacy.MutableMemoryBackup()->MutableConfig();
+        checkRestore(legacy, legacy.GetBackup());
     }
 
     Y_UNIT_TEST(ShouldRejectEmptyDiskRegistryBackup)
@@ -617,6 +625,18 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
         service.SendExecuteActionRequest(
             "RestoreDiskRegistryState",
             R"({"LocalDBBackup":{},"MemoryBackup":{},"Force":true})");
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            service.RecvExecuteActionResponse()->GetStatus());
+
+        service.SendExecuteActionRequest(
+            "RestoreDiskRegistryState",
+            R"({
+                "LocalDBBackup": {"Config": {}},
+                "MemoryBackup": {"Config": {}},
+                "Backup": {"Config": {}},
+                "Force": true
+            })");
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             service.RecvExecuteActionResponse()->GetStatus());
