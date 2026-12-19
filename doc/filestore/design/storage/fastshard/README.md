@@ -8,18 +8,17 @@ BlobStorage. It is file-only - it stores:
 * file data
 * block allocation metadata
 * file xattrs and file locks
+* client sessions
 
 Shards that host directories and other inode types keep the existing
 `TIndexTabletActor` implementation on top of BlobStorage. Shards that host
 files can be implemented via fastshard.
 
 This directory documents the prospective design. The version present in the repo
-at `impl/hash_table_index` is currently a prototype and implements a subset of
-it; every gap between the prototype and the design is marked in the per-layer
-documents. This `hash_table_index` implementation will probably transform into
-the V1 production implementation. The V2 implementation will most probably
-differ in the way we work with multiple groups per shard and in the way we index
-file pages (if we ever need to actually implement the V2 version).
+at `cloud/fastshard/libs/filesystem/impl/hash_table_index` is the V1 version.
+The V2 version will most probably differ in the way we work with multiple groups
+per shard and in the way we index file pages (if we ever need to reimplement
+page index in the V2 version).
 
 ## Motivation
 
@@ -30,7 +29,7 @@ database are stored in channels 0, 1 and 2 of the tablet and the data blobs are
 stored in the remaining channels. Actor system is used as the async framework on
 which everything is built. This architecture works more or less okay for some
 workloads (preferably highly parallel, preferably large requests) but doesn't
-work good enough for the other important workloads - mostly the workloads for
+work well enough for the other important workloads - mostly the workloads for
 which low latency for small requests is critical.
 
 The main issues are:
@@ -38,9 +37,9 @@ The main issues are:
  the data every time we need to rewrite a portion of a file even if that
  portion is already allocated
 * even though we have some complex features that allow us to do index updates
- and data blob writing in parallel it's still not 100% parallel - there're
- still more than 1 round-trips between the client and the implementation of
- the shard
+ and data blob writing in parallel it's still not 100% parallel - there is still
+ an extra round-trip between the client and the shard which happens after the
+ parallel index + data update
 * it's impossible to implement true direct client<->storage group writes because
  the index needs to be updated every time
 * the blobs are pretty small (up to several MiBs max) which leads to the need
@@ -49,6 +48,9 @@ The main issues are:
  single index entry (the index is usually implemented as some kind of a tree
  with large fanout - e.g. extent b-tree, radix tree) - a large index doesn't fit
  into RAM which drastically increases both read and write latency
+* at the same time, YDB BlobStorage doesn't work well with lots of small blobs
+ so we have to continuously merge small writes into larger blobs in background
+ which increases IO amplification
 * the inode, index and data are scattered across multiple storage groups which
  makes tail latency upon each read and write worse
 * actor system is pretty expensive because a lot of calls which could've been
@@ -64,14 +66,19 @@ modern commodity hardware):
 * open/close latency in the same range
 * hundreds of thousands (200-300k) read/write/open/close IOPS per shard
 
+And since we have 2 complex layers (Tablet and VDisk) instead of 1 (a "smart"
+shard and a "dumb" storage node) we need more CPU and RAM in total and,
+importantly, we need a lot of CPU and RAM on the storage nodes.
+
 By "modern" hardware I mean:
-* NVMe SSD devices capable of providing around 20-30us avg latency for single
- physical page (around 16KiB) read/write operations
+* NVMe SSD devices capable of providing around 20us avg latency for single
+ physical page (around 16KiB) write operations and 30-100us avg latency for
+ single page read operations
 * Ethernet-based network capable of providing 20-30us RTT between any two
  healthy nodes within a DC
 
-The latency is given as a range because the place in the stack where we it
-matters:
+The latency is given as a range because the place in the stack where we measure
+it matters:
 * for the `filestore-vhost <-> shard <-> storage-group` data path I would expect
  a value closer to 100us
 * for the whole e2e stack - `fio <-> virtio-fs-driver <-> filestore-vhost <-> shard <-> storage-group` -
@@ -84,13 +91,14 @@ architecture and would like to deliver the first version as soon as possible.
 That's why we strive to reuse most of the current components that are not 100%
 critical for achieving our latency goals for the most latency-critical
 operations:
+* `getattr(inode_id) -> inode attributes`
 * `open(inode_id) -> handle_id`
 * `write(handle_id, offset, data)`
 * `read(handle_id, offset, len) -> data`
 * `close(handle_id)`
 
 Fastshard replaces the storage backend of a file shard. Everything around it
-stays as is:
+stays as it is now:
 
 * **Bootstrap** - fastshard code is bootstrapped via the tablet
   infrastructure. The tablet actor creates the `IFileSystemShard` instance
@@ -99,8 +107,8 @@ stays as is:
 * **Integration point** - `TIndexTabletActor`'s Adapter mode
   (`StateAdapter`). In this mode the tablet does not execute local
   transactions against BlobStorage; it forwards session requests to the
-  `IFileSystemShard` interface and keeps handling sessions, configuration
-  and counters itself.
+  `IFileSystemShard` interface and keeps handling configuration and counters
+  itself.
 * **Inter-shard communication** - unchanged, via the tablet infrastructure
   (interconnect events between tablets).
 * **Configuration distribution** - unchanged. `TConfigureAsShardRequest`
@@ -125,6 +133,8 @@ potentially improving read/write latency.
    table, lock table, session table, page index, page allocator.
 2. Storage groups: quorum on top of multiple devices, crash recovery,
    replication.
+3. A journalling layer on top of block devices, exposed to storage groups via
+   TCP and RoCEv2 endpoints.
 
 ## Layers
 
@@ -151,7 +161,7 @@ coordinated by the shard.
 
 | Component | Status |
 |-----------|--------|
-| `TIndexTabletActor` bootstrap, sessions, config pipeline | reused |
+| `TIndexTabletActor` bootstrap, config pipeline | reused |
 | Interconnect between shards | reused |
 | blockstore-disk-agent | reused, extended with the journalled device layer |
 | journalled device TCP server (`cloud/fastshard/libs/journal/server`) | new |
@@ -175,7 +185,7 @@ coordinated by the shard.
 * Snapshots - can be implemented via adding an integer snapshot-id counter to
   the keys in the shard data structures or via copy-on-write whenever an active
   snapshot exists.
-* Erasure coding - can be implemented either at the journal checkpointing stage
+* Erasure coding - can be implemented either directly at the storage group layer
   or via tiering (eviction of cold data into another distributed storage which
   supports erasure coding)
 * Encryption - can be implemented at the shard level - we can simply encrypt
