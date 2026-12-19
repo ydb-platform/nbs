@@ -103,33 +103,30 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     SwitchToWarningIfNeeded();
 
-    const ui32 pushThreshold = StorageConfig->GetCpuLackThreshold();
+    VolumeToPush = {};
+    VolumeToPull = {};
+    PushSuppressedByLoad = false;
 
-    // Push the volume, if balancer is in ENABLE state and if CPU is in
-    // emergency state
-    const bool pushVolume =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
-        *cpuLack >= pushThreshold;
+    // Preempted volumes suffer: pull them back whatever the CPU wait is
+    if (Status == NPrivateProto::EBalancerOpStatus::WARNING) {
+        UpdateVolumeToPull(now);
+        return;
+    }
+
+    // Otherwise act only in ENABLE state and only on a known CPU wait
+    if (Status != NPrivateProto::EBalancerOpStatus::ENABLE || !cpuLack) {
+        return;
+    }
+    const ui32 pushThreshold = StorageConfig->GetCpuLackThreshold();
 
     const ui32 delta = StorageConfig->GetCpuLackThresholdDelta();
     const ui32 pullThreshold =
-        pushThreshold > delta ? pushThreshold - delta : pushThreshold;
+        pushThreshold < delta ? pushThreshold : pushThreshold - delta;
 
-    // Pull the volume if balancer is in WARNING state, or
-    // if balancer is in ENABLE state and CPU is in normal state
-    const bool pullVolume =
-        Status == NPrivateProto::EBalancerOpStatus::WARNING ||
-        (Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
-         *cpuLack < pullThreshold);
-
-    VolumeToPull = {};
-    VolumeToPush = {};
-
-    PushSuppressedByLoad = pushVolume && SuppressPushByLoad();
-
-    if (pushVolume) {
+    if (*cpuLack >= pushThreshold) {
+        PushSuppressedByLoad = SuppressPushByLoad();
         UpdateVolumeToPush();
-    } else if (pullVolume) {
+    } else if (*cpuLack < pullThreshold) {
         UpdateVolumeToPull(now);
     }
 }
@@ -431,7 +428,6 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
-    VolumeToPush = {};
     if (PushSuppressedByLoad) {
         return;
     }
@@ -513,11 +509,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
     const TVolumeInfo& volume,
     TInstant now) const
 {
-    const bool isPullEnabled =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE ||
-        Status == NPrivateProto::EBalancerOpStatus::WARNING;
-
-    return isPullEnabled && IsPreemptionEnabled(diskId, volume) &&
+    return IsPreemptionEnabled(diskId, volume) &&
            volume.IsPreemptedByBalancer() && volume.NextPullAttempt <= now &&
            !VolumesInProgress.contains(diskId);
 }
