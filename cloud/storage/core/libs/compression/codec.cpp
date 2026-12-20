@@ -24,7 +24,9 @@ constexpr TCompressionCodec CompressionCodecs[] = {
     {COMPRESSION_CODEC_SNAPPY, "snappy", "snappy"},
     {COMPRESSION_CODEC_ZSTD_3, "zstd", "zstd_3"},
     {COMPRESSION_CODEC_ZSTD_1, "", "zstd_1"},
-    {COMPRESSION_CODEC_LZ4_HC_SAFE, "lz4hc", "lz4-hc-safe"}};
+    {COMPRESSION_CODEC_LZ4_HC_SAFE, "lz4hc", "lz4-hc-safe"},
+    {COMPRESSION_CODEC_ZSTD_6, "", "zstd_6"},
+    {COMPRESSION_CODEC_ZSTD_7, "", "zstd_7"}};
 
 static_assert(
     ECompressionCodec_ARRAYSIZE - 1 ==
