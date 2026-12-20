@@ -511,10 +511,14 @@ func initControlplane(
 		resourceStorage,
 		taskStorage,
 	)
-	facade.RegisterQuotaService(server)
 
 	if filesystemService != nil {
 		facade.RegisterFilesystemService(
+			server,
+			taskScheduler,
+			filesystemService,
+		)
+		facade.RegisterQuotaService(
 			server,
 			taskScheduler,
 			filesystemService,

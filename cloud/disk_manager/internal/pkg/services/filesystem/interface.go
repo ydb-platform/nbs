@@ -28,4 +28,14 @@ type Service interface {
 		ctx context.Context,
 		req *disk_manager.DescribeFilesystemModelRequest,
 	) (*disk_manager.FilesystemModel, error)
+
+	CreateQuota(
+		ctx context.Context,
+		req *disk_manager.CreateQuotaRequest,
+	) (string, error)
+
+	DeleteQuota(
+		ctx context.Context,
+		req *disk_manager.DeleteQuotaRequest,
+	) (string, error)
 }

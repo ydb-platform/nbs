@@ -103,6 +103,28 @@ func RegisterForExecution(
 		return err
 	}
 
+	err = registry.RegisterForExecution("filesystem.CreateQuota", func() tasks.Task {
+		return &createQuotaTask{
+			storage:       storage,
+			factory:       factory,
+			disabledZones: disabledZones,
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	err = registry.RegisterForExecution("filesystem.DeleteQuota", func() tasks.Task {
+		return &deleteQuotaTask{
+			storage:       storage,
+			factory:       factory,
+			disabledZones: disabledZones,
+		}
+	})
+	if err != nil {
+		return err
+	}
+
 	err = registry.RegisterForExecution("filesystems.ClearDeletedFilesystems", func() tasks.Task {
 		return &clearDeletedFilesystemsTask{
 			storage:           storage,
@@ -117,6 +139,28 @@ func RegisterForExecution(
 	taskScheduler.ScheduleRegularTasks(
 		ctx,
 		"filesystems.ClearDeletedFilesystems",
+		tasks.TaskSchedule{
+			ScheduleInterval: clearDeletedFilesystemsTaskScheduleInterval,
+			MaxTasksInflight: 1,
+		},
+	)
+
+	// Deleted quotas are collected with the same settings as deleted
+	// filesystems.
+	err = registry.RegisterForExecution("filesystems.ClearDeletedQuotas", func() tasks.Task {
+		return &clearDeletedQuotasTask{
+			storage:           storage,
+			expirationTimeout: deletedFilesystemExpirationTimeout,
+			limit:             int(config.GetClearDeletedFilesystemsLimit()),
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	taskScheduler.ScheduleRegularTasks(
+		ctx,
+		"filesystems.ClearDeletedQuotas",
 		tasks.TaskSchedule{
 			ScheduleInterval: clearDeletedFilesystemsTaskScheduleInterval,
 			MaxTasksInflight: 1,
