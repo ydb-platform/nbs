@@ -1522,11 +1522,12 @@ public:
 
     void Stop() override
     {
-        AtomicSet(StopFlag, 1);
-
+        // the poller clears the event as soon as it sees the flag
         if (Config->WaitMode == EWaitMode::Poll) {
             StopEvent.Set();
         }
+
+        AtomicSet(StopFlag, 1);
 
         Join();
     }
