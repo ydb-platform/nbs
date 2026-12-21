@@ -265,6 +265,7 @@ class TServerSession final
 
 private:
     NVerbs::IVerbsPtr Verbs;
+    std::shared_ptr<rdma_event_channel> EventChannel;
     NVerbs::TConnectionPtr Connection;
     TCompletionPoller* CompletionPoller = nullptr;
     IServerHandlerPtr Handler;
@@ -329,6 +330,7 @@ public:
 
     TServerSession(
         NVerbs::IVerbsPtr verbs,
+        std::shared_ptr<rdma_event_channel> eventChannel,
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
@@ -387,6 +389,7 @@ private:
 
 TServerSession::TServerSession(
         NVerbs::IVerbsPtr verbs,
+        std::shared_ptr<rdma_event_channel> eventChannel,
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
@@ -397,6 +400,7 @@ TServerSession::TServerSession(
         ui32 negotiatedEagerRequestBytes,
         ui32 negotiatedEagerResponseBytes)
     : Verbs(std::move(verbs))
+    , EventChannel(std::move(eventChannel))
     , Connection(std::move(connection))
     , CompletionPoller(completionPoller)
     , Handler(std::move(handler))
@@ -1389,7 +1393,7 @@ private:
     IConnectionEventHandler* EventHandler;
     TLog Log;
 
-    NVerbs::TEventChannelPtr EventChannel = NVerbs::NullPtr;
+    std::shared_ptr<rdma_event_channel> EventChannel;
     TPollHandle PollHandle;
 
     TAtomic StopFlag = 0;
@@ -1422,6 +1426,11 @@ public:
         StopEvent.Set();
 
         Join();
+    }
+
+    std::shared_ptr<rdma_event_channel> GetEventChannel() const
+    {
+        return EventChannel;
     }
 
     NVerbs::TConnectionPtr CreateConnection(ui8 tos)
@@ -1682,6 +1691,7 @@ private:
                     }
                     FlushSessions();
                     flushStarted = true;
+                    DisconnectFlushed();
                 }
 
                 if (!HasSessions()) {
@@ -1823,6 +1833,12 @@ void TServer::Stop()
         ConnectionPoller->Stop();
     }
 
+    with_lock (EndpointsLock) {
+        for (auto& endpoint: Endpoints) {
+            endpoint->Connection.reset();
+        }
+    }
+
     for (auto& poller: CompletionPollers) {
         auto sessions = poller->GetSessions();
         for (const auto& session: *sessions) {
@@ -1835,12 +1851,6 @@ void TServer::Stop()
     }
 
     CompletionPollers.clear();
-
-    with_lock (EndpointsLock) {
-        for (auto& endpoint: Endpoints) {
-            endpoint->Connection.reset();
-        }
-    }
 
     ConnectionPoller.reset();
 }
@@ -2159,6 +2169,7 @@ void TServer::Accept(
 
     auto session = std::make_shared<TServerSession>(
         Verbs,
+        ConnectionPoller->GetEventChannel(),
         NVerbs::WrapPtr(event->id),
         PickPoller(),
         std::move(connection.RequestHandler),

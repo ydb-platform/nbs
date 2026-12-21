@@ -3028,6 +3028,7 @@ void TClient::ReleaseResources(TClientEndpoint* endpoint) noexcept
     RDMA_INFO(endpoint->Log, "release resources");
     ConnectionPoller->Detach(endpoint);
     endpoint->Connection.reset();
+    endpoint->EventChannel.reset();
     endpoint->StopResult.SetValue();
     endpoint->Poller->Release(endpoint);
 }

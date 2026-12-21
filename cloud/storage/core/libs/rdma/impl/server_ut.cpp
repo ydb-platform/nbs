@@ -12,6 +12,7 @@
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/gtest/gtest.h>
 
+#include <util/datetime/base.h>
 #include <util/generic/maybe.h>
 #include <util/generic/scope.h>
 #include <util/generic/set.h>
@@ -151,6 +152,17 @@ struct TConnectionHandler final: IServerConnectionHandler
         Disconnected.SetValue();
     }
 };
+
+void WaitForActiveRecv(const IMonitoringServicePtr& monitoring, ui32 count)
+{
+    auto activeRecv = GetServerCounters(monitoring)->GetCounter("ActiveRecv");
+
+    const auto deadline = TInstant::Now() + TDuration::Seconds(30);
+    while (activeRecv->Val() != count) {
+        ASSERT_LT(TInstant::Now(), deadline);
+        SpinLockPause();
+    }
+}
 
 TString MakeConnectMessage(TStringBuf options)
 {
@@ -487,15 +499,13 @@ TEST(TRdmaServerTest, ShouldDestroyConnectionsBeforeEventChannel)
         "::",
         10020,
         std::make_shared<TServerHandler>());
+    ASSERT_TRUE(serverEndpoint);
 
     NVerbs::CreateConnection(context);
 
-    auto activeRecv = GetServerCounters(monitoring)->GetCounter("ActiveRecv");
-
     // wait for session to initialize
-    while (activeRecv->Val() != serverConfig->QueueSize) {
-        SpinLockPause();
-    }
+    ASSERT_NO_FATAL_FAILURE(
+        WaitForActiveRecv(monitoring, serverConfig->RecvQueueSize));
 
     server->Stop();
 
@@ -552,15 +562,13 @@ TEST(TRdmaServerTest, ShouldDisconnectSessionsBeforeFlushOnStop)
         "::",
         10020,
         std::make_shared<TServerHandler>());
+    ASSERT_TRUE(serverEndpoint);
 
     NVerbs::CreateConnection(context);
 
-    auto activeRecv = GetServerCounters(monitoring)->GetCounter("ActiveRecv");
-
     // wait for session to initialize
-    while (activeRecv->Val() != serverConfig->QueueSize) {
-        SpinLockPause();
-    }
+    ASSERT_NO_FATAL_FAILURE(
+        WaitForActiveRecv(monitoring, serverConfig->RecvQueueSize));
 
     server->Stop();
 
