@@ -64,9 +64,12 @@ TPartitionActor::TPartitionActor(
     ui32 partitionIndex,
     ui32 siblingCount,
     const TActorId& volumeActorId,
-    ui64 volumeTabletId)
+    ui64 volumeTabletId,
+    bool tidyUpPartitionMode)
     : TActor(&TThis::StateBoot)
     , TTabletBase(owner, std::move(storage), &TransactionTimeTracker)
+    , TidyUpState(
+          tidyUpPartitionMode ? ETidyUpState::Running : ETidyUpState::Off)
     , Config(std::move(config))
     , PartitionConfig(std::move(partitionConfig))
     , FreshBlocksWriterEnabled(
@@ -176,6 +179,14 @@ void TPartitionActor::DefaultSignalTabletActive(const TActorContext& ctx)
 void TPartitionActor::Activate(const TActorContext& ctx)
 {
     BecomeAux(ctx, STATE_WORK);
+
+    if (TidyUpState == ETidyUpState::Running) {
+        LOG_INFO(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Tidy-up partition mode enabled",
+            LogTitle.GetWithTime().c_str());
+    }
 
     // allow pipes to connect
     SignalTabletActive(ctx);
@@ -713,28 +724,6 @@ void TPartitionActor::SendBackpressureReport(const TActorContext& ctx) const
             MakeIntrusive<TCallContext>(),
             State->CalculateCurrentBackpressure()
         ));
-}
-
-void TPartitionActor::HandleSetTidyUpPartitionMode(
-    const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
-    const TActorContext& ctx)
-{
-    const bool enabled =
-        ev->Get()->Enabled && Config->GetAllowTidyUpPartitionMode();
-    if ((TidyUpState != ETidyUpState::Off) == enabled) {
-        return;
-    }
-
-    LOG_INFO(
-        ctx,
-        TBlockStoreComponents::PARTITION,
-        "%s Tidy-up partition mode %s",
-        LogTitle.GetWithTime().c_str(), enabled ? "enabled" : "disabled");
-    TidyUpState = enabled ? ETidyUpState::Running : ETidyUpState::Off;
-    if (enabled) {
-        TidyUpReadiness = {};
-    }
-    ProcessTidyUp(ctx);
 }
 
 bool TPartitionActor::ShouldUseTidyUpThresholds() const
@@ -1299,7 +1288,6 @@ STFUNC(TPartitionActor::StateBoot)
 
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
-        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
         IgnoreFunc(TEvTabletPipe::TEvServerDisconnected);
@@ -1330,7 +1318,6 @@ STFUNC(TPartitionActor::StateInit)
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
-        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         IgnoreFunc(TEvTabletPipe::TEvServerConnected);
         IgnoreFunc(TEvTabletPipe::TEvServerDisconnected);
@@ -1379,7 +1366,6 @@ STFUNC(TPartitionActor::StateWork)
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
-        HFunc(TEvPartition::TEvSetTidyUpPartitionMode, HandleSetTidyUpPartitionMode);
 
         HFunc(TEvTablet::TEvCheckBlobstorageStatusResult, HandleCheckBlobstorageStatusResult);
 
@@ -1480,8 +1466,6 @@ STFUNC(TPartitionActor::StateZombie)
 {
     UpdateActorStatsSampled(ActorContext());
     switch (ev->GetTypeRewrite()) {
-        IgnoreFunc(TEvPartition::TEvSetTidyUpPartitionMode);
-
         HFunc(TEvTablet::TEvTabletDead, HandleTabletDead);
         IgnoreFunc(TEvTablet::TEvTabletStop);
 

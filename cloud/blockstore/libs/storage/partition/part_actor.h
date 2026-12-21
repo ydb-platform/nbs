@@ -228,7 +228,8 @@ public:
         ui32 partitionIndex,
         ui32 siblingCount,
         const NActors::TActorId& volumeActorId,
-        ui64 volumeTabletId);
+        ui64 volumeTabletId,
+    bool tidyUpPartitionMode);
     ~TPartitionActor() override;
 
     static constexpr ui32 LogComponent = TBlockStoreComponents::PARTITION;
@@ -287,9 +288,6 @@ private:
     void ReportNothingToCompact();
     void ReportNothingToCleanup();
     void ReportNoGarbageToCollect();
-    void HandleSetTidyUpPartitionMode(
-        const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
-        const NActors::TActorContext& ctx);
 
     bool ShouldFlush(const NActors::TActorContext& ctx);
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);

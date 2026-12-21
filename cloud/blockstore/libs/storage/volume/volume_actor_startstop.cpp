@@ -909,7 +909,8 @@ void TVolumeActor::HandleBootExternalResponse(
                        partitionIndex,
                        siblingCount,
                        selfId,
-                       volumeTabletId)
+                       volumeTabletId,
+                       false)
                 .release();
         } else {
             return NPartition2::CreatePartitionTablet(

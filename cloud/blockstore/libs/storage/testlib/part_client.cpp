@@ -35,13 +35,6 @@ TPartitionClient::TPartitionClient(
         NKikimr::GetPipeConfigWithRetries());
 }
 
-void TPartitionClient::SetTidyUpPartitionMode(bool enabled)
-{
-    SendToPipe(
-        std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(enabled));
-    Runtime.DispatchEvents({}, TDuration::Seconds(1));
-}
-
 ui64 TPartitionClient::GetBlobCount()
 {
     const auto response = StatPartition();

@@ -86,6 +86,37 @@ bool IsTidyUpCompleted(const IEventHandle& event)
     return event.GetTypeRewrite() == TEvPartition::EvTidyUpCompleted;
 }
 
+struct TTidyUpTestEnv
+{
+    const std::shared_ptr<bool> TidyUpMode;
+    std::unique_ptr<TTestActorRuntime> Runtime;
+
+    explicit TTidyUpTestEnv(
+        const NProto::TStorageServiceConfig& config,
+        ui32 blockCount = 1024,
+        TTestPartitionInfo partitionInfo = {},
+        TControlBoard* controlBoard = nullptr, bool tidyUpMode = false)
+        : TidyUpMode(std::make_shared<bool>(tidyUpMode))
+    {
+        partitionInfo.TidyUpPartitionMode = TidyUpMode;
+        Runtime = PrepareTestActorRuntime(
+            config,
+            blockCount,
+            {},
+            partitionInfo,
+            {},
+            EStorageAccessMode::Default,
+            {}, controlBoard);
+    }
+
+    void Reboot(TPartitionClient& partition, bool tidyUpMode = true)
+    {
+        *TidyUpMode = tidyUpMode;
+        partition.RebootTablet();
+        Runtime->DispatchEvents({}, TDuration::Seconds(1));
+    }
+};
+
 void WriteBlocksWithBlockSize(
     TPartitionClient& partition,
     const TBlockRange32& writeRange,
@@ -1036,8 +1067,9 @@ void InitTestActorRuntime(
             0,   // partitionIndex
             1,   // siblingCount
             VolumeActorId,
-            0   // volumeTabletId
-        );
+            0,   // volumeTabletId
+            partitionInfo.TidyUpPartitionMode &&
+                *partitionInfo.TidyUpPartitionMode);
         return tablet.release();
     };
 
@@ -6942,7 +6974,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         checkScanDisk(1);
     }
 
-    Y_UNIT_TEST(ShouldToggleTidyUpModeWithoutRestart)
+    Y_UNIT_TEST(ShouldSelectTidyUpModeOnRestart)
     {
         for (const bool featureEnabled: {false, true}) {
             auto config = DefaultConfig();
@@ -6951,7 +6983,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetAllowTidyUpPartitionMode(featureEnabled);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
-            auto runtime = PrepareTestActorRuntime(config);
+            TTidyUpTestEnv env(config);
+            auto& runtime = env.Runtime;
             TPartitionClient partition(*runtime);
             partition.WaitReady();
             partition.WriteBlocks(0, 1);
@@ -6968,7 +7001,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     return false;
                 });
             UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
-            partition.SetTidyUpPartitionMode(true);
+            env.Reboot(partition, featureEnabled);
             UNIT_ASSERT_VALUES_EQUAL(featureEnabled, completed);
             UNIT_ASSERT_VALUES_EQUAL(
                 featureEnabled ? 1 : 2, partition.GetBlobCount());
@@ -6976,11 +7009,10 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 continue;
             }
 
-            // Repeated enable events must not start a new tidy-up run.
             completed = false;
-            partition.SetTidyUpPartitionMode(true);
+            runtime->DispatchEvents({}, TDuration::Seconds(16));
             UNIT_ASSERT(!completed);
-            partition.SetTidyUpPartitionMode(false);
+            env.Reboot(partition, false);
             partition.WriteBlocks(2, 3);
             runtime->DispatchEvents({}, TDuration::Seconds(1));
             UNIT_ASSERT_VALUES_EQUAL(
@@ -6993,9 +7025,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
             UNIT_ASSERT(!completed);
 
-            // A new enable must reevaluate existing ranges and report
-            // completion.
-            partition.SetTidyUpPartitionMode(true);
+            // A new tidy-up boot must reevaluate the existing ranges.
+            env.Reboot(partition);
             UNIT_ASSERT(completed);
             UNIT_ASSERT_VALUES_EQUAL(1, partition.GetBlobCount());
             UNIT_ASSERT_VALUES_EQUAL(
@@ -7011,7 +7042,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         config.SetAllowTidyUpPartitionMode(true);
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
-        auto runtime = PrepareTestActorRuntime(config);
+        TTidyUpTestEnv env(config);
+        auto& runtime = env.Runtime;
         TPartitionClient partition(*runtime);
         partition.WaitReady();
         partition.WriteBlocks(0, 1);
@@ -7040,10 +7072,9 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 return false;
             });
         for (const bool enabled: {true, false}) {
-            partition.SetTidyUpPartitionMode(enabled);
-            if (enabled) {
-                UNIT_ASSERT(compaction);
-            }
+            compaction.Reset();
+            env.Reboot(partition, enabled);
+            UNIT_ASSERT_VALUES_EQUAL(enabled, bool(compaction));
             const auto after = partition.GetCompactionCounters(0)->Counters;
             UNIT_ASSERT_VALUES_EQUAL(before.BlobCount, after.BlobCount);
             UNIT_ASSERT_VALUES_EQUAL(
@@ -7052,7 +7083,6 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 before.CompactionScore.Type, after.CompactionScore.Type);
         }
         runtime->SetEventFilter([](auto&, auto&) { return false; });
-        runtime->Send(compaction.Release());
         runtime->DispatchEvents({}, TDuration::Seconds(1));
         UNIT_ASSERT_VALUES_EQUAL(
             GetBlockContent(2), GetBlockContent(partition.ReadBlocks(1)));
@@ -7063,7 +7093,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         auto config = DefaultConfig();
         config.SetAllowTidyUpPartitionMode(true);
         config.SetFreshChannelWriteRequestsEnabled(true);
-        auto runtime = PrepareTestActorRuntime(config);
+        TTidyUpTestEnv env(config);
+        auto& runtime = env.Runtime;
         TPartitionClient partition(*runtime);
         partition.WaitReady();
         partition.WriteBlocks(0, 1);
@@ -7085,13 +7116,12 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 }
                 return false;
             });
-        partition.RebootTablet();
-        partition.SetTidyUpPartitionMode(true);
+        env.Reboot(partition);
         UNIT_ASSERT(trim);
         UNIT_ASSERT(!completed);
-        partition.SetTidyUpPartitionMode(false);
         holdTrim = false;
-        runtime->Send(trim.Release());
+        trim.Reset();
+        env.Reboot(partition, false);
         runtime->DispatchEvents({}, TDuration::Seconds(1));
         UNIT_ASSERT(!completed);
         partition.WriteBlocks(1, 2);
@@ -7122,7 +7152,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
-            auto runtime = PrepareTestActorRuntime(config);
+            TTidyUpTestEnv env(config);
+            auto& runtime = env.Runtime;
             TPartitionClient partition(*runtime);
             partition.WaitReady();
 
@@ -7158,8 +7189,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     }
                     return false;
                 });
-            partition.RebootTablet();
-            partition.SetTidyUpPartitionMode(true);
+            env.Reboot(partition);
             UNIT_ASSERT_C(blocked, blockedEventType);
             UNIT_ASSERT(!completed);
             holdOperation = false;
@@ -7196,14 +7226,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         config.SetCollectGarbageThreshold(1000);
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
-        auto runtime = PrepareTestActorRuntime(
-            config,
-            4096,
-            {},
-            {},
-            {},
-            EStorageAccessMode::Default,
-            {}, &controlBoard);
+        TTidyUpTestEnv env(config, 4096, {}, &controlBoard);
+        auto& runtime = env.Runtime;
         TPartitionClient partition(*runtime);
         partition.WaitReady();
         partition.WriteBlocks(0, 1);
@@ -7232,7 +7256,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 }
                 return false;
             });
-        partition.SetTidyUpPartitionMode(true);
+        env.Reboot(partition);
         UNIT_ASSERT(compaction);
         UNIT_ASSERT(!completed);
 
@@ -7298,11 +7322,11 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                             isSSD ? maxBlobs : 1000);
                         config.SetAllocationUnitHDD(1);
                         config.SetAllocationUnitSSD(1);
-                        auto runtime = PrepareTestActorRuntime(
+                        TTidyUpTestEnv env(
                             config,
                             allocationUnits * 1_GB / DefaultBlockSize,
-                            {},
                             {.MediaKind = mediaKind});
+                        auto& runtime = env.Runtime;
                         TPartitionClient partition(*runtime);
                         partition.WaitReady();
                         partition.WriteBlocks(0, 1);
@@ -7332,8 +7356,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                                 }
                                 return false;
                             });
-                        partition.RebootTablet();
-                        partition.SetTidyUpPartitionMode(true);
+                        env.Reboot(partition);
                         UNIT_ASSERT_VALUES_EQUAL(true, completed);
                         UNIT_ASSERT_VALUES_EQUAL(
                             (maxBlobs <= 1 && allocationUnits == 1) ? 1 : 2,
@@ -7359,7 +7382,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
         config.SetAllowTidyUpPartitionMode(true);
-        auto runtime = PrepareTestActorRuntime(config);
+        TTidyUpTestEnv env(config);
+        auto& runtime = env.Runtime;
         TPartitionClient partition(*runtime);
         partition.WaitReady();
         partition.WriteBlocks(0, 1);
@@ -7377,8 +7401,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 completed |= IsTidyUpCompleted(*event);
                 return false;
             });
-        partition.RebootTablet();
-        partition.SetTidyUpPartitionMode(true);
+        env.Reboot(partition);
         UNIT_ASSERT(compactions);
         UNIT_ASSERT(completed);
         // One skipped blob plus one rewritten blob may exceed the tidy-up
@@ -7394,14 +7417,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             TControlBoard controlBoard;
             auto config = DefaultConfig();
             config.SetAllowTidyUpPartitionMode(true);
-            auto runtime = PrepareTestActorRuntime(
-                config,
-                1024,
-                {},
-                {},
-                {},
-                EStorageAccessMode::Default,
-                {}, &controlBoard);
+            TTidyUpTestEnv env(config, 1024, {}, &controlBoard, true);
+            auto& runtime = env.Runtime;
             TAutoPtr<IEventHandle> gcCompleted;
             ui32 gcReports = 0;
             ui32 tidyUpReports = 0;
@@ -7427,7 +7444,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 });
             TPartitionClient partition(*runtime);
             partition.WaitReady();
-            partition.SetTidyUpPartitionMode(true);
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
             UNIT_ASSERT(gcCompleted);
             UNIT_ASSERT_VALUES_EQUAL(0, gcReports);
             UNIT_ASSERT_VALUES_EQUAL(0, tidyUpReports);
@@ -7463,7 +7480,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
-            auto runtime = PrepareTestActorRuntime(config);
+            TTidyUpTestEnv env(config);
+            auto& runtime = env.Runtime;
             TPartitionClient partition(*runtime);
             partition.WaitReady();
             partition.WriteBlocks(0, 1);
@@ -7498,8 +7516,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     }
                     return false;
                 });
-            partition.RebootTablet();
-            partition.SetTidyUpPartitionMode(true);
+            env.Reboot(partition);
             UNIT_ASSERT(startupGc);
             runtime->DispatchEvents({}, TDuration::Seconds(16));
             UNIT_ASSERT_VALUES_EQUAL(0, tidyUpReports);
@@ -7525,7 +7542,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     GetBlockContent(1),
                     GetBlockContent(partition.ReadBlocks(0, "checkpoint")));
             }
-            partition.SetTidyUpPartitionMode(true);
+            runtime->DispatchEvents({}, TDuration::Seconds(16));
             UNIT_ASSERT_VALUES_EQUAL(1, tidyUpReports);
         }
     }
@@ -7535,7 +7552,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         for (const bool enabled: {false, true}) {
             auto config = DefaultConfig();
             config.SetAllowTidyUpPartitionMode(enabled);
-            auto runtime = PrepareTestActorRuntime(config);
+            TTidyUpTestEnv env(config, 1024, {}, nullptr, enabled);
+            auto& runtime = env.Runtime;
             ui32 gcReports = 0;
             ui32 tidyUpReports = 0;
             runtime->SetEventFilter(
@@ -7548,7 +7566,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 });
             TPartitionClient partition(*runtime);
             partition.WaitReady();
-            partition.SetTidyUpPartitionMode(true);
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
             UNIT_ASSERT_VALUES_EQUAL(1, gcReports);
             UNIT_ASSERT_VALUES_EQUAL(enabled ? 1 : 0, tidyUpReports);
             partition.CollectGarbage();

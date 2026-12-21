@@ -186,8 +186,7 @@ struct TEvPartition
 
         EvReleaseRange = EvBegin + 15,
 
-        EvSetTidyUpPartitionMode = EvBegin + 16,
-        EvTidyUpCompleted = EvBegin + 17,
+        EvTidyUpCompleted = EvBegin + 16,
 
         EvEnd
     };
@@ -196,18 +195,6 @@ struct TEvPartition
         "EvEnd expected to be < TBlockStoreEvents::PARTITION_END");
 
     BLOCKSTORE_PARTITION_REQUESTS(BLOCKSTORE_DECLARE_EVENTS)
-
-    struct TSetTidyUpPartitionMode
-    {
-        const bool Enabled;
-
-        explicit TSetTidyUpPartitionMode(bool enabled)
-            : Enabled(enabled)
-        {}
-    };
-
-    using TEvSetTidyUpPartitionMode =
-        TRequestEvent<TSetTidyUpPartitionMode, EvSetTidyUpPartitionMode>;
 
     using TEvReleaseRange = TRequestEvent<TReleaseRange, EvReleaseRange>;
 

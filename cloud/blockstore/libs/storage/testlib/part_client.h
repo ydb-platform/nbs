@@ -36,8 +36,6 @@ public:
         ui32 nodeIdx = 0,
         ui64 tabletId = TestTabletId);
 
-    void SetTidyUpPartitionMode(bool enabled);
-
     ui64 GetBlobCount();
 
     void RebootTablet();
