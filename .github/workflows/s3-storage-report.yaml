@@ -40,8 +40,8 @@ jobs:
         shell: bash
         run: |
           report_url=$(python3 .github/scripts/index.py "s3://${S3_BUCKET}/${GITHUB_REPOSITORY}/" \
-            --generate-storage-report --apply \
-            --storage-report-s3-path "$S3_BUCKET_PATH/test_reports/storage-report.html")
+              --generate-storage-report --apply \
+              --storage-report-s3-path "$S3_BUCKET_PATH/test_reports/storage-report.html")
           printf '### S3 storage report\n\n[Open the storage report](%s)\n' "$report_url" >> "$GITHUB_STEP_SUMMARY"
         env:
           S3_BUCKET: ${{ vars.POOLED_HEAVY_AWS_BUCKET }}
