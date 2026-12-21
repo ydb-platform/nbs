@@ -527,6 +527,8 @@ func NewStorage(
 			inflightHangingTaskTimeout:        inflightHangingTaskTimeout,
 			stallingHangingTaskTimeout:        stallingHangingTaskTimeout,
 			missedEstimatesUntilTaskIsHanging: config.GetMissedEstimatesUntilTaskIsHanging(),
+
+			tasksWithDisabledScheduling: config.GetTasksWithDisabledScheduling(),
 		}
 	}
 

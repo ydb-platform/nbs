@@ -2319,3 +2319,239 @@ func TestTasksNonCancellableTaskIsAllowedToFailWithNonCancellableError(
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "nonCancellableFailure")
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Tries to schedule doubler task, both in Run and in Cancel, and ends when the
+// scheduling has been refused refusalCount times. Keeps the number of refusals
+// in its state.
+type schedulingTask struct {
+	scheduler    tasks.Scheduler
+	refusalCount uint64
+	state        *wrappers.UInt64Value
+}
+
+func (t *schedulingTask) Save() ([]byte, error) {
+	return proto.Marshal(t.state)
+}
+
+func (t *schedulingTask) Load(_, state []byte) error {
+	t.state = &wrappers.UInt64Value{}
+	return proto.Unmarshal(state, t.state)
+}
+
+func (t *schedulingTask) scheduleDoublerTask(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	if t.state.Value == t.refusalCount {
+		return nil
+	}
+
+	_, err := scheduleDoublerTask(
+		headers.SetIncomingIdempotencyKey(ctx, execCtx.GetTaskID()),
+		t.scheduler,
+		123,
+	)
+	if !errors.Is(err, errors.NewInterruptExecutionError()) {
+		return errors.NewNonRetriableErrorf(
+			"scheduling should be refused, but got %v",
+			err,
+		)
+	}
+
+	t.state.Value++
+
+	saveErr := execCtx.SaveState(ctx)
+	if saveErr != nil {
+		return saveErr
+	}
+
+	return err
+}
+
+func (t *schedulingTask) Run(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) Cancel(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) GetMetadata(
+	ctx context.Context,
+) (proto.Message, error) {
+
+	return t.state, nil
+}
+
+func (t *schedulingTask) GetResponse() proto.Message {
+	return t.state
+}
+
+func registerSchedulingTask(
+	registry *tasks.Registry,
+	scheduler tasks.Scheduler,
+	refusalCount uint64,
+) error {
+
+	return registry.RegisterForExecution("scheduling", func() tasks.Task {
+		return &schedulingTask{
+			scheduler:    scheduler,
+			refusalCount: refusalCount,
+		}
+	})
+}
+
+func scheduleSchedulingTask(
+	ctx context.Context,
+	scheduler tasks.Scheduler,
+) (string, error) {
+
+	return scheduler.ScheduleTask(
+		ctx,
+		"scheduling",
+		"Scheduling task",
+		&empty.Empty{},
+	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func createServicesWithDisabledScheduling(
+	t *testing.T,
+	ctx context.Context,
+	db *persistence.YDBClient,
+	taskType string,
+) services {
+
+	config := proto.Clone(newDefaultConfig()).(*tasks_config.TasksConfig)
+	runnersCount := uint64(2)
+	config.RunnersCount = &runnersCount
+	config.StalkingRunnersCount = &runnersCount
+	config.TasksWithDisabledScheduling = []string{taskType}
+
+	return createServicesWithConfig(
+		t,
+		ctx,
+		db,
+		config,
+		metrics_empty.NewRegistry(),
+	)
+}
+
+func TestTasksShouldNotScheduleTaskWithDisabledScheduling(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServicesWithDisabledScheduling(t, ctx, db, "doubler")
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	err = registerUnstableTask(s.registry)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	_, err = scheduleDoublerTask(reqCtx, s.scheduler, 123)
+	require.Error(t, err)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.True(t, errors.CanRetry(err))
+
+	reqCtx = getRequestContext(t, ctx)
+	unstableID, err := scheduleUnstableTask(
+		reqCtx,
+		s.scheduler,
+		newDefaultConfig().GetMaxRetriableErrorCount(),
+	)
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, unstableID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, response)
+}
+
+func TestTasksShouldRetryTaskThatSchedulesTaskWithDisabledScheduling(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServicesWithDisabledScheduling(t, ctx, db, "doubler")
+
+	// A task with that many retriable errors would fail.
+	refusalCount := newDefaultConfig().GetMaxRetriableErrorCount() + 1
+
+	err := registerSchedulingTask(s.registry, s.scheduler, refusalCount)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	id, err := scheduleSchedulingTask(reqCtx, s.scheduler)
+	require.NoError(t, err)
+
+	actualRefusalCount, err := waitTask(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, refusalCount, actualRefusalCount)
+}
+
+func TestTasksShouldRetryCancellationThatSchedulesTaskWithDisabledScheduling(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServicesWithDisabledScheduling(t, ctx, db, "doubler")
+
+	refusalCount := uint64(3)
+
+	err := registerSchedulingTask(s.registry, s.scheduler, refusalCount)
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	id, err := scheduleSchedulingTask(reqCtx, s.scheduler)
+	require.NoError(t, err)
+
+	// Runners are not started yet, so the task is cancelled before it runs.
+	_, err = s.scheduler.CancelTask(ctx, id)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.scheduler.WaitTaskEndedWithTimeout(ctx, id, defaultTimeout)
+	require.NoError(t, err)
+
+	state, err := s.storage.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks_storage.TaskStatusCancelled, state.Status)
+
+	actualRefusalCount, err := getTaskMetadata(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, refusalCount, actualRefusalCount)
+}
