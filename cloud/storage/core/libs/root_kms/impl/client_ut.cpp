@@ -82,7 +82,9 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
         WaitReady();
 
         {
-            auto gen = Client->GenerateDataEncryptionKey(KekId);
+            auto gen = Client->GenerateDataEncryptionKey(
+                KekId,
+                EDataKeyCipher::AesXts128);
 
             auto [key, genError] = gen.GetValueSync();
 
@@ -101,7 +103,9 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
         }
 
         {
-            auto future = Client->GenerateDataEncryptionKey("unknown");
+            auto future = Client->GenerateDataEncryptionKey(
+                "unknown",
+                EDataKeyCipher::AesXts128);
 
             auto [key, error] = future.GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -134,6 +138,18 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
             E_GRPC_DEADLINE_EXCEEDED,
             error.GetCode(),
             error);
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectAesXts256DataKey, TFixture)
+    {
+        StartClient();
+        WaitReady();
+
+        auto future =
+            Client->GenerateDataEncryptionKey(KekId, EDataKeyCipher::AesXts256);
+
+        auto [key, error] = future.GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL_C(E_NOT_IMPLEMENTED, error.GetCode(), error);
     }
 }
 

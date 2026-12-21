@@ -2719,6 +2719,155 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         service.GetChangedBlocks(DefaultDiskId, 0, 1);
     }
 
+    Y_UNIT_TEST(ShouldFailVolumeMountIfEncryptionModeDiffers)
+    {
+        auto keyHash = "01234567890123456789012345678901";
+
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetDefaultTabletVersion(2);
+        ui32 nodeIdx = SetupTestEnv(env, std::move(config));
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+
+        {
+            NProto::TEncryptionSpec encryptionSpec;
+            encryptionSpec.SetMode(NProto::ENCRYPTION_AES_256_XTS);
+            encryptionSpec.SetKeyHash(keyHash);
+
+            service.SendCreateVolumeRequest(
+                DefaultDiskId,
+                DefaultBlocksCount,
+                DefaultBlockSize,
+                "",  // folderId
+                "",  // cloudId
+                NCloud::NProto::STORAGE_MEDIA_DEFAULT,
+                NProto::TVolumePerformanceProfile(),
+                "",  // placementGroupId
+                0,  // placementPartitionIndex
+                0,
+                encryptionSpec);
+            auto response = service.RecvCreateVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        }
+
+        // AES-128-XTS and the Root KMS modes can't mount an AES-256-XTS
+        // volume, even with the same key hash.
+        for (auto mode: {
+                 NProto::ENCRYPTION_AES_XTS,
+                 NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+                 NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256})
+        {
+            NProto::TEncryptionDesc encryption;
+            encryption.SetMode(mode);
+            encryption.SetKeyHash(keyHash);
+            service.SendMountVolumeRequest(
+                DefaultDiskId,
+                "",
+                "",
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                NProto::VOLUME_MOUNT_LOCAL,
+                false,
+                0,
+                encryption);
+            auto response = service.RecvMountVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_C(
+                response->GetErrorReason().Contains(
+                    "Different encryption modes"),
+                response->GetErrorReason());
+        }
+
+        {
+            NProto::TEncryptionDesc encryption;
+            encryption.SetMode(NProto::ENCRYPTION_AES_256_XTS);
+            encryption.SetKeyHash(keyHash);
+            service.SendMountVolumeRequest(
+                DefaultDiskId,
+                "",
+                "",
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                NProto::VOLUME_MOUNT_LOCAL,
+                false,
+                0,
+                encryption);
+            auto response = service.RecvMountVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldFailRootKmsVolumeMountIfEncryptionModeDiffers)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+
+        NProto::TEncryptionSpec encryptionSpec;
+        encryptionSpec.SetMode(
+            NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256);
+
+        service.CreateVolume(
+            DefaultDiskId,
+            93_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            "",  // folderId
+            "",  // cloudId
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+            NProto::TVolumePerformanceProfile(),
+            "",  // placementGroupId
+            0,  // placementPartitionIndex
+            0,  // partitionsCount
+            encryptionSpec);
+
+        {
+            auto response = service.DescribeVolume(DefaultDiskId);
+            UNIT_ASSERT_EQUAL(
+                NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+                response->Record.GetVolume().GetEncryptionDesc().GetMode());
+        }
+
+        for (auto mode: {
+                 NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+                 NProto::ENCRYPTION_AES_256_XTS})
+        {
+            NProto::TEncryptionDesc encryption;
+            encryption.SetMode(mode);
+            encryption.SetKeyHash("keyhash");
+            service.SendMountVolumeRequest(
+                DefaultDiskId,
+                "",
+                "",
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                NProto::VOLUME_MOUNT_LOCAL,
+                false,
+                0,
+                encryption);
+            auto response = service.RecvMountVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_C(
+                response->GetErrorReason().Contains(
+                    "Different encryption modes"),
+                response->GetErrorReason());
+        }
+    }
+
     Y_UNIT_TEST(ShouldFailVolumeMountIfWrongEncryptionKeyHashIsUsed)
     {
         auto keyHash = "01234567890123456789012345678901";

@@ -144,14 +144,17 @@ func checkSnapshotReadyForExport(
 	}
 
 	switch meta.Encryption.GetMode() {
-	case types.EncryptionMode_ENCRYPTION_AES_XTS:
+	case types.EncryptionMode_ENCRYPTION_AES_XTS,
+		types.EncryptionMode_ENCRYPTION_AES_256_XTS:
 		logging.Warn(
 			ctx,
-			"snapshot %v uses AES-XTS encryption; "+
+			"snapshot %v uses %v encryption; "+
 				"raw export does not decrypt stored chunks",
 			snapshotID,
+			meta.Encryption.GetMode(),
 		)
-	case types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
+	case types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+		types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
 		logging.Warn(
 			ctx,
 			"snapshot %v uses encryption at rest with a "+

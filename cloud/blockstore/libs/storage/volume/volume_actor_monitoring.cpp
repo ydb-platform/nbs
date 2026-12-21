@@ -107,7 +107,8 @@ IOutputStream& operator <<(
         DIV() { out << NProto::EEncryptionMode_Name(encryptionMode); }
 
         switch (encryptionMode) {
-            case NProto::ENCRYPTION_AES_XTS: {
+            case NProto::ENCRYPTION_AES_XTS:
+            case NProto::ENCRYPTION_AES_256_XTS: {
                 DIV() {
                     const auto& keyHash = desc.GetKeyHash();
                     if (keyHash.empty()) {
@@ -120,7 +121,8 @@ IOutputStream& operator <<(
                 break;
             }
 
-            case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY: {
+            case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
+            case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256: {
                 const auto& key = desc.GetEncryptedDataKey();
                 DIV() { out << "Kek Id: " << key.GetKekId().Quote(); }
                 DIV() {

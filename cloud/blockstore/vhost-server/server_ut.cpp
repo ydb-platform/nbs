@@ -62,7 +62,9 @@ ui8 GetFillChar(size_t block)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-const TString DefaultEncryptionKey("1234567890123456789012345678901");
+const TString DefaultEncryptionKey("12345678901234567890123456789012");
+const TString DefaultEncryptionKey256(
+    "1234567890123456789012345678901234567890123456789012345678901234");
 
 using TBlocksPerRequest = size_t;
 using TBlockSize = ui32;
@@ -174,6 +176,11 @@ public:
         if (EncryptionMode == NProto::EEncryptionMode::ENCRYPTION_AES_XTS) {
             Encryptor =
                 CreateAesXtsEncryptor(TEncryptionKey(DefaultEncryptionKey));
+        } else if (
+            EncryptionMode == NProto::EEncryptionMode::ENCRYPTION_AES_256_XTS)
+        {
+            Encryptor =
+                CreateAesXtsEncryptor(TEncryptionKey(DefaultEncryptionKey256));
         }
     }
 
@@ -1245,7 +1252,8 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(
         testing::Values(
             NProto::EEncryptionMode::NO_ENCRYPTION,
-            NProto::EEncryptionMode::ENCRYPTION_AES_XTS),
+            NProto::EEncryptionMode::ENCRYPTION_AES_XTS,
+            NProto::EEncryptionMode::ENCRYPTION_AES_256_XTS),
         testing::Values(1, 2, 4),       // Blocks per request
         testing::Values(512_B, 4_KB),   // Block size
         testing::Values(true, false),   // Unaligned

@@ -4,6 +4,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/startable.h>
+#include <cloud/storage/core/libs/encryption/encryption_key.h>
 
 #include <library/cpp/threading/future/future.h>
 
@@ -29,7 +30,9 @@ struct IRootKmsClient
     virtual auto Decrypt(const TString& keyId, const TString& ciphertext)
         -> NThreading::TFuture<TResultOrError<TEncryptionKey>> = 0;
 
-    virtual auto GenerateDataEncryptionKey(const TString& keyId)
+    virtual auto GenerateDataEncryptionKey(
+        const TString& keyId,
+        EDataKeyCipher cipher)
         -> NThreading::TFuture<TResultOrError<TEncryptedDataKey>> = 0;
 };
 

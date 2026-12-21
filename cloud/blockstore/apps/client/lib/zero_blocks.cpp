@@ -65,7 +65,9 @@ public:
             .NoArgument()
             .SetFlag(&MountLocal);
 
-        Opts.AddLongOption("encryption-mode", "encryption mode [no|aes-xts|test]")
+        Opts.AddLongOption(
+                "encryption-mode",
+                "encryption mode [no|aes-xts|aes-256-xts|test]")
             .RequiredArgument("STR")
             .Handler1T<TString>([this] (const auto& s) {
                 EncryptionMode = EncryptionModeFromString(s);

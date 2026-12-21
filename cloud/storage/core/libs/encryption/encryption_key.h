@@ -8,6 +8,15 @@ namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The cipher a generated data key is for.
+enum class EDataKeyCipher
+{
+    AesXts128,   // 32-byte key: K1, K2 are 16 bytes each
+    AesXts256,   // 64-byte key: K1, K2 are 32 bytes each
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TEncryptionKey
 {
 private:

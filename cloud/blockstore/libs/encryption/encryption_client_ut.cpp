@@ -1,5 +1,6 @@
 #include "encryption_client.h"
 
+#include "encryption_test.h"
 #include "encryptor.h"
 
 #include <cloud/blockstore/libs/common/iovector.h>
@@ -111,6 +112,8 @@ struct TTestEncryptor final
 struct TFixture: public NUnitTest::TBaseFixture
 {
     const TString EncryptionKey = "01234567891011121314151617181920";
+    const TString EncryptionKey256 =
+        "0123456789101112131415161718192021222324252627282930313233343536";
     const TString KekId = "nbs";
     static constexpr ui32 BlockSize = 4_KB;
 
@@ -1325,100 +1328,322 @@ Y_UNIT_TEST_SUITE(TEncryptionClientTest)
 
     Y_UNIT_TEST_F(ShouldCreateEncryptionClientDependingOnVolumeConfig, TFixture)
     {
-        auto fillWithEncryption = [&] (auto& sglist, ui32 blocksCount) mutable {
-            for (ui32 i = 0; i != blocksCount; ++i) {
-                TString buf(BlockSize, 'a' + i);
-                TBlockDataRef bufRef(buf.data(), buf.size());
-                auto err = Encryptor->Encrypt(bufRef, sglist[i], i);
-                UNIT_ASSERT_VALUES_EQUAL_C(S_OK, err.GetCode(), err);
-            }
+        struct TCase
+        {
+            NProto::EEncryptionMode UserKeyMode;
+            NProto::EEncryptionMode RootKmsMode;
+            TString Key;
         };
 
-        auto fillWithoutEncryption = [&] (auto& sglist, ui32 blocksCount) mutable {
-            for (ui32 i = 0; i != blocksCount; ++i) {
-                auto& block = sglist[i];
-                memset(const_cast<char*>(block.Data()), 'a' + i, block.Size());
-            }
+        const TCase cases[] = {
+            {NProto::ENCRYPTION_AES_XTS,
+             NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+             EncryptionKey},
+            {NProto::ENCRYPTION_AES_256_XTS,
+             NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+             EncryptionKey256},
         };
 
-        auto testClient = std::make_shared<TTestService>();
+        for (const auto& c: cases) {
+            auto encryptor = CreateAesXtsEncryptor(c.Key);
 
-        // Mount a volume encrypted with ENCRYPTION_AES_XTS without encryption
-        testClient->MountVolumeHandler =
-            [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
-                UNIT_ASSERT(!request->HasEncryptionSpec());
-
-                NProto::TEncryptionDesc encryption;
-                encryption.SetMode(NProto::ENCRYPTION_AES_XTS);
-                encryption.SetKeyHash("testKeyHash");
-
-                NProto::TMountVolumeResponse response;
-                *response.MutableVolume()->MutableEncryptionDesc() = encryption;
-
-                return MakeFuture(std::move(response));
+            auto fillWithEncryption = [&] (auto& sglist, ui32 blocksCount) mutable {
+                for (ui32 i = 0; i != blocksCount; ++i) {
+                    TString buf(BlockSize, 'a' + i);
+                    TBlockDataRef bufRef(buf.data(), buf.size());
+                    auto err = encryptor->Encrypt(bufRef, sglist[i], i);
+                    UNIT_ASSERT_VALUES_EQUAL_C(S_OK, err.GetCode(), err);
+                }
             };
 
-        {
-            auto encryptionClient = CreateVolumeEncryptionClient(
-                testClient,
-                KeyProvider,
-                Logging,
-                NProto::EZP_WRITE_ENCRYPTED_ZEROS);
+            auto fillWithoutEncryption = [&] (auto& sglist, ui32 blocksCount) mutable {
+                for (ui32 i = 0; i != blocksCount; ++i) {
+                    auto& block = sglist[i];
+                    memset(const_cast<char*>(block.Data()), 'a' + i, block.Size());
+                }
+            };
 
-            auto response = MountVolume(*encryptionClient);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,   // It's OK to mount an encrypted disk without an
-                        // encryption key to make snapshot or fill from snapshot
-                response.GetError().GetCode(),
-                response.GetError());
+            auto testClient = std::make_shared<TTestService>();
+
+            // Mount a volume encrypted with a user key without encryption
+            testClient->MountVolumeHandler =
+                [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
+                    UNIT_ASSERT(!request->HasEncryptionSpec());
+
+                    NProto::TEncryptionDesc encryption;
+                    encryption.SetMode(c.UserKeyMode);
+                    encryption.SetKeyHash("testKeyHash");
+
+                    NProto::TMountVolumeResponse response;
+                    *response.MutableVolume()->MutableEncryptionDesc() = encryption;
+
+                    return MakeFuture(std::move(response));
+                };
+
+            {
+                auto encryptionClient = CreateVolumeEncryptionClient(
+                    testClient,
+                    KeyProvider,
+                    Logging,
+                    NProto::EZP_WRITE_ENCRYPTED_ZEROS);
+
+                auto response = MountVolume(*encryptionClient);
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,   // It's OK to mount an encrypted disk without an
+                            // encryption key to make snapshot or fill from snapshot
+                    response.GetError().GetCode(),
+                    response.GetError());
+            }
+
+            // Mount an encrypted Volume
+            testClient->MountVolumeHandler =
+                [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
+                    UNIT_ASSERT(!request->HasEncryptionSpec());
+                    NProto::TMountVolumeResponse response;
+                    auto& volume = *response.MutableVolume();
+
+                    volume.SetBlockSize(BlockSize);
+
+                    NProto::TEncryptionDesc& desc = *volume.MutableEncryptionDesc();
+                    desc.SetMode(c.RootKmsMode);
+                    desc.MutableEncryptionKey()->SetKekId(KekId);
+                    desc.MutableEncryptionKey()->SetEncryptedDEK(
+                        Base64Encode(c.Key));
+
+                    return MakeFuture(std::move(response));
+                };
+
+            // Let's try to read from the encrypted Volume
+
+            testClient->ReadBlocksHandler =
+                [&] (std::shared_ptr<NProto::TReadBlocksRequest> request) {
+                    UNIT_ASSERT_VALUES_EQUAL(0, request->GetStartIndex());
+
+                    NProto::TReadBlocksResponse response;
+
+                    auto sglist = ResizeIOVector(
+                        *response.MutableBlocks(),
+                        request->GetBlocksCount(),
+                        BlockSize);
+
+                    fillWithEncryption(sglist, request->GetBlocksCount());
+
+                    return MakeFuture(std::move(response));
+                };
+
+            testClient->ReadBlocksLocalHandler =
+                [&] (std::shared_ptr<NProto::TReadBlocksLocalRequest> request) {
+                    auto guard = request->Sglist.Acquire();
+                    UNIT_ASSERT(guard);
+                    fillWithEncryption(guard.Get(), request->GetBlocksCount());
+
+                    return MakeFuture(NProto::TReadBlocksLocalResponse());
+                };
+
+            {
+                auto encryptionClient = CreateVolumeEncryptionClient(
+                    testClient,
+                    KeyProvider,
+                    Logging,
+                    NProto::EZP_WRITE_ENCRYPTED_ZEROS);
+
+                auto response = MountVolume(*encryptionClient);
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,
+                    response.GetError().GetCode(),
+                    response.GetError());
+
+                constexpr ui32 blockCount = 7;
+
+                // remote
+                {
+                    auto request = std::make_shared<NProto::TReadBlocksRequest>();
+                    request->SetBlocksCount(blockCount);
+
+                    auto future = encryptionClient->ReadBlocks(
+                        MakeIntrusive<TCallContext>(),
+                        std::move(request));
+                    const auto& response = future.GetValueSync();
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        S_OK,
+                        response.GetError().GetCode(),
+                        response.GetError());
+
+                    const auto& buffers = response.GetBlocks().GetBuffers();
+                    for (ui32 i = 0; i != blockCount; ++i) {
+                        TBlockDataRef block(buffers[i].data(), buffers[i].size());
+                        UNIT_ASSERT(BlockFilledByValue(block, 'a' + i));
+                    }
+                }
+
+                // local
+                {
+                    TVector<TString> blocks;
+                    auto sglist =
+                        ResizeBlocks(blocks, blockCount, TString(BlockSize, 0));
+                    auto request =
+                        std::make_shared<NProto::TReadBlocksLocalRequest>();
+                    request->SetStartIndex(0);
+                    request->SetBlocksCount(blockCount);
+                    request->SetBlockSize(BlockSize);
+                    request->Sglist = TGuardedSgList(sglist);
+
+                    auto future = encryptionClient->ReadBlocksLocal(
+                        MakeIntrusive<TCallContext>(),
+                        std::move(request));
+                    auto response = future.GetValueSync();
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        S_OK,
+                        response.GetError().GetCode(),
+                        response.GetError());
+
+                    for (size_t i = 0; i < sglist.size(); ++i) {
+                        UNIT_ASSERT(BlockFilledByValue(sglist[i], 'a' + i));
+                    }
+                }
+            }
+
+            // Mount an unencrypted Volume
+            testClient->MountVolumeHandler =
+                [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
+                    UNIT_ASSERT(!request->HasEncryptionSpec());
+                    NProto::TMountVolumeResponse response;
+                    auto& volume = *response.MutableVolume();
+                    volume.SetBlockSize(BlockSize);
+                    return MakeFuture(std::move(response));
+                };
+
+            // Let's try to read from the unencrypted Volume
+
+            testClient->ReadBlocksHandler =
+                [&] (std::shared_ptr<NProto::TReadBlocksRequest> request) {
+                    UNIT_ASSERT_VALUES_EQUAL(0, request->GetStartIndex());
+
+                    NProto::TReadBlocksResponse response;
+
+                    auto sglist = ResizeIOVector(
+                        *response.MutableBlocks(),
+                        request->GetBlocksCount(),
+                        BlockSize);
+
+                    fillWithoutEncryption(sglist, request->GetBlocksCount());
+
+                    return MakeFuture(std::move(response));
+                };
+
+            testClient->ReadBlocksLocalHandler =
+                [&] (std::shared_ptr<NProto::TReadBlocksLocalRequest> request) {
+                    auto guard = request->Sglist.Acquire();
+                    UNIT_ASSERT(guard);
+
+                    fillWithoutEncryption(guard.Get(), request->GetBlocksCount());
+
+                    return MakeFuture(NProto::TReadBlocksLocalResponse());
+                };
+
+            {
+                auto encryptionClient = CreateVolumeEncryptionClient(
+                    testClient,
+                    KeyProvider,
+                    Logging,
+                    NProto::EZP_WRITE_ENCRYPTED_ZEROS);
+
+                auto response = MountVolume(*encryptionClient);
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,
+                    response.GetError().GetCode(),
+                    response.GetError());
+
+                constexpr ui32 blockCount = 7;
+
+                // remote
+                {
+                    auto request = std::make_shared<NProto::TReadBlocksRequest>();
+                    request->SetBlocksCount(blockCount);
+
+                    auto future = encryptionClient->ReadBlocks(
+                        MakeIntrusive<TCallContext>(),
+                        std::move(request));
+                    const auto& response = future.GetValueSync();
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        S_OK,
+                        response.GetError().GetCode(),
+                        response.GetError());
+
+                    const auto& buffers = response.GetBlocks().GetBuffers();
+                    for (ui32 i = 0; i != blockCount; ++i) {
+                        TBlockDataRef block(buffers[i].data(), buffers[i].size());
+                        UNIT_ASSERT(BlockFilledByValue(block, 'a' + i));
+                    }
+                }
+
+                // local
+                {
+                    TVector<TString> blocks;
+                    auto sglist =
+                        ResizeBlocks(blocks, blockCount, TString(BlockSize, 0));
+                    auto request =
+                        std::make_shared<NProto::TReadBlocksLocalRequest>();
+                    request->SetStartIndex(0);
+                    request->SetBlocksCount(blockCount);
+                    request->SetBlockSize(BlockSize);
+                    request->Sglist = TGuardedSgList(sglist);
+
+                    auto future = encryptionClient->ReadBlocksLocal(
+                        MakeIntrusive<TCallContext>(),
+                        std::move(request));
+                    auto response = future.GetValueSync();
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        S_OK,
+                        response.GetError().GetCode(),
+                        response.GetError());
+
+                    for (size_t i = 0; i < sglist.size(); ++i) {
+                        UNIT_ASSERT(BlockFilledByValue(sglist[i], 'a' + i));
+                    }
+                }
+            }
         }
+    }
 
-        // Mount an encrypted Volume
-        testClient->MountVolumeHandler =
-            [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
-                UNIT_ASSERT(!request->HasEncryptionSpec());
+    Y_UNIT_TEST_F(ShouldRejectRootKmsKeyOfWrongSize, TFixture)
+    {
+        struct TCase
+        {
+            NProto::EEncryptionMode Mode;
+            TString Key;
+        };
+
+        const TString equalHalves = EncryptionKey + EncryptionKey;
+
+        const TCase cases[] = {
+            {NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY, EncryptionKey256},
+            {NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+             EncryptionKey},
+            // K1 == K2 is rejected by the encryptor.
+            {NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+             equalHalves},
+        };
+
+        for (const auto& c: cases) {
+            auto testClient = std::make_shared<TTestService>();
+            testClient->MountVolumeHandler =
+                [&](std::shared_ptr<NProto::TMountVolumeRequest> request)
+            {
+                Y_UNUSED(request);
                 NProto::TMountVolumeResponse response;
                 auto& volume = *response.MutableVolume();
-
                 volume.SetBlockSize(BlockSize);
 
-                NProto::TEncryptionDesc& desc = *volume.MutableEncryptionDesc();
-                desc.SetMode(NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY);
+                auto& desc = *volume.MutableEncryptionDesc();
+                desc.SetMode(c.Mode);
                 desc.MutableEncryptionKey()->SetKekId(KekId);
                 desc.MutableEncryptionKey()->SetEncryptedDEK(
-                    Base64Encode(EncryptionKey));
+                    Base64Encode(c.Key));
 
                 return MakeFuture(std::move(response));
             };
 
-        // Let's try to read from the encrypted Volume
-
-        testClient->ReadBlocksHandler =
-            [&] (std::shared_ptr<NProto::TReadBlocksRequest> request) {
-                UNIT_ASSERT_VALUES_EQUAL(0, request->GetStartIndex());
-
-                NProto::TReadBlocksResponse response;
-
-                auto sglist = ResizeIOVector(
-                    *response.MutableBlocks(),
-                    request->GetBlocksCount(),
-                    BlockSize);
-
-                fillWithEncryption(sglist, request->GetBlocksCount());
-
-                return MakeFuture(std::move(response));
-            };
-
-        testClient->ReadBlocksLocalHandler =
-            [&] (std::shared_ptr<NProto::TReadBlocksLocalRequest> request) {
-                auto guard = request->Sglist.Acquire();
-                UNIT_ASSERT(guard);
-                fillWithEncryption(guard.Get(), request->GetBlocksCount());
-
-                return MakeFuture(NProto::TReadBlocksLocalResponse());
-            };
-
-        {
             auto encryptionClient = CreateVolumeEncryptionClient(
                 testClient,
                 KeyProvider,
@@ -1426,100 +1651,35 @@ Y_UNIT_TEST_SUITE(TEncryptionClientTest)
                 NProto::EZP_WRITE_ENCRYPTED_ZEROS);
 
             auto response = MountVolume(*encryptionClient);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,
-                response.GetError().GetCode(),
-                response.GetError());
-
-            constexpr ui32 blockCount = 7;
-
-            // remote
-            {
-                auto request = std::make_shared<NProto::TReadBlocksRequest>();
-                request->SetBlocksCount(blockCount);
-
-                auto future = encryptionClient->ReadBlocks(
-                    MakeIntrusive<TCallContext>(),
-                    std::move(request));
-                const auto& response = future.GetValueSync();
-                UNIT_ASSERT_VALUES_EQUAL_C(
-                    S_OK,
-                    response.GetError().GetCode(),
-                    response.GetError());
-
-                const auto& buffers = response.GetBlocks().GetBuffers();
-                for (ui32 i = 0; i != blockCount; ++i) {
-                    TBlockDataRef block(buffers[i].data(), buffers[i].size());
-                    UNIT_ASSERT(BlockFilledByValue(block, 'a' + i));
-                }
-            }
-
-            // local
-            {
-                TVector<TString> blocks;
-                auto sglist =
-                    ResizeBlocks(blocks, blockCount, TString(BlockSize, 0));
-                auto request =
-                    std::make_shared<NProto::TReadBlocksLocalRequest>();
-                request->SetStartIndex(0);
-                request->SetBlocksCount(blockCount);
-                request->SetBlockSize(BlockSize);
-                request->Sglist = TGuardedSgList(sglist);
-
-                auto future = encryptionClient->ReadBlocksLocal(
-                    MakeIntrusive<TCallContext>(),
-                    std::move(request));
-                auto response = future.GetValueSync();
-                UNIT_ASSERT_VALUES_EQUAL_C(
-                    S_OK,
-                    response.GetError().GetCode(),
-                    response.GetError());
-
-                for (size_t i = 0; i < sglist.size(); ++i) {
-                    UNIT_ASSERT(BlockFilledByValue(sglist[i], 'a' + i));
-                }
-            }
+            UNIT_ASSERT_C(
+                HasError(response),
+                static_cast<int>(c.Mode) << " " << c.Key.size());
         }
+    }
 
-        // Mount an unencrypted Volume
-        testClient->MountVolumeHandler =
-            [&] (std::shared_ptr<NProto::TMountVolumeRequest> request) {
-                UNIT_ASSERT(!request->HasEncryptionSpec());
+    Y_UNIT_TEST_F(ShouldRejectMountOfVolumeWithUnknownEncryptionMode, TFixture)
+    {
+        // A mode from a newer release must fail the mount, not fall back to
+        // no encryption.
+        for (auto mode: {5, 100}) {
+            auto testClient = std::make_shared<TTestService>();
+            testClient->MountVolumeHandler =
+                [&](std::shared_ptr<NProto::TMountVolumeRequest> request)
+            {
+                Y_UNUSED(request);
                 NProto::TMountVolumeResponse response;
                 auto& volume = *response.MutableVolume();
                 volume.SetBlockSize(BlockSize);
-                return MakeFuture(std::move(response));
-            };
 
-        // Let's try to read from the unencrypted Volume
-
-        testClient->ReadBlocksHandler =
-            [&] (std::shared_ptr<NProto::TReadBlocksRequest> request) {
-                UNIT_ASSERT_VALUES_EQUAL(0, request->GetStartIndex());
-
-                NProto::TReadBlocksResponse response;
-
-                auto sglist = ResizeIOVector(
-                    *response.MutableBlocks(),
-                    request->GetBlocksCount(),
-                    BlockSize);
-
-                fillWithoutEncryption(sglist, request->GetBlocksCount());
+                auto& desc = *volume.MutableEncryptionDesc();
+                desc.SetMode(static_cast<NProto::EEncryptionMode>(mode));
+                desc.MutableEncryptionKey()->SetKekId(KekId);
+                desc.MutableEncryptionKey()->SetEncryptedDEK(
+                    Base64Encode(EncryptionKey256));
 
                 return MakeFuture(std::move(response));
             };
 
-        testClient->ReadBlocksLocalHandler =
-            [&] (std::shared_ptr<NProto::TReadBlocksLocalRequest> request) {
-                auto guard = request->Sglist.Acquire();
-                UNIT_ASSERT(guard);
-
-                fillWithoutEncryption(guard.Get(), request->GetBlocksCount());
-
-                return MakeFuture(NProto::TReadBlocksLocalResponse());
-            };
-
-        {
             auto encryptionClient = CreateVolumeEncryptionClient(
                 testClient,
                 KeyProvider,
@@ -1528,57 +1688,72 @@ Y_UNIT_TEST_SUITE(TEncryptionClientTest)
 
             auto response = MountVolume(*encryptionClient);
             UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,
+                E_ARGUMENT,
                 response.GetError().GetCode(),
                 response.GetError());
+            UNIT_ASSERT_STRING_CONTAINS(
+                response.GetError().GetMessage(),
+                "Unexpected encryption mode");
+        }
+    }
 
-            constexpr ui32 blockCount = 7;
+    Y_UNIT_TEST_F(FactoryShouldCreateAes256XtsEncryptionClient, TFixture)
+    {
+        auto keyProvider = CreateDefaultEncryptionKeyProvider();
+        auto factory = CreateEncryptionClientFactory(
+            Logging,
+            keyProvider,
+            NProto::EZP_WRITE_ENCRYPTED_ZEROS);
 
-            // remote
+        struct TCase
+        {
+            NProto::EEncryptionMode Mode;
+            TString Key;
+            bool Ok;
+        };
+
+        const TCase cases[] = {
+            {NProto::ENCRYPTION_AES_XTS, EncryptionKey, true},
+            {NProto::ENCRYPTION_AES_256_XTS, EncryptionKey256, true},
+            {NProto::ENCRYPTION_AES_256_XTS, EncryptionKey, false},
+            {NProto::ENCRYPTION_AES_XTS, EncryptionKey256, false},
+            {NProto::ENCRYPTION_AES_256_XTS,
+             EncryptionKey + EncryptionKey,
+             false},
+        };
+
+        for (const auto& c: cases) {
+            TEncryptionKeyFile keyFile(c.Key);
+
+            NProto::TEncryptionSpec spec;
+            spec.SetMode(c.Mode);
+            spec.MutableKeyPath()->SetFilePath(keyFile.GetPath());
+
+            auto testClient = std::make_shared<TTestService>();
+            testClient->MountVolumeHandler =
+                [&](std::shared_ptr<NProto::TMountVolumeRequest> request)
             {
-                auto request = std::make_shared<NProto::TReadBlocksRequest>();
-                request->SetBlocksCount(blockCount);
+                UNIT_ASSERT_EQUAL(
+                    c.Mode,
+                    request->GetEncryptionSpec().GetMode());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    TEncryptionKey(c.Key).GetHash(),
+                    request->GetEncryptionSpec().GetKeyHash());
+                return MakeFuture(NProto::TMountVolumeResponse());
+            };
 
-                auto future = encryptionClient->ReadBlocks(
-                    MakeIntrusive<TCallContext>(),
-                    std::move(request));
-                const auto& response = future.GetValueSync();
-                UNIT_ASSERT_VALUES_EQUAL_C(
-                    S_OK,
-                    response.GetError().GetCode(),
-                    response.GetError());
+            auto [client, error] =
+                factory->CreateEncryptionClient(testClient, spec, "disk")
+                    .GetValueSync();
 
-                const auto& buffers = response.GetBlocks().GetBuffers();
-                for (ui32 i = 0; i != blockCount; ++i) {
-                    TBlockDataRef block(buffers[i].data(), buffers[i].size());
-                    UNIT_ASSERT(BlockFilledByValue(block, 'a' + i));
-                }
-            }
-
-            // local
-            {
-                TVector<TString> blocks;
-                auto sglist =
-                    ResizeBlocks(blocks, blockCount, TString(BlockSize, 0));
-                auto request =
-                    std::make_shared<NProto::TReadBlocksLocalRequest>();
-                request->SetStartIndex(0);
-                request->SetBlocksCount(blockCount);
-                request->SetBlockSize(BlockSize);
-                request->Sglist = TGuardedSgList(sglist);
-
-                auto future = encryptionClient->ReadBlocksLocal(
-                    MakeIntrusive<TCallContext>(),
-                    std::move(request));
-                auto response = future.GetValueSync();
-                UNIT_ASSERT_VALUES_EQUAL_C(
-                    S_OK,
-                    response.GetError().GetCode(),
-                    response.GetError());
-
-                for (size_t i = 0; i < sglist.size(); ++i) {
-                    UNIT_ASSERT(BlockFilledByValue(sglist[i], 'a' + i));
-                }
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                c.Ok,
+                !HasError(error),
+                static_cast<int>(c.Mode) << " " << c.Key.size() << " "
+                                         << FormatError(error));
+            if (c.Ok) {
+                auto response = MountVolume(*client);
+                UNIT_ASSERT_C(!HasError(response), response.GetError());
             }
         }
     }
