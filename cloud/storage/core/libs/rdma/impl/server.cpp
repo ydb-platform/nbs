@@ -346,8 +346,10 @@ public:
     ui32 CreateQueuePair(ui32 maxInlineData);
     void SetupQP();
     void Start() noexcept;
-    void Stop() noexcept;
     void Flush() noexcept;
+
+    // called from CM thread or from another thread after CM thread is stopped
+    void Stop() noexcept;
 
     // called from external thread
     void EnqueueRequest(TRequestPtr req) noexcept;
