@@ -119,8 +119,14 @@ class TPartitionActor final
     friend TIOCompanionClient;
 
 private:
-    bool TidyUpPartitionMode = false;
-    bool TidyUpCompleted = false;
+    enum class ETidyUpState
+    {
+        Off,
+        Running,
+        Completed,
+    };
+
+    ETidyUpState TidyUpState = ETidyUpState::Off;
 
     struct TTidyUpReadiness
     {
@@ -270,6 +276,7 @@ private:
         const TStorageConfig& config,
         const NProto::TPartitionConfig& partitionConfig);
 
+    [[nodiscard]] ui32 GetMaxBlobsPerDisk() const;
     [[nodiscard]] ui32 GetCleanupThreshold() const;
     [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
     [[nodiscard]] bool ShouldUseTidyUpThresholds() const;
@@ -476,8 +483,7 @@ private:
 
     void SendBackpressureReport(const NActors::TActorContext& ctx) const;
 
-    void SendGarbageCollectorCompleted(
-        const NActors::TActorContext& ctx) const;
+    void SendGarbageCollectorCompleted(const NActors::TActorContext& ctx) const;
 
     void RebootPartitionOnCommitIdOverflow(
         const NActors::TActorContext& ctx,

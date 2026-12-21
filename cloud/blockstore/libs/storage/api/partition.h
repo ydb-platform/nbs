@@ -140,7 +140,7 @@ struct TEvPartition
     struct TGarbageCollectorCompleted
     {
         const ui64 TabletId;
-        explicit TGarbageCollectorCompleted(ui64 tabletId)
+        TGarbageCollectorCompleted(ui64 tabletId)
             : TabletId(tabletId)
         {}
     };

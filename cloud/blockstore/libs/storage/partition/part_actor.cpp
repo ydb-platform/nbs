@@ -719,9 +719,9 @@ void TPartitionActor::HandleSetTidyUpPartitionMode(
     const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
     const TActorContext& ctx)
 {
-    const bool enabled = ev->Get()->Enabled &&
-        Config->GetAllowTidyUpPartitionMode();
-    if (TidyUpPartitionMode == enabled) {
+    const bool enabled =
+        ev->Get()->Enabled && Config->GetAllowTidyUpPartitionMode();
+    if ((TidyUpState != ETidyUpState::Off) == enabled) {
         return;
     }
 
@@ -730,36 +730,49 @@ void TPartitionActor::HandleSetTidyUpPartitionMode(
         TBlockStoreComponents::PARTITION,
         "%s Tidy-up partition mode %s",
         LogTitle.GetWithTime().c_str(), enabled ? "enabled" : "disabled");
-    TidyUpPartitionMode = enabled;
-    TidyUpCompleted = false;
+    TidyUpState = enabled ? ETidyUpState::Running : ETidyUpState::Off;
+    if (enabled) {
+        TidyUpReadiness = {};
+    }
     ProcessTidyUp(ctx);
 }
 
 bool TPartitionActor::ShouldUseTidyUpThresholds() const
 {
-    return TidyUpPartitionMode && Config->GetAllowTidyUpPartitionMode();
+    return TidyUpState != ETidyUpState::Off &&
+           Config->GetAllowTidyUpPartitionMode() &&
+           State->GetCheckpoints().IsEmpty();
 }
 
 void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
 {
-    if (!TidyUpPartitionMode || TidyUpCompleted || CurrentState != STATE_WORK) {
+    if (TidyUpState != ETidyUpState::Running || CurrentState != STATE_WORK) {
         return;
     }
 
-    // Refresh all reports so an earlier operation cannot leave stale readiness
-    // for a later operation. No new writes arrive in tidy-up mode.
-    TidyUpReadiness = {};
-    EnqueueFlushIfNeeded(ctx);
-    EnqueueTrimFreshLogIfNeeded(ctx);
-    EnqueueCompactionIfNeeded(ctx);
-    EnqueueCleanupIfNeeded(ctx);
-    EnqueueCollectGarbageIfNeeded(ctx);
-
-    if (!TidyUpReadiness.AllReady()) {
+    if (!State->GetStartupGcExecuted()) {
         return;
     }
 
-    TidyUpCompleted = true;
+    if (!State->GetCheckpoints().IsEmpty()) {
+        LOG_WARN(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Skip tidy-up because a checkpoint with data exists",
+            LogTitle.GetWithTime().c_str());
+    } else {
+        EnqueueFlushIfNeeded(ctx);
+        EnqueueTrimFreshLogIfNeeded(ctx);
+        EnqueueCompactionIfNeeded(ctx);
+        EnqueueCleanupIfNeeded(ctx);
+        EnqueueCollectGarbageIfNeeded(ctx);
+
+        if (!TidyUpReadiness.AllReady()) {
+            return;
+        }
+    }
+
+    TidyUpState = ETidyUpState::Completed;
     LOG_INFO(
         ctx,
         TBlockStoreComponents::PARTITION,
@@ -806,8 +819,7 @@ void TPartitionActor::SendGarbageCollectorCompleted(
     NCloud::Send(
         ctx,
         LauncherID(),
-        std::make_unique<TEvPartition::TEvGarbageCollectorCompleted>(
-            TabletID()));
+        std::make_unique<TEvPartition::TEvGarbageCollectorCompleted>(TabletID()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////

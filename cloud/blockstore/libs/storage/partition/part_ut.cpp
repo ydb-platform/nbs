@@ -7455,6 +7455,81 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldSkipTidyUpOnlyForCheckpointsWithData)
+    {
+        for (const bool withoutData: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetAllowTidyUpPartitionMode(true);
+            config.SetHDDMaxBlobsPerRange(1000);
+            config.SetCompactionGarbageThreshold(1000);
+            config.SetCompactionRangeGarbageThreshold(1000);
+            auto runtime = PrepareTestActorRuntime(config);
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
+            partition.WriteBlocks(0, 1);
+            partition.Flush();
+            partition.CreateCheckpoint("checkpoint", "id", withoutData);
+            partition.WriteBlocks(1, 2);
+            partition.Flush();
+            UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
+
+            TAutoPtr<IEventHandle> startupGc;
+            ui32 gcReports = 0;
+            ui32 tidyUpReports = 0;
+            ui32 compactions = 0;
+            bool holdGc = true;
+            runtime->SetEventFilter(
+                [&](auto&, auto& event)
+                {
+                    if (holdGc &&
+                        event->GetTypeRewrite() ==
+                            TEvPartitionPrivate::EvCollectGarbageCompleted)
+                    {
+                        startupGc = event.Release();
+                        return true;
+                    }
+                    gcReports += event->GetTypeRewrite() ==
+                                 TEvPartition::EvGarbageCollectorCompleted;
+                    compactions += event->GetTypeRewrite() ==
+                                   TEvPartitionPrivate::EvCompactionRequest;
+                    if (IsTidyUpCompleted(*event)) {
+                        UNIT_ASSERT_VALUES_EQUAL(1, gcReports);
+                        ++tidyUpReports;
+                    }
+                    return false;
+                });
+            partition.RebootTablet();
+            partition.SetTidyUpPartitionMode(true);
+            UNIT_ASSERT(startupGc);
+            runtime->DispatchEvents({}, TDuration::Seconds(16));
+            UNIT_ASSERT_VALUES_EQUAL(0, tidyUpReports);
+            if (!withoutData) {
+                UNIT_ASSERT_VALUES_EQUAL(0, compactions);
+                UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
+            }
+
+            holdGc = false;
+            runtime->Send(startupGc.Release());
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return tidyUpReports != 0;
+            };
+            runtime->DispatchEvents(options, TDuration::Seconds(10));
+            UNIT_ASSERT_VALUES_EQUAL(1, tidyUpReports);
+            UNIT_ASSERT_VALUES_EQUAL(
+                withoutData ? 1 : 2, partition.GetBlobCount());
+            UNIT_ASSERT_VALUES_EQUAL(withoutData, compactions != 0);
+            if (!withoutData) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    GetBlockContent(1),
+                    GetBlockContent(partition.ReadBlocks(0, "checkpoint")));
+            }
+            partition.SetTidyUpPartitionMode(true);
+            UNIT_ASSERT_VALUES_EQUAL(1, tidyUpReports);
+        }
+    }
+
     Y_UNIT_TEST(ShouldReportStartupGcOnceRegardlessOfTidyUpMode)
     {
         for (const bool enabled: {false, true}) {

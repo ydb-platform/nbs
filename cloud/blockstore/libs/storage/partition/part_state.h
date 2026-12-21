@@ -53,13 +53,6 @@
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
-ui64 CalculatePerDiskThreshold(
-    ui64 blocksCount,
-    ui32 blockSize,
-    ui64 allocationUnit,
-    ui64 perUnitThreshold);
-
-
 using ::NCloud::NBlockStore::NStorage::TPartitionThreadSafeState;
 
 ////////////////////////////////////////////////////////////////////////////////

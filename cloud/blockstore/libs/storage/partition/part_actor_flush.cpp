@@ -496,9 +496,7 @@ void TPartitionActor::EnqueueFlushIfNeeded(const TActorContext& ctx)
     }
 
     if (!ShouldFlush(ctx)) {
-        if (State->GetAddConfirmedBlobsState().Status == EOperationStatus::Idle) {
-            ReportNothingToFlush();
-        }
+        ReportNothingToFlush();
         return;
     }
 
