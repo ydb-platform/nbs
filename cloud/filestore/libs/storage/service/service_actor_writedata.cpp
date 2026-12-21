@@ -88,59 +88,6 @@ ui64 CopyBufferFromRope(
     return bytesCopied;
 }
 
-/**
- * @brief Prepares a WriteData request to be sent to the tablet.
- *
- * If the request payload is represented by iovecs, this function copies the
- * required data slice from the iovecs into the request buffer, or into the
- * request payload when @p useExternalPayload is set. The iovecs are then
- * cleared from the request.
- *
- * @param request The write request containing iovecs used as the data source.
- * @param useExternalPayload If true, stores the copied data as an external
- * payload; otherwise, stores it in the request buffer.
- */
-void PrepareWriteDataRequestPayload(
-    TEvService::TEvWriteDataRequest& request,
-    bool useExternalPayload)
-{
-    auto& record = request.Record;
-    if (record.GetIovecs().empty()) {
-        if (useExternalPayload) {
-            auto& buffer = *record.MutableBuffer();
-            request.AddPayload(TRope(std::move(buffer)));
-            buffer.clear();
-        }
-        return;
-    }
-
-    auto rope = CreateRope(record.GetIovecs());
-    TString buffer;
-    const auto bytesToCopy = NFileStore::CalculateByteCount(record);
-    buffer.ReserveAndResize(bytesToCopy);
-    auto bytesCopied =
-        TRopeUtils::SafeMemcpy(buffer.begin(), rope.Begin(), bytesToCopy);
-    record.MutableIovecs()->Clear();
-    Y_ABORT_UNLESS(bytesCopied == bytesToCopy);
-
-    if (useExternalPayload) {
-        request.AddPayload(TRope(std::move(buffer)));
-    } else {
-        record.SetBuffer(std::move(buffer));
-    }
-}
-
-/**
- * @brief Makes the iovecs of a WriteData request its payload without copying
- * the data: the payload references the memory of the iovecs.
- */
-void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
-{
-    auto& record = request.Record;
-    request.AddPayload(CreateRope(record.GetIovecs()));
-    record.MutableIovecs()->Clear();
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TInFlightRequestParams
@@ -209,6 +156,98 @@ struct TWriteRequestContext
         , RdmaEndpoint(std::move(rdmaEndpoint))
     {}
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+TRcBuf AllocateBuffer(
+    const TActorContext& ctx,
+    const bool enableRdmaForWrites,
+    ui64 bufferSize)
+{
+    TRcBuf putData;
+    if (enableRdmaForWrites) {
+        return ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
+            bufferSize,
+            0,
+            0);
+    }
+
+    return TRcBuf(TString::Uninitialized(bufferSize));
+}
+
+/**
+ * @brief Makes the iovecs of a WriteData request its payload without copying
+ * the data: the payload references the memory of the iovecs.
+ */
+void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
+{
+    auto& record = request.Record;
+    request.AddPayload(CreateRope(record.GetIovecs()));
+    record.MutableIovecs()->Clear();
+}
+
+/**
+ * @brief Prepares a WriteData request to be sent to the tablet.
+ *
+ * If iovecs are present and external payloads are enabled, references their
+ * memory directly when an RDMA endpoint is available. Otherwise, copies the
+ * data into a contiguous external payload, using the actor system's buffer
+ * allocator when IC RDMA writes are enabled. If external payloads are disabled,
+ * copies the iovecs into the request buffer. Clears the iovecs in all cases.
+ *
+ * If no iovecs are present, moves the existing request buffer into an external
+ * payload and clears the buffer when external payloads are enabled. Otherwise,
+ * leaves the request buffer unchanged.
+ *
+ * @param ctx Actor context providing access to the buffer allocator.
+ * @param request Write request whose data representation is prepared in place.
+ * @param requestContext Write settings.
+ */
+void PrepareWriteDataRequestPayload(
+    const TActorContext& ctx,
+    TEvService::TEvWriteDataRequest& request,
+    const TWriteRequestContext& requestContext)
+{
+    auto& record = request.Record;
+    if (record.GetIovecs().empty()) {
+        if (requestContext.ExternalWriteDataPayloadEnabled) {
+            auto& buffer = *record.MutableBuffer();
+            request.AddPayload(TRope(std::move(buffer)));
+            buffer.clear();
+        }
+        return;
+    }
+
+    if (requestContext.ExternalWriteDataPayloadEnabled &&
+        requestContext.RdmaEndpoint)
+    {
+        MoveIovecsToPayload(request);
+        return;
+    }
+
+    const auto bytesToCopy = NFileStore::CalculateByteCount(record);
+    const auto copyTo = [&record, bytesToCopy](char* data)
+    {
+        auto rope = CreateRope(record.GetIovecs());
+        const auto bytesCopied =
+            TRopeUtils::SafeMemcpy(data, rope.Begin(), bytesToCopy);
+        record.MutableIovecs()->Clear();
+        Y_ABORT_UNLESS(bytesCopied == bytesToCopy);
+    };
+
+    if (requestContext.ExternalWriteDataPayloadEnabled) {
+        auto buffer = AllocateBuffer(
+            ctx,
+            requestContext.EnableRdmaForWrites,
+            bytesToCopy);
+        copyTo(buffer.GetDataMut());
+        request.AddPayload(TRope(std::move(buffer)));
+    } else {
+        auto buffer = TString::Uninitialized(bytesToCopy);
+        copyTo(buffer.begin());
+        record.SetBuffer(std::move(buffer));
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -636,30 +675,13 @@ private:
             std::unique_ptr<TEvBlobStorage::TEvPut> request;
 
             if (!iovecs.empty()) {
-                TRcBuf putData;
-
-                // GetRcBufAllocator is available
-                // starting from ydb/stable-26-1
-                // TODO(myagkov): issue-7526
-                // Remove ifdef OPENSOURCE after backporting
-                // GetRcBufAllocator to 25-* stable
-                // branches or dropping support of 25-* stable branches
-#ifdef OPENSOURCE
-                if (state.RequestContext.EnableRdmaForWrites) {
-                    IRcBufAllocator* allocator =
-                        ctx.ActorSystem()->GetRcBufAllocator();
-                    if (allocator) {
-                        putData =
-                            allocator->AllocRcBuf(blobId.BlobSize(), 0, 0);
-                    }
-                }
-#endif
-                if (!putData) {
-                    putData = TRcBuf(TString::Uninitialized(blobId.BlobSize()));
-                }
+                TRcBuf putData = AllocateBuffer(
+                    ctx,
+                    state.RequestContext.EnableRdmaForWrites,
+                    blobId.BlobSize());
 
                 auto bytesCopied = TRopeUtils::SafeMemcpy(
-                    &putData[0],
+                    putData.GetDataMut(),
                     ropeIt,
                     blobId.BlobSize());
                 SERVICE_VERIFY(bytesCopied == blobId.BlobSize());
@@ -1208,16 +1230,8 @@ private:
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
-        if (state.RequestContext.ExternalWriteDataPayloadEnabled &&
-            state.RequestContext.RdmaEndpoint &&
-            !request->Record.GetIovecs().empty())
-        {
-            MoveIovecsToPayload(*request);
-        } else {
-            PrepareWriteDataRequestPayload(
-                *request,
-                state.RequestContext.ExternalWriteDataPayloadEnabled);
-        }
+        PrepareWriteDataRequestPayload(ctx, *request, state.RequestContext);
+
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
         }
@@ -1464,6 +1478,13 @@ void TStorageServiceActor::HandleWriteData(
 
     if (fsId) {
         msg->Record.SetFileSystemId(fsId);
+    }
+
+    if (!msg->Record.GetIovecs().empty() && !msg->Record.GetBuffer().empty()) {
+        auto response = std::make_unique<TEvService::TEvWriteDataResponse>(
+            ErrorInvalidArgument(
+                "The Buffer option is not compatible with Iovecs"));
+        return NCloud::Reply(ctx, *ev, std::move(response));
     }
 
     if (!msg->Record.GetIovecs().empty() && msg->Record.GetBufferOffset() != 0)
