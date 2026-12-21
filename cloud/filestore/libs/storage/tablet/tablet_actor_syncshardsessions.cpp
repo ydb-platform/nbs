@@ -427,7 +427,7 @@ void TIndexTabletActor::StartBatchedSyncSessions(
         ctx.SelfID,
         TVector<TString>(shardIds.begin(), shardIds.end()),
         Config->GetMaxShardSessionsSyncInflight(),
-        Config->GetShardSessionsSyncTimeout(),
+        Config->GetSyncShardSessionsBatchTimeout(),
         std::move(requestInfo));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));

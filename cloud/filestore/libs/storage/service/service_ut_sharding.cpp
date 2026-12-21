@@ -1550,7 +1550,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         config.SetLazyShardSessionsEnabled(true);
         // a batch of the sync has one shard
         config.SetMaxShardSessionsSyncInflight(1);
-        config.SetShardSessionsSyncTimeout(
+        config.SetSyncShardSessionsBatchTimeout(
             TDuration::Seconds(1).MilliSeconds());
 
         TShardedFileSystemConfig fsConfig;
