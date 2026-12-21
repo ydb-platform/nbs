@@ -169,7 +169,9 @@ ssh -L 8766:localhost:8766 <vm_ip>
   python3 copy_volume.py --disk-id overlay0 --full-copy --apply
   ```
 
-  Omit `--apply` to print the planned commands.
+  Omit `--apply` to inspect the source and print the planned commands.
+  With `--apply`, NBS transfers leadership to the target and deletes the
+  source volume. See [Copy a volume between cells](#copy-a-volume-between-cells).
 - `cleanup.sh` removes generated configs, backups, and runtime symlinks. Stop all
   processes first. The persistent files in `$PERSISTENT_TMP_DIR` remain on disk.
 
@@ -262,6 +264,34 @@ with the five agents started by `3-start_nbs.sh`. Use a separate agent identity
 and devices when running an additional agent alongside the full stand.
 QEMU's default socket is `/tmp/<diskid>.sock` in cell-1 and
 `/tmp/<diskid>-cell2.sock` in cell-2; override it with `--socket` if needed.
+
+### Copy a volume between cells
+
+Start both cells with NBS binaries that support cross-cell volume links
+and a `blockstore-client` that accepts `CreateVolumeLink --follower-cell-id`.
+The script reads the source cell from `nbs/nbs-cells.txt` in the current
+working directory. Run these commands from `example/` with `vol0` in
+`cell-1` and neither `vol0` nor `vol0-copy` in `cell-2`.
+
+```bash
+# Preview the transfer without creating a target.
+python3 copy_volume.py --disk-id vol0 --target-cell-id cell-2
+
+# Move vol0 from cell-1 to cell-2 and wait for LINK_STATUS_COMPLETED.
+python3 copy_volume.py --disk-id vol0 --target-cell-id cell-2 --apply
+
+# After completion, run in the second cell's environment to move vol0 back.
+./run-cell2.sh copy_volume.py --disk-id vol0 --target-cell-id cell-1 --apply
+```
+
+Use the logical disk ID. Across cells the target keeps that ID even if the
+physical source is `vol0-copy`. Omitting `--target-cell-id` or selecting the
+source cell keeps the existing same-cell behavior, alternating between
+`vol0` and `vol0-copy`.
+
+For an overlay, the destination cell must have the same base disk and
+checkpoint IDs with identical contents. Use `--full-copy` to create a
+standalone target instead.
 
 ## Verify intercell I/O over IC V2
 
