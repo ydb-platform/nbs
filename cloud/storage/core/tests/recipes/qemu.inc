@@ -56,5 +56,3 @@ USE_RECIPE(
     --chardev-reconnect "$QEMU_CHARDEV_RECONNECT"
     --virtiofs-migration "$QEMU_VIRTIOFS_MIGRATION"
 )
-
-REQUIREMENTS(kvm)

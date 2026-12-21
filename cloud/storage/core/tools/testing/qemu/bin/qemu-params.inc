@@ -26,3 +26,5 @@ ENDIF()
 IF (QEMU_VIRTIOFS_MIGRATION != "")
     ENV(QEMU_VIRTIOFS_MIGRATION=${QEMU_VIRTIOFS_MIGRATION})
 ENDIF()
+
+INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/requires_kvm.inc)
