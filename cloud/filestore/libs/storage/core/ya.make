@@ -11,6 +11,7 @@ SRCS(
     request_info.cpp
     system_counters.cpp
     tablet.cpp
+    tablet_client.cpp
     tablet_counters.cpp
     tablet_schema.cpp
     tablet_tx_rescheduler.cpp
