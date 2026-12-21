@@ -7,6 +7,8 @@
 
 #include <silk/fibers/event.h>
 
+#include <library/cpp/threading/future/future.h>
+
 #include <util/generic/buffer.h>
 #include <util/generic/vector.h>
 
@@ -87,6 +89,45 @@ struct TInMemoryStorageGroup: IStorageGroup
         NCloud::NProto::TDeviceRequestHeaders headers,
         const TVector<TPageGroupRef>& pageGroupRefs,
         TVector<TPageGroup>* pageGroups) override;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Blocks the first storage request which passes it until Release. Passed in
+// the fiber of the request, released from the test thread.
+//
+
+class TGate
+{
+private:
+    NThreading::TPromise<void> Entered = NThreading::NewPromise<void>();
+    silk::FiberEvent Released;
+    std::atomic<bool> Armed = true;
+
+public:
+    ~TGate()
+    {
+        Release();
+    }
+
+    void Pass()
+    {
+        if (Armed.exchange(false)) {
+            Entered.SetValue();
+            Released.wait();
+        }
+    }
+
+    void WaitEntered()
+    {
+        Entered.GetFuture().Wait();
+    }
+
+    void Release()
+    {
+        Released.set();
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

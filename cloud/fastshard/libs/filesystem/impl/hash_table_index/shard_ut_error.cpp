@@ -934,9 +934,15 @@ TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
 TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
 {
     TStorageFixture fx;
+    fx.Config.SetExpectedGroupCapacity(96_MB);
     auto shard = CreateShard(fx);
 
-    const ui64 fileSize = 40_MB;
+    //
+    // More page clusters than two log records release: the changes of the
+    // frozen cleanup attempt are visible and must not release the rest.
+    //
+
+    const ui64 fileSize = 72_MB;
     const ui64 pagesPerCluster = PageClusterSize / PageSize;
 
     const ui64 handle = CreateFile(*shard, "file1", fileSize);
@@ -944,12 +950,19 @@ TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
 
     //
     // Truncate releases a part of the tail, the background release of the
-    // rest fails.
+    // rest is frozen at its first log record.
     //
 
-    fx.Group->WritesBeforeRejection = 1;
+    TGate gate;
+    ui64 writeCount = 0;
+    fx.Group->OnWriteLogRecord = [&](const TLsnLink&) {
+        if (writeCount++) {
+            gate.Pass();
+        }
+    };
+
     ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
-    fx.Group->WriteError.Set(MakeError(E_IO), Max<ui64>());
+    gate.WaitEntered();
 
     ASSERT_EQ(E_REJECTED, AllocateData(*shard, handle, 0, fileSize, 0));
     ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
@@ -958,8 +971,7 @@ TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
     // The file can grow once the tail is released.
     //
 
-    fx.Group->WriteError.Set({}, 0);
-    fx.Group->WritesBeforeRejection = Max<ui64>();
+    gate.Release();
     ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
 
     ASSERT_EQ(S_OK, AllocateData(*shard, handle, 0, fileSize, 0));
