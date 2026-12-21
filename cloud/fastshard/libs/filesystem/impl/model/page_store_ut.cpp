@@ -1,4 +1,5 @@
 #include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/ut_helpers.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -92,6 +93,15 @@ struct TTestStorageGroup: IStorageGroup
         ++ReadCount;
         if (HasError(ReadError)) {
             return std::exchange(ReadError, {});
+        }
+
+        //
+        // The journal rejects the page ranges which are not sorted.
+        //
+
+        auto error = CheckPageGroupOrder(pageGroupRefs);
+        if (HasError(error)) {
+            return error;
         }
 
         for (const auto& ref: pageGroupRefs) {
@@ -970,6 +980,39 @@ TEST(PageStoreTest, ShouldReadPagesWithOneRequest)
     // Nothing to read.
     ASSERT_EQ("abdefkl", read(refs));
     ASSERT_EQ(2U, env.Storage->ReadCount);
+}
+
+TEST(PageStoreTest, ShouldReadPageGroupsWhichAreNotSorted)
+{
+    TEnv env;
+    Fill(env);
+
+    //
+    // The page groups of a file range come in the order of the file offsets,
+    // their pages are returned in the same order.
+    //
+
+    const TVector<TPageGroupRef> refs = {
+        {.FirstPageNo = 10, .PageCount = 2},
+        {.FirstPageNo = 3, .PageCount = 3},
+        {.FirstPageNo = 12, .PageCount = 1},
+        {.FirstPageNo = 0, .PageCount = 2},
+    };
+
+    TVector<TBuffer> pages;
+    auto error = env.Store->ReadPagesForLookup(refs, &pages);
+    ASSERT_OK(error);
+    ASSERT_EQ(1U, env.Storage->ReadCount);
+
+    TString result;
+    for (const auto& page: pages) {
+        result += page.Data()[0];
+    }
+    ASSERT_EQ("kldefmab", result);
+
+    ASSERT_PAGE('k', env.Lookup(10));
+    ASSERT_PAGE('a', env.Lookup(0));
+    ASSERT_EQ(1U, env.Storage->ReadCount);
 }
 
 TEST(PageStoreTest, ShouldReleasePagesOfRejectedRead)

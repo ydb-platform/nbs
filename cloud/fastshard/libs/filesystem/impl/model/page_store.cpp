@@ -736,11 +736,20 @@ NProto::TError TPageStore::ReadPagesForLookup(
 
     //
     // The pages which are not cached are marked as loading and get read with
-    // one request. loadIndices are the positions of these pages in pages.
+    // one request. The page groups come in the order of the caller, which is
+    // not the order of the page numbers, and the storage needs sorted page
+    // groups, so the pages to load are sorted by the page number.
     //
 
-    TVector<TPageCache::TSlot*> cacheSlots;
-    TVector<ui64> loadIndices;
+    struct TLoad
+    {
+        ui64 PageNo = 0;
+        // The position of the page in pages.
+        ui64 Index = 0;
+        TPageCache::TSlot* CacheSlot = nullptr;
+    };
+
+    TVector<TLoad> loads;
     TVector<TPageGroupRef> loadRefs;
     {
         std::lock_guard g(Mutex);
@@ -782,17 +791,11 @@ NProto::TError TPageStore::ReadPagesForLookup(
                 pv.State = EPageState::Loading;
                 pv.Committed.Lsn = LastCommittedLsn;
                 TPageCache::Lock(*cacheSlot);
-                cacheSlots.push_back(cacheSlot);
-                loadIndices.push_back(pages->size() - 1);
-
-                const bool extendsLastRef = !loadRefs.empty()
-                    && loadRefs.back().FirstPageNo + loadRefs.back().PageCount
-                        == pageNo;
-                if (extendsLastRef) {
-                    ++loadRefs.back().PageCount;
-                } else {
-                    loadRefs.push_back({.FirstPageNo = pageNo, .PageCount = 1});
-                }
+                loads.push_back({
+                    .PageNo = pageNo,
+                    .Index = pages->size() - 1,
+                    .CacheSlot = cacheSlot,
+                });
             }
 
             if (HasError(error)) {
@@ -801,11 +804,11 @@ NProto::TError TPageStore::ReadPagesForLookup(
         }
 
         if (HasError(error)) {
-            for (auto* cacheSlot: cacheSlots) {
-                auto& pv = cacheSlot->AccessPV();
+            for (const auto& load: loads) {
+                auto& pv = load.CacheSlot->AccessPV();
                 pv.Committed = {};
                 pv.State = EPageState::NotLoaded;
-                TPageCache::Unlock(*cacheSlot);
+                TPageCache::Unlock(*load.CacheSlot);
             }
 
             pages->clear();
@@ -813,8 +816,28 @@ NProto::TError TPageStore::ReadPagesForLookup(
         }
     }
 
-    if (cacheSlots.empty()) {
+    if (loads.empty()) {
         return {};
+    }
+
+    //
+    // A page is marked as loading once, so the page numbers are unique.
+    //
+
+    std::sort(
+        loads.begin(),
+        loads.end(),
+        [] (const TLoad& l, const TLoad& r) { return l.PageNo < r.PageNo; });
+
+    for (const auto& load: loads) {
+        const bool extendsLastRef = !loadRefs.empty()
+            && loadRefs.back().FirstPageNo + loadRefs.back().PageCount
+                == load.PageNo;
+        if (extendsLastRef) {
+            ++loadRefs.back().PageCount;
+        } else {
+            loadRefs.push_back({.FirstPageNo = load.PageNo, .PageCount = 1});
+        }
     }
 
     TVector<TBuffer> loadedPages;
@@ -822,13 +845,13 @@ NProto::TError TPageStore::ReadPagesForLookup(
 
     std::lock_guard g(Mutex);
 
-    for (ui64 i = 0; i < cacheSlots.size(); ++i) {
+    for (ui64 i = 0; i < loads.size(); ++i) {
         //
         // A parallel write may have completed and replaced the Committed page
         // version already.
         //
 
-        auto& pv = cacheSlots[i]->AccessPV();
+        auto& pv = loads[i].CacheSlot->AccessPV();
         if (pv.State != EPageState::Loaded) {
             if (HasError(error)) {
                 pv.Committed = {};
@@ -839,10 +862,10 @@ NProto::TError TPageStore::ReadPagesForLookup(
             }
         }
 
-        TPageCache::Unlock(*cacheSlots[i]);
+        TPageCache::Unlock(*loads[i].CacheSlot);
 
         if (!HasError(error)) {
-            (*pages)[loadIndices[i]] = std::move(loadedPages[i]);
+            (*pages)[loads[i].Index] = std::move(loadedPages[i]);
         }
     }
 
