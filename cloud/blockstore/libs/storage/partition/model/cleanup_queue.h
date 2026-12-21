@@ -21,7 +21,7 @@ struct TCleanupQueueItem
     TPartialBlobId BlobId;
     ui64 CommitId = 0;
     NProto::TBlobMeta BlobMeta;
-    // Absent for legacy entries without blob metadata.
+    // For legacy data blobs, the queue derives the count from the blob size.
     std::optional<ui32> LogicalBlocksCount;
 };
 

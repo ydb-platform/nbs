@@ -174,36 +174,19 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             });
     }
 
-    Y_UNIT_TEST(ShouldReadLegacyCleanupQueueLogicalBlocks)
+    Y_UNIT_TEST(ShouldReadLegacyCleanupQueueWithoutReadingBlobMeta)
     {
         TTestExecutor executor;
-        const TPartialBlobId compressed(1, 1, 3, 1234, 0, 0);
-        const TPartialBlobId mixed(1, 2, 3, 8192, 0, 0);
-        const TPartialBlobId deletionMarker(1, 3, 3, 0, 0, 0);
-        const TPartialBlobId withoutMeta(1, 4, 3, 4096, 0, 0);
+        const TPartialBlobId dataBlob(1, 1, 3, 2 * DefaultBlockSize, 0, 0);
+        const TPartialBlobId deletionMarker(1, 2, 3, 0, 0, 0);
         const ui64 commitId = MakeCommitId(1, 10);
         executor.WriteTx(
             [&](TPartitionDatabase db)
             {
                 db.InitSchema();
-                NProto::TBlobMeta mergedMeta;
-                auto* mergedBlocks = mergedMeta.MutableMergedBlocks();
-                mergedBlocks->SetStart(100);
-                mergedBlocks->SetEnd(114);
-                mergedBlocks->SetSkipped(5);
-                db.WriteBlobMeta(compressed, mergedMeta);
-
-                NProto::TBlobMeta mixedMeta;
-                mixedMeta.MutableMixedBlocks()->AddBlocks(1);
-                mixedMeta.MutableMixedBlocks()->AddBlocks(3);
-                db.WriteBlobMeta(mixed, mixedMeta);
-                // Deletion markers have metadata but contain no data blocks.
-                db.WriteBlobMeta(deletionMarker, mergedMeta);
 
                 // Legacy rows contain only the key.
-                for (const auto& blobId:
-                     {compressed, mixed, deletionMarker, withoutMeta})
-                {
+                for (const auto& blobId: {dataBlob, deletionMarker}) {
                     db.Table<TPartitionSchema::CleanupQueue>()
                         .Key(commitId, blobId.CommitId(), blobId.UniqueId())
                         .Update();
@@ -211,19 +194,23 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             });
 
         executor.ReadTx(
-            [&](TPartitionDatabase db)
+            [&](TPartitionDatabaseWithCounters db)
             {
                 TVector<TCleanupQueueItem> items;
                 UNIT_ASSERT(db.ReadCleanupQueue(items));
-                UNIT_ASSERT_VALUES_EQUAL(items.size(), 4);
-                UNIT_ASSERT(items[0].LogicalBlocksCount == 10);
-                UNIT_ASSERT(items[1].LogicalBlocksCount == 2);
-                UNIT_ASSERT(items[2].LogicalBlocksCount == 0);
-                UNIT_ASSERT(!items[3].LogicalBlocksCount);
+                for (const auto& [name, _]:
+                     db.GetCounters().GetMethodCallCounts()) {
+                    UNIT_ASSERT_C(!name.Contains("ReadBlobMeta"), name);
+                }
+                UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
+                UNIT_ASSERT(!items[0].LogicalBlocksCount);
+                UNIT_ASSERT(items[1].LogicalBlocksCount == 0);
                 TCleanupQueue queue(DefaultBlockSize, {});
                 UNIT_ASSERT(queue.Add(items));
-                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 13);
-                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 13522);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 2);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    queue.GetQueueBytes(),
+                    2 * DefaultBlockSize);
                 for (const auto& item: items) {
                     UNIT_ASSERT(queue.Remove(item));
                 }

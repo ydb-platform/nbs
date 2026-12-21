@@ -1496,20 +1496,6 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
             logicalBlocksCount = additionalData.GetLogicalBlocksCount();
         } else if (IsDeletionMarker(blobId)) {
             logicalBlocksCount = 0;
-        } else {
-            // Entries written before logical counts were persisted may already
-            // contain compressed blobs, so recover their counts from metadata.
-            TMaybe<NProto::TBlobMeta> blobMeta;
-            if (!ReadBlobMeta(blobId, blobMeta)) {
-                return false;
-            }
-            if (blobMeta && blobMeta->HasMixedBlocks()) {
-                logicalBlocksCount = blobMeta->GetMixedBlocks().BlocksSize();
-            } else if (blobMeta && blobMeta->HasMergedBlocks()) {
-                const auto& blocks = blobMeta->GetMergedBlocks();
-                logicalBlocksCount = blocks.GetEnd() - blocks.GetStart() + 1 -
-                                     blocks.GetSkipped();
-            }
         }
 
         items.push_back({blobId, commitId, {}, logicalBlocksCount});
