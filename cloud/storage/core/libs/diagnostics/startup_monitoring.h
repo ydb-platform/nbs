@@ -32,7 +32,8 @@ namespace NCloud {
  *      right away.
  *   2. Shutdown() right before the actor system starts. It closes the
  *      listening sockets asynchronously, so in-flight scrapes cannot delay
- *      startup. Kikimr retries its bind until the port is released.
+ *      startup. SO_REUSEPORT lets Kikimr bind while the startup listener is
+ *      still closing. Kikimr retries if the bind fails.
  *   3. MarkStartupComplete() after Start() has done all its work.
  *   4. Stop() in bootstrap Stop(), including after a failed Init(). It joins
  *      the listener's workers and can wait for in-flight scrapes. The

@@ -715,8 +715,8 @@ void TBootstrap::Start()
     START_COMPONENT(RdmaServer);
     START_COMPONENT(FileIOServiceProvider);
     START_COMPONENT(LocalNVMeService);
-    // Close the listening sockets asynchronously so in-flight scrapes cannot
-    // delay startup. Kikimr retries if it binds before the port is released.
+    // Close the startup listener asynchronously. SO_REUSEPORT lets Kikimr
+    // bind during the handoff. Kikimr retries if the bind fails.
     if (StartupMonitoring) {
         StartupMonitoring->Shutdown();
     }
