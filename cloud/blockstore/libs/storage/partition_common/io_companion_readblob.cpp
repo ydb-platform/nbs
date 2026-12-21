@@ -182,10 +182,9 @@ void TIOCompanion::HandleReadBlobCompleted(
                 PartitionConfig.GetCloudId(),
                 PartitionConfig.GetFolderId(),
                 TStringBuilder()
-                    << "Stop tablet because of too many ReadBlob errors"
+                    << "Stop tablet because of too many ReadBlob errors: "
                     << FormatError(msg->GetError()),
-                {{"actor", ev->Sender.ToString()},
-                 {"group", groupId}});
+                {{"actor", ev->Sender.ToString()}, {"group", groupId}});
             Client.Poison(ctx);
             return;
         }

@@ -6,8 +6,10 @@
 #include <cloud/blockstore/libs/storage/core/compaction_options.h>
 #include <cloud/blockstore/libs/storage/testlib/part_client.h>
 
+#include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
+#include <contrib/ydb/core/blobstorage/pdisk/blobstorage_pdisk_util_space_color.h>
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_events.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -1507,7 +1509,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 ->Val());
     }
 
-    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    void DoTestOnlyKillTabletOnBlobStoragePatchErrors(ui32 maxPatchBlobErrors)
     {
         const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
 
@@ -1519,6 +1521,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         config.SetCompactionGarbageThreshold(999);
         config.SetCompactionRangeGarbageThreshold(999);
         config.SetMaxIORequestsInFlight(1);
+        config.SetMaxPatchBlobErrorsBeforeSuicide(maxPatchBlobErrors);
         auto runtime = PrepareTestActorRuntime(config, MaxPartitionBlocksCount);
 
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
@@ -1533,9 +1536,13 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 2);
         partition.WriteBlocks(TBlockRange32::WithLength(0, 256), 3);
 
+        constexpr ui32 statusFlags = NKikimrBlobStorage::StatusIsValid |
+                                     NKikimrBlobStorage::StatusDiskSpaceCyan;
+        constexpr float freeSpaceShare = 0.25f;
+
         UNIT_ASSERT_VALUES_EQUAL(0, contractViolationErrors->Val());
         ui64 expectedContractViolationErrors = 0;
-        bool blobStorageError = false;
+        auto patchStatus = NKikimrProto::OK;
         bool suicideHappened = false;
         ui32 patchRequests = 0;
         ui32 patchResponses = 0;
@@ -1551,12 +1558,11 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 // An OK status with an invalid blob id violates the contract.
                 auto response =
                     std::make_unique<TEvBlobStorage::TEvPatchResult>(
-                        blobStorageError ? NKikimrProto::ERROR
-                                         : NKikimrProto::OK,
+                        patchStatus,
                         TLogoBlobID(),
-                        0,
+                        statusFlags,
                         TGroupId::FromValue(0),
-                        0);
+                        freeSpaceShare);
                 runtime->Schedule(
                     new IEventHandle(
                         ev->Sender,
@@ -1578,7 +1584,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         UNIT_ASSERT(HasError(msg->GetError()));
                         UNIT_ASSERT(
                             msg->ErrorSource ==
-                            (blobStorageError
+                            (patchStatus != NKikimrProto::OK
                                  ? EErrorSource::BlobStorage
                                  : EErrorSource::ContractViolation));
                         ++patchResponses;
@@ -1588,9 +1594,15 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         const auto* msg = ev->Get<
                             TEvPartitionCommonPrivate::TEvPatchBlobCompleted>();
                         UNIT_ASSERT(HasError(msg->GetError()));
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            statusFlags,
+                            msg->BlobStorageStatusFlags.Raw);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            freeSpaceShare,
+                            msg->ApproximateFreeSpaceShare);
                         UNIT_ASSERT(
                             msg->ErrorSource ==
-                            (blobStorageError
+                            (patchStatus != NKikimrProto::OK
                                  ? EErrorSource::BlobStorage
                                  : EErrorSource::ContractViolation));
                         ++patchCompletions;
@@ -1609,23 +1621,148 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 return TTestActorRuntime::DefaultObserverFunc(ev);
             });
 
-        for (ui32 i = 0; i < 3; ++i) {
+        ui32 expectedRequests = 0;
+        auto failPatch =
+            [&](NKikimrProto::EReplyStatus status, bool expectRestart)
+        {
+            patchStatus = status;
             partition.SendCompactionRequest();
             auto response = partition.RecvCompactionResponse();
             UNIT_ASSERT(FAILED(response->GetStatus()));
-            UNIT_ASSERT(!suicideHappened);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchRequests);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchResponses);
-            UNIT_ASSERT_VALUES_EQUAL(i + 1, patchCompletions);
-        }
+            ++expectedRequests;
+            UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchRequests);
+            UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchCompletions);
+            UNIT_ASSERT_VALUES_EQUAL(expectRestart, suicideHappened);
+            if (!expectRestart) {
+                UNIT_ASSERT_VALUES_EQUAL(expectedRequests, patchResponses);
+            }
+        };
 
-        blobStorageError = true;
+        for (ui32 i = 0; i <= maxPatchBlobErrors; ++i) {
+            failPatch(NKikimrProto::OK, false);
+        }
+        for (ui32 i = 1; i < maxPatchBlobErrors; ++i) {
+            failPatch(NKikimrProto::ERROR, false);
+        }
+        failPatch(NKikimrProto::ERROR, true);
+    }
+
+    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(1);
+    }
+
+    Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxPatchBlobErrorsHappen)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(5);
+    }
+
+    Y_UNIT_TEST(ShouldReassignFullPatchChannelAndCompactOnAnotherChannel)
+    {
+        auto config = DefaultConfig();
+        config.SetWriteBlobThreshold(1_MB);
+        config.SetBlobPatchingEnabled(true);
+        config.SetMaxPatchBlobErrorsBeforeSuicide(1);
+        auto runtime = PrepareTestActorRuntime(
+            config,
+            MaxPartitionBlocksCount,
+            DataChannelOffset + 2,
+            {.HasFreshChannel = false});
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(TBlockRange32::WithLength(0, 1024), 1);
+        partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 2);
+
+        const auto flags = SpaceColorToStatusFlag(
+            NKikimrBlobStorage::TPDiskSpaceColor::ORANGE);
+        // Fail the underlying Put so DSProxy builds the actual patch response.
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() != TEvBlobStorage::EvPut) {
+                    return false;
+                }
+                const auto* put = ev->Get<TEvBlobStorage::TEvPut>();
+                if (put->WriteSource != TWriteSource::SkeletonVMovedPatch &&
+                    put->WriteSource != TWriteSource::DSProxyPatch)
+                {
+                    return false;
+                }
+
+                auto response = std::make_unique<TEvBlobStorage::TEvPutResult>(
+                    NKikimrProto::ERROR,
+                    put->Id,
+                    flags,
+                    TGroupId::FromValue(0),
+                    0.01f);
+                runtime->Schedule(
+                    new IEventHandle(
+                        ev->Sender,
+                        ev->Recipient,
+                        response.release(),
+                        0,
+                        ev->Cookie),
+                    TDuration());
+                return true;
+            });
+
+        ui32 fullChannel = 0;
+        ui32 writeChannel = 0;
+        TVector<ui32> reassignedChannels;
+        bool tabletDead = false;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvBlobStorage::EvPatchResult: {
+                        const auto* msg =
+                            ev->Get<TEvBlobStorage::TEvPatchResult>();
+                        UNIT_ASSERT(!fullChannel);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            NKikimrProto::ERROR,
+                            msg->Status);
+                        UNIT_ASSERT_VALUES_EQUAL(flags, msg->StatusFlags.Raw);
+                        fullChannel = msg->Id.Channel();
+                        break;
+                    }
+                    case TEvHiveProxy::EvReassignTabletRequest: {
+                        const auto* msg =
+                            ev->Get<TEvHiveProxy::TEvReassignTabletRequest>();
+                        UNIT_ASSERT_VALUES_EQUAL(TestTabletId, msg->TabletId);
+                        reassignedChannels = msg->Channels;
+                        break;
+                    }
+                    case TEvPartitionCommonPrivate::EvWriteBlobRequest: {
+                        const auto* msg = ev->Get<
+                            TEvPartitionCommonPrivate::TEvWriteBlobRequest>();
+                        writeChannel = msg->BlobId.Channel();
+                        break;
+                    }
+                    case TEvTablet::EvTabletDead: {
+                        tabletDead = true;
+                        break;
+                    }
+                }
+                return TTestActorRuntime::DefaultObserverFunc(ev);
+            });
+
         partition.SendCompactionRequest();
-        auto response = partition.RecvCompactionResponse();
-        UNIT_ASSERT(FAILED(response->GetStatus()));
-        UNIT_ASSERT_VALUES_EQUAL(4, patchRequests);
-        UNIT_ASSERT_VALUES_EQUAL(4, patchCompletions);
-        UNIT_ASSERT(suicideHappened);
+        UNIT_ASSERT(FAILED(partition.RecvCompactionResponse()->GetStatus()));
+        UNIT_ASSERT(fullChannel);
+        UNIT_ASSERT(!tabletDead);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, reassignedChannels.size());
+        UNIT_ASSERT_VALUES_EQUAL(fullChannel, reassignedChannels.front());
+        partition.Compaction();
+        UNIT_ASSERT(writeChannel);
+        UNIT_ASSERT_UNEQUAL(fullChannel, writeChannel);
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(2),
+            GetBlockContent(partition.ReadBlocks(511)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(1),
+            GetBlockContent(partition.ReadBlocks(512)));
     }
 
     Y_UNIT_TEST(WritingBlobsInsteadOfPatchingIfDiffIsGreaterThanThreshold)

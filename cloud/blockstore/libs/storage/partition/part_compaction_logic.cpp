@@ -607,7 +607,10 @@ TBlobPatchingResult ResolveBlobPatchingCandidate(
         }
 
         if (!patchingCandidate &&
-            mark.BlobId.BlobSize() == dataBlobId.BlobSize())
+            mark.BlobId.BlobSize() == dataBlobId.BlobSize() &&
+            state.CheckPermissions(
+                mark.BlobId.Channel(),
+                EChannelPermission::SystemWritesAllowed))
         {
             patchingCandidate = mark.BlobId;
             ++patchingCandidateChangedBlockCount;

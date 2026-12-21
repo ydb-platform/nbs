@@ -44,7 +44,8 @@ private:
 
     TInstant RequestSent;
     TInstant ResponseReceived;
-    TStorageStatusFlags StorageStatusFlags;
+    std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
+    TStorageStatusFlags BlobStorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
 
     ui32 OriginalGroupId = 0;
@@ -171,11 +172,12 @@ void TPatchBlobActor::NotifyCompleted(
             response.GetError());
     request->OriginalBlobId = Request->OriginalBlobId;
     request->PatchedBlobId = Request->PatchedBlobId;
-    request->StorageStatusFlags = StorageStatusFlags;
+    request->BlobStorageStatusFlags = BlobStorageStatusFlags;
     request->ApproximateFreeSpaceShare = ApproximateFreeSpaceShare;
     request->RequestTime = ResponseReceived - RequestSent;
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
+    request->BlobStorageStatus = BlobStorageStatus;
 
     NCloud::Send(ctx, TabletActorId, std::move(request));
 }
@@ -242,7 +244,11 @@ void TPatchBlobActor::HandlePatchResult(
 
     const auto* msg = ev->Get();
 
+    BlobStorageStatusFlags = msg->StatusFlags;
+    ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
+
     if (msg->Status != NKikimrProto::OK) {
+        BlobStorageStatus = msg->Status;
         ReplyError(ctx, *msg, msg->ErrorReason, EErrorSource::BlobStorage);
         return;
     }
@@ -256,9 +262,6 @@ void TPatchBlobActor::HandlePatchResult(
             EErrorSource::ContractViolation);
         return;
     }
-
-    StorageStatusFlags = msg->StatusFlags;
-    ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     auto response = std::make_unique<TResponse>();
     response->ExecCycles = RequestInfo->GetExecCycles();
@@ -368,22 +371,38 @@ void TIOCompanion::HandlePatchBlobCompleted(
 
     Client.ProcessStorageStatusFlags(
         ctx,
-        msg->StorageStatusFlags,
+        msg->BlobStorageStatusFlags,
         patchedChannel,
         msg->PatchedBlobId.Generation(),
         msg->ApproximateFreeSpaceShare);
 
-    if (FAILED(msg->GetStatus()) &&
-        msg->ErrorSource == EErrorSource::BlobStorage)
-    {
-        ReportTabletBSFailure(
-            PartitionConfig.GetDiskId(),
-            PartitionConfig.GetCloudId(),
-            PartitionConfig.GetFolderId(),
-            TStringBuilder() << "Stop tablet because of PatchBlob error: "
-                             << FormatError(msg->GetError()));
-        Client.Poison(ctx);
-        return;
+    if (FAILED(msg->GetStatus())) {
+        LOG_WARN(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s PatchBlob error happened: %s",
+            LogTitle.GetWithTime().c_str(),
+            FormatError(msg->GetError()).c_str());
+
+        if (msg->ErrorSource == EErrorSource::BlobStorage &&
+            PatchBlobErrors.RegisterError(
+                msg->BlobStorageStatus,
+                msg->BlobStorageStatusFlags,
+                Config->GetMaxPatchBlobErrorsBeforeSuicide()))
+        {
+            ReportTabletBSFailure(
+                PartitionConfig.GetDiskId(),
+                PartitionConfig.GetCloudId(),
+                PartitionConfig.GetFolderId(),
+                TStringBuilder() << "Stop tablet because of "
+                                 << GetBlobErrorRestartReason(
+                                        "PatchBlob",
+                                        msg->BlobStorageStatus)
+                                 << ": " << FormatError(msg->GetError()),
+                {{"actor", ev->Sender.ToString()}, {"group", patchedGroup}});
+            Client.Poison(ctx);
+            return;
+        }
     }
 
     if (patchedGroup == Max<ui32>()) {

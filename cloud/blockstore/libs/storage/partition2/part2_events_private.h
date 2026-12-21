@@ -176,19 +176,19 @@ struct TEvPartitionPrivate
     struct TWriteBlobCompleted
     {
         TPartialBlobId BlobId;
-        NKikimr::TStorageStatusFlags StorageStatusFlags;
+        NKikimr::TStorageStatusFlags BlobStorageStatusFlags;
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
 
         TWriteBlobCompleted() = default;
 
         TWriteBlobCompleted(
-                const TPartialBlobId& blobId,
-                NKikimr::TStorageStatusFlags storageStatusFlags,
-                double approximateFreeSpaceShare,
-                TDuration requestTime)
+            const TPartialBlobId& blobId,
+            NKikimr::TStorageStatusFlags blobStorageStatusFlags,
+            double approximateFreeSpaceShare,
+            TDuration requestTime)
             : BlobId(blobId)
-            , StorageStatusFlags(storageStatusFlags)
+            , BlobStorageStatusFlags(blobStorageStatusFlags)
             , ApproximateFreeSpaceShare(approximateFreeSpaceShare)
             , RequestTime(requestTime)
         {}

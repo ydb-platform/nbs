@@ -54,7 +54,8 @@ private:
 
     TInstant RequestSent;
     TInstant ResponseReceived;
-    TStorageStatusFlags StorageStatusFlags;
+    std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
+    TStorageStatusFlags BlobStorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
     TVector<ui32> BlockChecksums;
 
@@ -234,11 +235,12 @@ void TWriteBlobActor::NotifyCompleted(
         std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobCompleted>(
             response.GetError(),
             Request->BlobId,
-            StorageStatusFlags,
+            BlobStorageStatusFlags,
             ApproximateFreeSpaceShare,
             ResponseReceived - RequestSent,
             BSGroupOperationId);
     request->ErrorSource = response.ErrorSource;
+    request->BlobStorageStatus = BlobStorageStatus;
 
     NCloud::Send(ctx, TabletActorId, std::move(request));
 }
@@ -307,10 +309,11 @@ void TWriteBlobActor::HandlePutResult(
 
     RequestInfo->CallContext->LWOrbit = std::move(msg->Orbit);
 
-    StorageStatusFlags = msg->StatusFlags;
+    BlobStorageStatusFlags = msg->StatusFlags;
     ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     if (msg->Status != NKikimrProto::OK) {
+        BlobStorageStatus = msg->Status;
         ReplyError(ctx, *msg, msg->ErrorReason, EErrorSource::BlobStorage);
         return;
     }
@@ -457,7 +460,7 @@ void TIOCompanion::HandleWriteBlobCompleted(
 
     Client.ProcessStorageStatusFlags(
         ctx,
-        msg->StorageStatusFlags,
+        msg->BlobStorageStatusFlags,
         channel,
         msg->BlobId.Generation(),
         msg->ApproximateFreeSpaceShare);
@@ -471,18 +474,21 @@ void TIOCompanion::HandleWriteBlobCompleted(
             FormatError(msg->GetError()).c_str());
 
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
-            ++WriteBlobErrorCount >=
-                Config->GetMaxWriteBlobErrorsBeforeSuicide())
+            WriteBlobErrors.RegisterError(
+                msg->BlobStorageStatus,
+                msg->BlobStorageStatusFlags,
+                Config->GetMaxWriteBlobErrorsBeforeSuicide()))
         {
             ReportTabletBSFailure(
                 PartitionConfig.GetDiskId(),
                 PartitionConfig.GetCloudId(),
                 PartitionConfig.GetFolderId(),
-                TStringBuilder()
-                    << "Stop tablet because of too many WriteBlob errors"
-                    << FormatError(msg->GetError()),
-                {{"actor", ev->Sender.ToString()},
-                 {"group", groupId}});
+                TStringBuilder() << "Stop tablet because of "
+                                 << GetBlobErrorRestartReason(
+                                        "WriteBlob",
+                                        msg->BlobStorageStatus)
+                                 << ": " << FormatError(msg->GetError()),
+                {{"actor", ev->Sender.ToString()}, {"group", groupId}});
             Client.Poison(ctx);
             return;
         }
