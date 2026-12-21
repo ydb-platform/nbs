@@ -289,14 +289,10 @@ func TestMigrateDiskTaskFinishesWithLockOwnerID(t *testing.T) {
 
 			var execution tasks.ExecutionContext = locked
 			if test.preventConcurrent {
-				lockingTask := newExclusiveDiskAccessTask(
-					task,
-					resourceStorage,
-				).(*exclusiveDiskAccessTask)
-				execution = &diskOperationExecutionContext{
-					ExecutionContext: locked,
-					task:             lockingTask,
-				}
+				execution = tasks.NewExclusiveAccessExecutionContext(
+					locked,
+					newExclusiveDiskAccess(task, resourceStorage),
+				)
 			}
 
 			// Finish migration. Legacy mode skips lock release.

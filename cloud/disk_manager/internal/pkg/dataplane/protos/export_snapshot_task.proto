@@ -18,6 +18,9 @@ message ExportSnapshotRequest {
     // Image exports use the same dataplane snapshot ID in SnapshotId.
     // This field selects image credentials and image backup metadata.
     string ImageId = 8;
+    // The parent task holds the snapshot or the image, so the export does not
+    // lock the snapshot. Requests without it lock the snapshot.
+    bool SkipSnapshotLock = 9;
 }
 
 message ExportSnapshotTaskState {

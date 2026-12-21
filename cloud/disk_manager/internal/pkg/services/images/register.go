@@ -42,11 +42,11 @@ func RegisterForExecution(
 		err := taskRegistry.RegisterForExecution(
 			"images.ExportImage",
 			func() tasks.Task {
-				return &exportImageTask{
-					scheduler: taskScheduler,
-					storage:   storage,
-					config:    exportConfig,
-				}
+				return newExportImageTask(
+					taskScheduler,
+					storage,
+					exportConfig,
+				)
 			},
 		)
 		if err != nil {
