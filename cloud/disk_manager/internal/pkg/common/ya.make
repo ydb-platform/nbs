@@ -12,6 +12,7 @@ SRCS(
     cond.go
     disabled_zones.go
     disk_kind.go
+    encryption.go
     errors.go
     grpc_client_tls_provider.go
     grpc_server_tls_provider.go
@@ -24,6 +25,7 @@ SRCS(
 GO_TEST_SRCS(
     disabled_zones_test.go
     disk_kind_test.go
+    encryption_test.go
     grpc_tls_provider_test.go
     inflight_queue_test.go
     stable_read_test.go

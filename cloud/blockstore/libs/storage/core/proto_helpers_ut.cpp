@@ -22,6 +22,42 @@ void InitDev(const TString& uuid, NProto::TDeviceConfig* d)
 
 Y_UNIT_TEST_SUITE(TProtoHelpersTest)
 {
+    Y_UNIT_TEST(ShouldKeepEncryptionModeInVolume)
+    {
+        for (ui32 mode: {0, 1, 2, 3, 4, 5, 100}) {
+            NKikimrBlockStore::TVolumeConfig volumeConfig;
+            volumeConfig.SetDiskId("vol0");
+            auto& desc = *volumeConfig.MutableEncryptionDesc();
+            desc.SetMode(mode);
+            desc.SetKeyHash("hash");
+            desc.MutableEncryptedDataKey()->SetKekId("kek");
+            desc.MutableEncryptedDataKey()->SetCiphertext("dek");
+
+            NProto::TVolume volume;
+            VolumeConfigToVolume(volumeConfig, {}, volume);
+
+            const auto& result = volume.GetEncryptionDesc();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                mode,
+                static_cast<ui32>(result.GetMode()),
+                mode);
+            UNIT_ASSERT_VALUES_EQUAL("hash", result.GetKeyHash());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "kek",
+                result.GetEncryptionKey().GetKekId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "dek",
+                result.GetEncryptionKey().GetEncryptedDEK());
+
+            // The unknown value survives serialization.
+            NProto::TVolume parsed;
+            UNIT_ASSERT(parsed.ParseFromString(volume.SerializeAsString()));
+            UNIT_ASSERT_VALUES_EQUAL(
+                mode,
+                static_cast<ui32>(parsed.GetEncryptionDesc().GetMode()));
+        }
+    }
+
     Y_UNIT_TEST(TestFillDeviceInfo)
     {
 

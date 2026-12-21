@@ -137,7 +137,9 @@ void TOptions::Parse(int argc, char** argv)
             MountMode = MountModeFromString(s);
         });
 
-    opts.AddLongOption("encryption-mode", "encryption mode [no|aes-xts|test]")
+    opts.AddLongOption(
+            "encryption-mode",
+            "encryption mode [no|aes-xts|aes-256-xts|test]")
         .RequiredArgument("STR")
         .Handler1T<TString>([this] (const auto& s) {
             EncryptionMode = EncryptionModeFromString(s);

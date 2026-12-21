@@ -12,6 +12,19 @@ namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr ui32 AesXts128KeyLength = 32;
+constexpr ui32 AesXts256KeyLength = 64;
+
+bool IsRootKmsMode(NProto::EEncryptionMode mode);
+
+// 32 for AES-128-XTS modes, 64 for AES-256-XTS modes, 0 otherwise.
+ui32 GetXtsKeyLength(NProto::EEncryptionMode mode);
+
+// Throws TServiceError for modes that don't use Root KMS.
+ERootKmsDataKeySpec GetRootKmsDataKeySpec(NProto::EEncryptionMode mode);
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TEncryptionKey
 {
 private:
@@ -66,7 +79,9 @@ struct IRootKmsKeyProvider
     virtual auto GetKey(const NProto::TKmsKey& kmsKey, const TString& diskId)
         -> NThreading::TFuture<TResultOrError<TEncryptionKey>> = 0;
 
-    virtual auto GenerateDataEncryptionKey(const TString& diskId)
+    virtual auto GenerateDataEncryptionKey(
+        const TString& diskId,
+        ERootKmsDataKeySpec keySpec)
         -> NThreading::TFuture<TResultOrError<NProto::TKmsKey>> = 0;
 };
 

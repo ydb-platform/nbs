@@ -30,10 +30,13 @@ public:
             "RootKmsClientStub can't decrypt cyphertext"));
     }
 
-    auto GenerateDataEncryptionKey(const TString& keyId)
+    auto GenerateDataEncryptionKey(
+        const TString& keyId,
+        ERootKmsDataKeySpec keySpec)
         -> TFuture<TResultOrError<NProto::TKmsKey>> override
     {
         Y_UNUSED(keyId);
+        Y_UNUSED(keySpec);
         return MakeFuture<TResultOrError<NProto::TKmsKey>>(TErrorResponse(
             E_NOT_IMPLEMENTED,
             "RootKmsClientStub can't generate DEK"));

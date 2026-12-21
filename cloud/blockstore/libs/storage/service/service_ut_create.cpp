@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
 #include <cloud/blockstore/libs/storage/testlib/disk_registry_proxy_mock.h>
+#include <cloud/blockstore/libs/storage/testlib/root_kms_key_provider_mock.h>
 
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/common/media.h>
@@ -15,6 +16,7 @@
 #include <contrib/ydb/core/protos/schemeshard/operations.pb.h>
 #include <contrib/ydb/core/tx/schemeshard/schemeshard.h>
 
+#include <library/cpp/string_utils/base64/base64.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/size_literals.h>
@@ -1483,7 +1485,10 @@ Y_UNIT_TEST_SUITE(TServiceCreateVolumeTest)
                 state.DiskRegistryState->DisksMarkedForCleanup.size()
             );
 
-            service.DestroyVolume(diskId);
+            service.DestroyVolume(
+                diskId,
+                false,   // destroyIfBroken
+                true);   // sync
             ++markedDisks;
 
             UNIT_ASSERT_VALUES_EQUAL(
@@ -1984,6 +1989,174 @@ Y_UNIT_TEST_SUITE(TServiceCreateVolumeTest)
                     "Encrypted overlay disks are not supported"),
                 response->GetErrorReason());
         }
+    }
+
+    Y_UNIT_TEST(ShouldCreateVolumeWithRootKmsAes256Encryption)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        // The mock disk registry fits only two 93 GB disks.
+        config.SetAllocationUnitNonReplicatedSSD(1);
+        NProto::TFeaturesConfig featuresConfig;
+        {
+            auto* feature = featuresConfig.AddFeatures();
+            feature->SetName("RootKmsEncryptionForDiskRegistryBasedDisks");
+            feature->MutableWhitelist()->AddFolderIds("encrypted-folder");
+        }
+
+        ui32 nodeIdx = SetupTestEnv(env, config, featuresConfig);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        auto createVolume = [&](const TString& diskId,
+                                const TString& folderId,
+                                NProto::EEncryptionMode mode)
+        {
+            NProto::TEncryptionSpec spec;
+            spec.SetMode(mode);
+            service.CreateVolume(
+                diskId,
+                1_GB / DefaultBlockSize,
+                DefaultBlockSize,
+                folderId,
+                TString(),   // cloudId
+                NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+                NProto::TVolumePerformanceProfile(),
+                TString(),   // placementGroupId
+                0,           // placementPartitionIndex
+                0,           // partitionsCount
+                spec);
+
+            auto response = service.DescribeVolume(diskId);
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+            return response->Record.GetVolume().GetEncryptionDesc();
+        };
+
+        auto checkDesc = [](const NProto::TEncryptionDesc& desc,
+                            NProto::EEncryptionMode expectedMode,
+                            TStringBuf expectedDEK)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(
+                NProto::EEncryptionMode_Name(expectedMode),
+                NProto::EEncryptionMode_Name(desc.GetMode()));
+            UNIT_ASSERT_VALUES_EQUAL("", desc.GetKeyHash());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "nbs",
+                desc.GetEncryptionKey().GetKekId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedDEK,
+                Base64Decode(desc.GetEncryptionKey().GetEncryptedDEK()));
+        };
+
+        // Root KMS by default: AES-128-XTS
+        checkDesc(
+            createVolume("vol0", "encrypted-folder", NProto::NO_ENCRYPTION),
+            NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+            RootKmsMockEncryptedDEKAes256);
+
+        // An explicit Root KMS request in a folder without the feature
+        checkDesc(
+            createVolume(
+                "vol3",
+                "",   // folderId
+                NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY),
+            NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+            RootKmsMockEncryptedDEKAes256);
+
+        // AES-256-XTS is used only on an explicit request
+        checkDesc(
+            createVolume(
+                "vol4",
+                "",   // folderId
+                NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256),
+            NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+            RootKmsMockEncryptedDEKAes256Xts);
+    }
+
+    Y_UNIT_TEST(ShouldRejectUnknownEncryptionMode)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetAllocationUnitNonReplicatedSSD(1);
+        ui32 nodeIdx = SetupTestEnv(env, config);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        const std::pair<int, NCloud::NProto::EStorageMediaKind> cases[] = {
+            {5, NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED},
+            {100, NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED},
+            {5, NCloud::NProto::STORAGE_MEDIA_SSD},
+            {100, NCloud::NProto::STORAGE_MEDIA_SSD},
+        };
+
+        for (const auto& [mode, mediaKind]: cases) {
+            const TString diskId =
+                TStringBuilder() << "vol-" << mode << "-"
+                                 << static_cast<int>(mediaKind);
+
+            NProto::TEncryptionSpec spec;
+            spec.SetMode(static_cast<NProto::EEncryptionMode>(mode));
+            spec.SetKeyHash("keyhash");
+
+            service.SendCreateVolumeRequest(
+                diskId,
+                1_GB / DefaultBlockSize,
+                DefaultBlockSize,
+                TString(),   // folderId
+                TString(),   // cloudId
+                mediaKind,
+                NProto::TVolumePerformanceProfile(),
+                TString(),   // placementGroupId
+                0,           // placementPartitionIndex
+                0,           // partitionsCount
+                spec);
+
+            auto response = service.RecvCreateVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                diskId << ": " << response->GetErrorReason());
+            UNIT_ASSERT_STRING_CONTAINS(
+                response->GetErrorReason(),
+                "Unknown encryption mode");
+
+            service.SendDescribeVolumeRequest(diskId);
+            auto describeResponse = service.RecvDescribeVolumeResponse();
+            UNIT_ASSERT_C(
+                S_OK != describeResponse->GetStatus(),
+                diskId << " exists");
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCreateAes256EncryptedVolume)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        NProto::TEncryptionSpec encryptionSpec;
+        encryptionSpec.SetMode(NProto::ENCRYPTION_AES_256_XTS);
+        encryptionSpec.SetKeyHash("keyhash");
+
+        service.CreateVolume(
+            "vol0",
+            2_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            TString(),   // folderId
+            TString(),   // cloudId
+            NCloud::NProto::STORAGE_MEDIA_SSD,
+            NProto::TVolumePerformanceProfile(),
+            TString(),   // placementGroupId
+            0,           // placementPartitionIndex
+            0,           // partitionsCount
+            encryptionSpec);
+
+        auto response = service.DescribeVolume("vol0");
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        const auto& desc = response->Record.GetVolume().GetEncryptionDesc();
+        UNIT_ASSERT_EQUAL(NProto::ENCRYPTION_AES_256_XTS, desc.GetMode());
+        UNIT_ASSERT_VALUES_EQUAL("keyhash", desc.GetKeyHash());
     }
 
     Y_UNIT_TEST(ShouldSetVhostDiscardEnabledFlagCorrectlyWhenCreateVolume)

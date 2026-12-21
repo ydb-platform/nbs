@@ -195,6 +195,10 @@ func toEncryptionMode(
 		return protos.EEncryptionMode_ENCRYPTION_AES_XTS, nil
 	case types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
 		return protos.EEncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY, nil
+	case types.EncryptionMode_ENCRYPTION_AES_256_XTS:
+		return protos.EEncryptionMode_ENCRYPTION_AES_256_XTS, nil
+	case types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
+		return protos.EEncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256, nil
 	default:
 		return 0, errors.NewNonRetriableErrorf(
 			"unknown encryption mode %v",
@@ -214,6 +218,10 @@ func fromEncryptionMode(
 		return types.EncryptionMode_ENCRYPTION_AES_XTS, nil
 	case protos.EEncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
 		return types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY, nil
+	case protos.EEncryptionMode_ENCRYPTION_AES_256_XTS:
+		return types.EncryptionMode_ENCRYPTION_AES_256_XTS, nil
+	case protos.EEncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
+		return types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256, nil
 	default:
 		return 0, errors.NewNonRetriableErrorf(
 			"unknown encryption mode %v",
@@ -231,8 +239,7 @@ func resetEncryptionIfNeeded(desc *types.EncryptionDesc) *types.EncryptionDesc {
 	// encryption at rest enabled, must be mounted without the encryption option.
 	// NBS processes encryption on its side
 	copy := proto.Clone(desc).(*types.EncryptionDesc)
-	rootKmsMode := types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY
-	if copy.Mode == rootKmsMode {
+	if common.IsRootKmsEncryptionMode(copy.Mode) {
 		copy.Mode = types.EncryptionMode_NO_ENCRYPTION
 	}
 

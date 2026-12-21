@@ -104,12 +104,10 @@ void VolumeConfigToVolumeModelFields(
 NProto::TEncryptionDesc ConvertToEncryptionDesc(
     const NKikimrBlockStore::TEncryptionDesc& desc)
 {
-    NProto::EEncryptionMode mode = NProto::NO_ENCRYPTION;
-    if (desc.GetMode() >= NProto::EEncryptionMode_MIN &&
-        desc.GetMode() <= NProto::EEncryptionMode_MAX)
-    {
-        mode = static_cast<NProto::EEncryptionMode>(desc.GetMode());
-    }
+    // Keep modes this binary doesn't know (EEncryptionMode is an open enum):
+    // mapping them to NO_ENCRYPTION would serve an encrypted volume as
+    // plaintext. Consumers reject unknown modes instead.
+    const auto mode = static_cast<NProto::EEncryptionMode>(desc.GetMode());
 
     NProto::TEncryptionDesc resultDesc;
     resultDesc.SetMode(mode);

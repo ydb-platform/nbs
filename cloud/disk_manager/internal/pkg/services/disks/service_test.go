@@ -274,6 +274,23 @@ func TestIsEncryptionSupportedForCreationFromBaseDisk(t *testing.T) {
 			},
 			allowed: false,
 		},
+		{
+			name: "encryption at rest with AES-256",
+			encryptionDesc: &types.EncryptionDesc{
+				Mode: types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+			},
+			allowed: true,
+		},
+		{
+			name: "client-side encryption with AES-256",
+			encryptionDesc: &types.EncryptionDesc{
+				Mode: types.EncryptionMode_ENCRYPTION_AES_256_XTS,
+				Key: &types.EncryptionDesc_KeyHash{
+					KeyHash: []byte("hash"),
+				},
+			},
+			allowed: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(
@@ -283,6 +300,43 @@ func TestIsEncryptionSupportedForCreationFromBaseDisk(t *testing.T) {
 			)
 		})
 	}
+}
+
+func TestPrepareEncryptionMode(t *testing.T) {
+	modes := []struct {
+		api   disk_manager.EncryptionMode
+		types types.EncryptionMode
+	}{
+		{
+			disk_manager.EncryptionMode_NO_ENCRYPTION,
+			types.EncryptionMode_NO_ENCRYPTION,
+		},
+		{
+			disk_manager.EncryptionMode_ENCRYPTION_AES_XTS,
+			types.EncryptionMode_ENCRYPTION_AES_XTS,
+		},
+		{
+			disk_manager.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+			types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+		},
+		{
+			disk_manager.EncryptionMode_ENCRYPTION_AES_256_XTS,
+			types.EncryptionMode_ENCRYPTION_AES_256_XTS,
+		},
+		{
+			disk_manager.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+			types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256,
+		},
+	}
+
+	for _, m := range modes {
+		mode, err := prepareEncryptionMode(m.api)
+		require.NoError(t, err)
+		require.Equal(t, m.types, mode)
+	}
+
+	_, err := prepareEncryptionMode(disk_manager.EncryptionMode(100))
+	require.Error(t, err)
 }
 
 func TestDiskServicegetZoneIDForExistingDisk(

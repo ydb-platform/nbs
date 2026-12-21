@@ -36,17 +36,16 @@ TString ComputeSHA384Hash(const TString& encryptionKey)
 
 ui32 GetExpectedKeyLength(NProto::EEncryptionMode mode)
 {
-    switch (mode) {
-        case NProto::NO_ENCRYPTION:
-            return 0;
-        case NProto::ENCRYPTION_AES_XTS:
-        case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
-            return 32;
-        default:
-            STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
-                << "Unknown encryption mode: "
-                << static_cast<int>(mode);
+    if (mode == NProto::NO_ENCRYPTION) {
+        return 0;
     }
+
+    const ui32 len = GetXtsKeyLength(mode);
+    if (!len) {
+        STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
+            << "Unknown encryption mode: " << static_cast<int>(mode);
+    }
+    return len;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -82,8 +81,7 @@ public:
         }
 
         if (keyPath.HasKmsKey()) {
-            if (spec.GetMode() == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY)
-            {
+            if (IsRootKmsMode(spec.GetMode())) {
                 return ReadKeyFromRootKMS(keyPath.GetKmsKey(), diskId, len);
             }
 
@@ -225,10 +223,13 @@ public:
             MakeError(E_ARGUMENT, "RootKmsKeyProviderStub can't get key"));
     }
 
-    auto GenerateDataEncryptionKey(const TString& diskId)
+    auto GenerateDataEncryptionKey(
+        const TString& diskId,
+        ERootKmsDataKeySpec keySpec)
         -> TFuture<TResultOrError<NProto::TKmsKey>> override
     {
         Y_UNUSED(diskId);
+        Y_UNUSED(keySpec);
 
         return MakeFuture<TResultOrError<NProto::TKmsKey>>(
             MakeError(E_ARGUMENT, "RootKmsKeyProviderStub can't generate key"));
@@ -236,6 +237,42 @@ public:
 };
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+bool IsRootKmsMode(NProto::EEncryptionMode mode)
+{
+    return mode == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY ||
+           mode == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256;
+}
+
+ui32 GetXtsKeyLength(NProto::EEncryptionMode mode)
+{
+    switch (mode) {
+        case NProto::ENCRYPTION_AES_XTS:
+        case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
+            return AesXts128KeyLength;
+        case NProto::ENCRYPTION_AES_256_XTS:
+        case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
+            return AesXts256KeyLength;
+        default:
+            return 0;
+    }
+}
+
+ERootKmsDataKeySpec GetRootKmsDataKeySpec(NProto::EEncryptionMode mode)
+{
+    switch (mode) {
+        case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
+            return ERootKmsDataKeySpec::Aes256;
+        case NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
+            return ERootKmsDataKeySpec::Aes256Xts;
+        default:
+            STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
+                << "Not a Root KMS encryption mode: "
+                << static_cast<int>(mode);
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

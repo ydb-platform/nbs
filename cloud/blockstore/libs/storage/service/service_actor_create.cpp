@@ -78,6 +78,7 @@ private:
     ui32 GetBlockSize() const;
     NCloud::NProto::EStorageMediaKind GetStorageMediaKind() const;
     bool ShouldCreateVolumeWithRootKmsEncryption() const;
+    NProto::EEncryptionMode GetRootKmsEncryptionMode() const;
 
     void DescribeBaseVolume(const TActorContext& ctx);
     void CreateVolume(const TActorContext& ctx);
@@ -174,9 +175,7 @@ bool TCreateVolumeActor::ShouldCreateVolumeWithRootKmsEncryption() const
     }
 
     // Direct request for the Root KMS encryption
-    if (Request.GetEncryptionSpec().GetMode() ==
-        NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY)
-    {
+    if (IsRootKmsMode(Request.GetEncryptionSpec().GetMode())) {
         return true;
     }
 
@@ -188,6 +187,18 @@ bool TCreateVolumeActor::ShouldCreateVolumeWithRootKmsEncryption() const
                Request.GetCloudId(),
                Request.GetFolderId(),
                Request.GetDiskId());
+}
+
+NProto::EEncryptionMode TCreateVolumeActor::GetRootKmsEncryptionMode() const
+{
+    const auto mode = Request.GetEncryptionSpec().GetMode();
+
+    if (IsRootKmsMode(mode)) {
+        return mode;
+    }
+
+    // Root KMS encryption by default
+    return NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY;
 }
 
 void TCreateVolumeActor::CreateVolume(const TActorContext& ctx)
@@ -202,22 +213,31 @@ void TCreateVolumeActor::CreateVolume(const TActorContext& ctx)
             return;
         }
 
+        const auto mode = GetRootKmsEncryptionMode();
+
         LOG_INFO_S(
             ctx,
             TBlockStoreComponents::SERVICE,
-            "Generate DEK for " << Request.GetDiskId().Quote());
+            "Generate DEK for " << Request.GetDiskId().Quote()
+                                << ", encryption mode: "
+                                << NProto::EEncryptionMode_Name(mode));
 
-        KeyProvider->GenerateDataEncryptionKey(Request.GetDiskId())
+        KeyProvider
+            ->GenerateDataEncryptionKey(
+                Request.GetDiskId(),
+                GetRootKmsDataKeySpec(mode))
             .Subscribe(
                 [actorSystem = TActivationContext::ActorSystem(),
-                 selfId = ctx.SelfID](const auto& future)
+                 selfId = ctx.SelfID,
+                 mode](const auto& future)
                 {
                     const auto& [key, error] = future.GetValue();
 
                     auto response = std::make_unique<
                         TEvServicePrivate::TEvCreateEncryptionKeyResponse>(
                         error,
-                        key);
+                        key,
+                        mode);
 
                     actorSystem->Send(selfId, response.release());
                 });
@@ -387,10 +407,11 @@ void TCreateVolumeActor::HandleCreateEncryptionKeyResponse(
         ctx,
         TBlockStoreComponents::SERVICE,
         "Create volume " << Request.GetDiskId().Quote()
-                            << " with default AES XTS encryption");
+                         << " with default AES XTS encryption, mode: "
+                         << NProto::EEncryptionMode_Name(msg.EncryptionMode));
 
     NKikimrBlockStore::TEncryptionDesc encryptionDesc;
-    encryptionDesc.SetMode(NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY);
+    encryptionDesc.SetMode(msg.EncryptionMode);
 
     auto& dek = *encryptionDesc.MutableEncryptedDataKey();
     dek.SetKekId(msg.KmsKey.GetKekId());
@@ -695,6 +716,16 @@ NProto::TError ValidateCreateVolumeRequest(
     }
 
     const auto& encryptionSpec = request.GetEncryptionSpec();
+
+    // A stored unknown mode would make the volume unusable here and
+    // unencrypted on binaries that map unknown modes to NO_ENCRYPTION.
+    if (!NProto::EEncryptionMode_IsValid(encryptionSpec.GetMode())) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "Unknown encryption mode: "
+                             << static_cast<int>(encryptionSpec.GetMode()));
+    }
+
     if (encryptionSpec.GetMode() != NProto::NO_ENCRYPTION &&
         encryptionSpec.HasKeyPath())
     {

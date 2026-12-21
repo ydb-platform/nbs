@@ -807,12 +807,13 @@ private:
     {
         const auto& desc = volume.GetEncryptionDesc();
         if (desc.GetMode() == NProto::NO_ENCRYPTION ||
-            desc.GetMode() == NProto::ENCRYPTION_AES_XTS)
+            desc.GetMode() == NProto::ENCRYPTION_AES_XTS ||
+            desc.GetMode() == NProto::ENCRYPTION_AES_256_XTS)
         {
             return MakeFuture<TResultOrError<IBlockStorePtr>>(Client);
         }
 
-        if (desc.GetMode() != NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY) {
+        if (!IsRootKmsMode(desc.GetMode())) {
             return MakeFuture<TResultOrError<IBlockStorePtr>>(
                 MakeError(E_ARGUMENT, "Unexpected encryption mode"));
         }
@@ -823,7 +824,8 @@ private:
         }
 
         STORAGE_INFO(
-            "Use default AES XTS encryption for volume "
+            "Use default AES XTS encryption (key length "
+            << GetXtsKeyLength(desc.GetMode()) << ") for volume "
             << volume.GetDiskId().Quote());
 
         const auto& encodedDEK = desc.GetEncryptionKey().GetEncryptedDEK();
@@ -861,11 +863,28 @@ private:
                         return error;
                     }
 
+                    const auto mode = volume.GetEncryptionDesc().GetMode();
+                    if (key.GetKey().size() != GetXtsKeyLength(mode)) {
+                        return MakeError(
+                            E_INVALID_STATE,
+                            TStringBuilder()
+                                << "Unexpected key size for encryption mode "
+                                << static_cast<int>(mode) << ": "
+                                << key.GetKey().size()
+                                << " != " << GetXtsKeyLength(mode));
+                    }
+
+                    auto [encryptor, encryptorError] =
+                        TryCreateAesXtsEncryptor(std::move(key));
+                    if (HasError(encryptorError)) {
+                        return encryptorError;
+                    }
+
                     return static_cast<IBlockStorePtr>(
                         std::make_shared<TEncryptionClient>(
                             std::move(client),
                             std::move(logging),
-                            CreateAesXtsEncryptor(std::move(key)),
+                            std::move(encryptor),
                             volume,
                             encryptZeroPolicy));
                 });
@@ -1086,8 +1105,14 @@ public:
 
                 IEncryptorPtr encryptor;
                 switch (mode) {
-                    case NProto::ENCRYPTION_AES_XTS: {
-                        encryptor = CreateAesXtsEncryptor(std::move(key));
+                    case NProto::ENCRYPTION_AES_XTS:
+                    case NProto::ENCRYPTION_AES_256_XTS: {
+                        auto [e, error] =
+                            TryCreateAesXtsEncryptor(std::move(key));
+                        if (HasError(error)) {
+                            return error;
+                        }
+                        encryptor = std::move(e);
                         break;
                     }
                     default:

@@ -34,6 +34,10 @@ ENDIF()
 
 END()
 
+RECURSE(
+    model
+)
+
 RECURSE_FOR_TESTS(
     ut
     ut_keyring

@@ -12,7 +12,10 @@ namespace {
 const TMap<TString, NProto::EEncryptionMode> EncryptionModes = {
     {"no", NProto::NO_ENCRYPTION},
     {"aes-xts", NProto::ENCRYPTION_AES_XTS},
+    // "default" is the historical name of the Root KMS mode with AES-128-XTS.
     {"default", NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY},
+    {"aes-256-xts", NProto::ENCRYPTION_AES_256_XTS},
+    {"root-kms-aes-256", NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256},
 };
 
 }   // namespace
@@ -46,12 +49,13 @@ NProto::TEncryptionSpec CreateEncryptionSpec(
     const TString& keyHash)
 {
     if (mode == NProto::NO_ENCRYPTION ||
-        mode == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY)
+        mode == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY ||
+        mode == NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256)
     {
         Y_ENSURE(
             keyHash.empty() && keyPath.empty(),
-            "invalid encryption options: set aes-xts encryption mode or remove "
-            "key hash and key path");
+            "invalid encryption options: set aes-xts or aes-256-xts "
+            "encryption mode or remove key hash and key path");
 
         NProto::TEncryptionSpec encryptionSpec;
         encryptionSpec.SetMode(mode);
