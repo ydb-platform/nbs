@@ -33,12 +33,11 @@ enum class EVolumeStatsType
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct IVolumeInfo
+struct IVolumeInfo: IPostponeTimeProvider
 {
-    virtual ~IVolumeInfo() = default;
+    ~IVolumeInfo() override = default;
 
     virtual const NProto::TVolume& GetInfo() const = 0;
-    virtual TDuration GetPossiblePostponeDuration() const = 0;
 
     virtual ui64 RequestStarted(
         EBlockStoreRequest requestType,

@@ -20,21 +20,6 @@ NThreading::TFuture<TResponse> Fail(const NProto::TError& error)
     return NThreading::MakeFuture<TResponse>(TErrorResponse(error));
 }
 
-template <typename TResponse>
-void ProcessThrottleTime(const TCallContextPtr& context, TResponse& response)
-{
-    auto& info = *response.MutableHeaders()->MutableThrottler();
-    context->AddTime(
-        EProcessingStage::Postponed,
-        TDuration::MicroSeconds(info.GetDelay()));
-    context->AddTime(
-        EProcessingStage::Shaping,
-        TDuration::MicroSeconds(info.GetShapingDelay()));
-    context->SetPossiblePostponeDuration(TDuration::Zero());
-    info.SetDelay(0);
-    info.SetShapingDelay(0);
-}
-
 TSgList GetPayloadSgList(const TRope& payload)
 {
     TSgList result;
@@ -367,7 +352,8 @@ private:
                             auto response = DecodeResponse<TResponse>(
                                 *request,
                                 result.GetResult());
-                            ProcessThrottleTime(context, response);
+                            context->ConsumeThrottlerInfo(
+                                *response.MutableHeaders()->MutableThrottler());
                             return response;
                         });
                     reservation.reset();

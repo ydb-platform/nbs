@@ -12,6 +12,7 @@
 #include <cloud/storage/core/libs/common/timer_test.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
+#include <cloud/storage/core/protos/throttler.pb.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
@@ -131,6 +132,101 @@ void CheckHwProblems(
 
 Y_UNIT_TEST_SUITE(TServerStatsTest)
 {
+    Y_UNIT_TEST(ShouldRefreshPostponePredictionForIncompleteRequests)
+    {
+        TLog log;
+        auto timer = std::make_shared<TTestTimer>();
+        auto monitoring = CreateMonitoringServiceStub();
+        auto config = std::make_shared<TDiagnosticsConfig>();
+        auto counters = monitoring->GetCounters()
+                            ->GetSubgroup("counters", "blockstore")
+                            ->GetSubgroup("component", "server");
+        auto serverStats = CreateServerStats(
+            std::make_shared<TTestDumpable>(),
+            config,
+            monitoring,
+            CreateProfileLogStub(),
+            CreateServerRequestStats(
+                counters,
+                timer,
+                EHistogramCounterOption::ReportMultipleCounters,
+                {}),
+            CreateVolumeStats(
+                monitoring,
+                config,
+                TDuration::Max(),
+                EVolumeStatsType::EServerStats,
+                timer));
+
+        NProto::TVolume volume;
+        volume.SetDiskId("volume");
+        volume.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+        volume.SetBlockSize(4096);
+        serverStats->MountVolume(volume, "client", "instance");
+
+        TMetricRequest request{EBlockStoreRequest::ReadBlocks};
+        serverStats
+            ->PrepareMetricRequest(request, "client", "volume", 0, 4096, false);
+        auto pending = CreateCallContext();
+        serverStats->RequestStarted(log, request, *pending);
+        const auto now = pending->GetRequestStartedCycles() +
+                         DurationToCyclesSafe(TDuration::Seconds(6));
+        const auto elapsed =
+            CyclesToDurationSafe(now - pending->GetRequestStartedCycles());
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed,
+            pending->CalcRequestTime(now).ExecutionTime);
+
+        auto completeRead = [&](TDuration delay)
+        {
+            auto completed = CreateCallContext();
+            auto read = request;
+            serverStats->RequestStarted(log, read, *completed);
+            NProto::TThrottlerInfo info;
+            info.SetDelay(delay.MicroSeconds());
+            completed->ConsumeThrottlerInfo(info);
+            serverStats->RequestCompleted(log, read, *completed, {});
+        };
+
+        completeRead(TDuration::Seconds(4));
+        const auto sample = pending->CalcRequestTime(now);
+        UNIT_ASSERT_VALUES_EQUAL(elapsed, sample.TotalTime);
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed - TDuration::Seconds(4),
+            sample.ExecutionTime);
+        serverStats->AddIncompleteRequest(*pending, request, sample);
+        serverStats->UpdateStats(false);
+        auto reads = counters->GetSubgroup("request", "ReadBlocks");
+        UNIT_ASSERT_VALUES_EQUAL(
+            sample.ExecutionTime.MicroSeconds(),
+            reads->GetCounter("MaxTime")->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed.MicroSeconds(),
+            reads->GetCounter("MaxTotalTime")->Val());
+
+        completeRead(TDuration::Seconds(2));
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed - TDuration::Seconds(3),
+            pending->CalcRequestTime(now).ExecutionTime);
+
+        timer->AdvanceTime(config->GetPostponeTimePredictorInterval());
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed,
+            pending->CalcRequestTime(now).ExecutionTime);
+
+        completeRead(TDuration::Seconds(4));
+        NProto::TThrottlerInfo info;
+        info.SetDelay(TDuration::Seconds(2).MicroSeconds());
+        info.SetShapingDelay(TDuration::MilliSeconds(500).MicroSeconds());
+        pending->ConsumeThrottlerInfo(info);
+        UNIT_ASSERT_VALUES_EQUAL(0, info.GetDelay());
+        UNIT_ASSERT_VALUES_EQUAL(0, info.GetShapingDelay());
+        UNIT_ASSERT_VALUES_EQUAL(
+            elapsed - TDuration::MilliSeconds(2500),
+            pending->CalcRequestTime(now).ExecutionTime);
+        serverStats->RequestCompleted(log, request, *pending, {});
+    }
+
     Y_UNIT_TEST(ShouldTrackIncompleteRequestsPerVolume)
     {
         auto timer = std::make_shared<TTestTimer>();

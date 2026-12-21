@@ -809,19 +809,8 @@ void TVolumeProxyActor::HandleResponse(
     }
 
     if constexpr (RequiresThrottling<TMethod>) {
-        NProto::TThrottlerInfo& throttler =
-            *msg->Record.MutableHeaders()->MutableThrottler();
-        const ui64 throttlerDelay = throttler.GetDelay();
-        it->second.CallContext->AddTime(
-            EProcessingStage::Postponed,
-            TDuration::MicroSeconds(throttlerDelay));
-        throttler.SetDelay(0);
-        it->second.CallContext->SetPossiblePostponeDuration(TDuration::Zero());
-
-        it->second.CallContext->AddTime(
-            EProcessingStage::Shaping,
-            TDuration::MicroSeconds(throttler.GetShapingDelay()));
-        throttler.SetShapingDelay(0);
+        it->second.CallContext->ConsumeThrottlerInfo(
+            *msg->Record.MutableHeaders()->MutableThrottler());
     }
 
     LWTRACK(

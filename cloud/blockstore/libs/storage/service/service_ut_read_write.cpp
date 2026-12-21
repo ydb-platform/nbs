@@ -580,6 +580,52 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
         UNIT_ASSERT(response->GetStatus() == E_REJECTED);
     }
 
+    Y_UNIT_TEST(ShouldStopPredictingWhenVolumeReportsNoDelay)
+    {
+        struct TProvider final: IPostponeTimeProvider
+        {
+            TDuration GetPossiblePostponeDuration() const override
+            {
+                return TDuration::Seconds(1);
+            }
+        };
+
+        for (auto mode:
+             {NProto::VOLUME_MOUNT_LOCAL, NProto::VOLUME_MOUNT_REMOTE})
+        {
+            TTestEnv env;
+            const auto nodeIdx = SetupTestEnv(env);
+            TServiceClient service(env.GetRuntime(), nodeIdx);
+            service.CreateVolume();
+            auto mount = service.MountVolume(
+                DefaultDiskId,
+                "",
+                "",
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                mode);
+            auto request = service.CreateReadBlocksRequest(
+                DefaultDiskId,
+                0,
+                mount->Record.GetSessionId());
+            auto context = request->CallContext;
+            context->SetPostponeTimeProvider(std::make_shared<TProvider>());
+            UNIT_ASSERT_VALUES_EQUAL(
+                TDuration::Seconds(1),
+                context->GetPossiblePostponeDuration());
+
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = service.RecvReadBlocksResponse();
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+            UNIT_ASSERT_VALUES_EQUAL(
+                TDuration::Zero(),
+                context->Time(EProcessingStage::Postponed));
+            UNIT_ASSERT_VALUES_EQUAL(
+                TDuration::Zero(),
+                context->GetPossiblePostponeDuration());
+        }
+    }
+
     Y_UNIT_TEST(ShouldReceiveRemoteThrottlerDelay)
     {
         TTestEnv env;
