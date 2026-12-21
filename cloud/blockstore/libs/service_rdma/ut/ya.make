@@ -10,6 +10,7 @@ PEERDIR(
     cloud/blockstore/libs/service
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/rdma/iface
+    contrib/ydb/library/actors/prof
 )
 
 END()

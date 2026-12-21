@@ -9,6 +9,8 @@
 #include <cloud/storage/core/libs/rdma/iface/protobuf.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
 
+#include <contrib/ydb/library/actors/prof/tag.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 #include <library/cpp/threading/future/future.h>
 
@@ -146,7 +148,7 @@ struct TTestEnv
 
 TTestEnv CreateTestEnv(
     IBlockStorePtr service,
-    const NProto::TRdmaTarget& rdmaTargetProto = {})
+    const NProto::TRdmaTarget& rdmaTargetProto)
 {
     auto server = std::make_shared<TTestServer>();
 
@@ -166,6 +168,13 @@ TTestEnv CreateTestEnv(
     target->Start();
 
     return TTestEnv{std::move(server), std::move(target)};
+}
+
+TTestEnv CreateTestEnv(IBlockStorePtr service, ui32 workers = 1)
+{
+    NProto::TRdmaTarget config;
+    config.SetWorkerThreads(workers);
+    return CreateTestEnv(std::move(service), config);
 }
 
 TString SerializeReadBlocksRequest(ui32 blocksCount)
@@ -200,6 +209,18 @@ TString SerializeWriteBlocksRequest(const TString& data)
         request,
         TBlockDataRefSpan{&dataRef, 1});
     return buffer;
+}
+
+TReply RunInlineRequest(IBlockStorePtr service, TStringBuf in, TStringBuf out)
+{
+    auto env = CreateTestEnv(std::move(service), 0);
+    auto handler = env.GetHandler();
+    auto reply = env.GetEndpoint()->WaitReply();
+    handler->HandleRequest(nullptr, handler->CreateCallContext(), in, out);
+    UNIT_ASSERT(reply.HasValue());
+    UNIT_ASSERT(reply.GetValue().ThreadId == std::this_thread::get_id());
+    env.Target->Stop();
+    return reply.GetValue();
 }
 
 // Ping replies synchronously on the thread handling the request.
@@ -256,6 +277,89 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
             2,
             TBlockstoreServerRdmaTargetConfig(config).WorkerThreads);
         UNIT_ASSERT(dispatch(config) != caller);
+    }
+
+    Y_UNIT_TEST(ShouldScopeRdmaMemoryTagToInlineRequest)
+    {
+        const auto callerTag = NProfiling::MakeTag("TEST_CALLER");
+        NProfiling::TMemoryTagScope callerScope(callerTag);
+        if (NProfiling::SetThreadAllocTag(callerTag) != callerTag) {
+            // The allocator does not support memory tags.
+            return;
+        }
+
+        const auto rdmaTag = NProfiling::MakeTag("STORAGE_RDMA");
+        ui32 observedTag = 0;
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest>)
+        {
+            observedTag = NProfiling::SetThreadAllocTag(rdmaTag);
+            return NThreading::MakeFuture(NProto::TReadBlocksLocalResponse{});
+        };
+
+        TString out(4_KB + TestBlockSize, 0);
+        const auto reply =
+            RunInlineRequest(service, SerializeReadBlocksRequest(1), out);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, reply.Error);
+        UNIT_ASSERT_VALUES_EQUAL(rdmaTag, observedTag);
+        UNIT_ASSERT_VALUES_EQUAL(
+            callerTag,
+            NProfiling::SetThreadAllocTag(callerTag));
+    }
+
+    Y_UNIT_TEST(ShouldHandleReadyReadInline)
+    {
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            auto guard = request->Sglist.Acquire();
+            UNIT_ASSERT(guard);
+            for (const auto& block: guard.Get()) {
+                memset(const_cast<char*>(block.Data()), 'r', block.Size());
+            }
+            return NThreading::MakeFuture(NProto::TReadBlocksLocalResponse{});
+        };
+
+        TString out(4_KB + TestBlockSize, 0);
+        const auto reply =
+            RunInlineRequest(service, SerializeReadBlocksRequest(1), out);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, reply.Error);
+        auto [result, error] = TBlockStoreServerProtocol::Serializer()->Parse(
+            TStringBuf(out).Head(reply.ResponseBytes));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(TString(TestBlockSize, 'r'), result.Data);
+    }
+
+    Y_UNIT_TEST(ShouldHandleReadyWriteInline)
+    {
+        auto service = std::make_shared<TTestService>();
+        TGuardedSgList captured;
+        service->WriteBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TWriteBlocksLocalRequest> request)
+        {
+            captured = request->Sglist;
+            return NThreading::MakeFuture(NProto::TWriteBlocksLocalResponse{});
+        };
+
+        const auto in = SerializeWriteBlocksRequest(TString(TestBlockSize, 'w'));
+        TString out(4_KB, 0);
+        const auto reply = RunInlineRequest(service, in, out);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, reply.Error);
+        UNIT_ASSERT(reply.ResponseBytes > 0);
+        UNIT_ASSERT(!captured.Acquire());
+    }
+
+    Y_UNIT_TEST(ShouldSendErrorInlineForShortReadBuffer)
+    {
+        TString out(TestBlockSize, 0);
+        const auto reply = RunInlineRequest(
+            std::make_shared<TTestService>(),
+            SerializeReadBlocksRequest(2),
+            out);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, reply.Error);
+        UNIT_ASSERT_VALUES_EQUAL(0, reply.ResponseBytes);
     }
 
     Y_UNIT_TEST(ShouldCloseGuardedSgListOnReadBlocksComplete)
@@ -524,7 +628,8 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
             return response.GetFuture();
         };
 
-        auto env = CreateTestEnv(service);
+        // PingAndWait is a barrier only with a single worker.
+        auto env = CreateTestEnv(service, 1);
         auto handler = env.GetHandler();
         auto endpoint = env.GetEndpoint();
 
@@ -565,7 +670,8 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
             return response.GetFuture();
         };
 
-        auto env = CreateTestEnv(service);
+        // PingAndWait is a barrier only with a single worker.
+        auto env = CreateTestEnv(service, 1);
         auto handler = env.GetHandler();
         auto endpoint = env.GetEndpoint();
 

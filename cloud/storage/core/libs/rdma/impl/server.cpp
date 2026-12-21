@@ -1141,9 +1141,9 @@ void TServerSession::ExecuteRequest(TRequestPtr req) noexcept
     req->TransferredToHandler = true;
     ++ExecutingRequests;
 
-    Handler->HandleRequest(req.get(), req->CallContext, in, out);
-
-    req.release();  // ownership transferred
+    // SendResponse or SendError can take ownership before HandleRequest returns.
+    auto* request = req.release();
+    Handler->HandleRequest(request, request->CallContext, in, out);
 }
 
 void TServerSession::WriteResponseData(TRequestPtr req, TSendWr* send) noexcept

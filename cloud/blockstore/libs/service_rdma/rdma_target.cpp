@@ -18,6 +18,8 @@
 #include <cloud/storage/core/libs/rdma/iface/protocol.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
 
+#include <contrib/ydb/library/actors/prof/tag.h>
+
 #include <library/cpp/protobuf/util/pb_io.h>
 
 #include <util/generic/hash.h>
@@ -179,6 +181,9 @@ private:
              callContext =
                  ToBlockStoreCallContext(std::move(callContext))]() mutable
             {
+                static const auto rdmaTag = NProfiling::MakeTag("STORAGE_RDMA");
+                NProfiling::TMemoryTagScope tagScope(rdmaTag);
+
                 auto error = SafeExecute<NProto::TError>(
                     [=]()
                     { return DoHandleRequest(context, callContext, in, out); });
@@ -697,6 +702,11 @@ public:
             return;
         }
 
+        if (Config->WorkerThreads == 0) {
+            STORAGE_INFO(
+                "BlockstoreServerTarget.WorkerThreads is 0, handling requests "
+                "on the RDMA completion thread");
+        }
         Handler->Init(endpoint, std::move(Log));
     }
 
