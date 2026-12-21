@@ -727,16 +727,16 @@ IStartablePtr CreateBlockstoreServerRdmaTarget(
     IBlockStorePtr service)
 {
     const auto workers = rdmaTargetConfig->WorkerThreads;
-    auto taskQueue =
+    auto threadPool =
         workers ? CreateThreadPool("RDMA", workers) : CreateTaskQueueStub();
-    taskQueue->Start();
+    threadPool->Start();
 
     return std::make_shared<TRdmaTarget>(
         std::move(rdmaTargetConfig),
         std::move(logging),
         std::move(traceSerializer),
         std::move(server),
-        std::move(taskQueue),
+        std::move(threadPool),
         std::move(service));
 }
 

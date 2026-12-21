@@ -148,7 +148,7 @@ struct TTestEnv
 
 TTestEnv CreateTestEnv(
     IBlockStorePtr service,
-    const NProto::TRdmaTarget& rdmaTargetProto)
+    const NProto::TRdmaTarget& rdmaTargetProto = {})
 {
     auto server = std::make_shared<TTestServer>();
 
@@ -170,7 +170,7 @@ TTestEnv CreateTestEnv(
     return TTestEnv{std::move(server), std::move(target)};
 }
 
-TTestEnv CreateTestEnv(IBlockStorePtr service, ui32 workers = 1)
+TTestEnv CreateTestEnv(IBlockStorePtr service, ui32 workers)
 {
     NProto::TRdmaTarget config;
     config.SetWorkerThreads(workers);
@@ -251,7 +251,7 @@ TReply PingAndWait(
 
 Y_UNIT_TEST_SUITE(TRequestHandlerTest)
 {
-    Y_UNIT_TEST(ShouldHandleRequestsInlineOnlyForExplicitZeroWorkers)
+    Y_UNIT_TEST(ShouldHandleRequestsInlineByDefaultAndForZeroWorkers)
     {
         const auto caller = std::this_thread::get_id();
         auto dispatch = [](const NProto::TRdmaTarget& config)
@@ -265,9 +265,9 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
 
         NProto::TRdmaTarget config;
         UNIT_ASSERT_VALUES_EQUAL(
-            1,
+            0,
             TBlockstoreServerRdmaTargetConfig(config).WorkerThreads);
-        UNIT_ASSERT(dispatch(config) != caller);
+        UNIT_ASSERT(dispatch(config) == caller);
 
         config.SetWorkerThreads(0);
         UNIT_ASSERT(dispatch(config) == caller);
