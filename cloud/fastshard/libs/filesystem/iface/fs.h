@@ -66,12 +66,8 @@ struct TFileSystemShardStats
 struct IFileSystemShard
 {
     /**
-     * Destruction joins every operation the shard is still running, so
-     * once the shard is destroyed no shard-owned activity remains. As a
-     * consequence, the last reference to the shard must never be
-     * released from inside a completion callback of one of the shard's
-     * own futures - the callback runs inside the operation being joined
-     * and the destructor would wait for itself.
+     * The shard must be torn down before it is destroyed. The dtor checks this
+     * and terminates the process if the check fails.
      */
     virtual ~IFileSystemShard() = default;
 
@@ -101,7 +97,10 @@ struct IFileSystemShard
     Format() = 0;
 
     /**
-     * Releases the shard's storage and stops all internal activities.
+     * Releases the shard's storage and stops all internal activities. The
+     * promise corresponding to the returned future is set in a scheduler thread
+     * so any kind of blocking in this future's subscribers is highly
+     * discouraged.
      *
      * @return - Error code future.
      */

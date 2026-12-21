@@ -43,9 +43,10 @@ TFuture<NCloud::NProto::TError> TTestFastShard::Format()
     return MakeFuture(MakeError(E_NOT_IMPLEMENTED));
 }
 
-void TTestFastShard::TearDown()
+NThreading::TFuture<NCloud::NProto::TError> TTestFastShard::TearDown()
 {
     TornDown = true;
+    return MakeFuture(MakeError(S_OK));
 }
 
 TFuture<NCloud::NProto::TError> TTestFastShard::CollectStats(

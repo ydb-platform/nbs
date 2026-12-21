@@ -77,7 +77,7 @@ struct TTestFastShard: TNotImplementedFastShard
 
     NThreading::TFuture<NCloud::NProto::TError> Init() override;
     NThreading::TFuture<NCloud::NProto::TError> Format() override;
-    void TearDown() override;
+    NThreading::TFuture<NCloud::NProto::TError> TearDown() override;
     NThreading::TFuture<NCloud::NProto::TError> CollectStats(
         NFastShard::TFileSystemShardStats* stats) const override;
     NThreading::TFuture<NCloud::NProto::TError> CollectBasicStats(

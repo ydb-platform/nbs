@@ -140,7 +140,14 @@ private:
     //
 
     mutable TInflightFiberRegistry InflightFibers;
-    NThreading::TFuture<NProto::TError> TornDown;
+
+    struct TTearDownState: silk::FiberFuture
+    {
+        NThreading::TPromise<NProto::TError> Promise =
+            NThreading::NewPromise<NProto::TError>();
+
+    };
+    TTearDownState TearDownState;
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
@@ -149,7 +156,7 @@ public:
 
     ~TFiberShard() override
     {
-        Y_ABORT_UNLESS(TornDown.HasValue());
+        Y_ABORT_UNLESS(TearDownState.Promise.HasValue());
     }
 
 private:
@@ -186,7 +193,7 @@ private:
     struct TFiberShardCollectStatsParams
     {
         std::shared_ptr<TFiberShardImpl> Impl;
-        TFileSystemShardStats* Stats;
+        TFileSystemShardStats* Stats = nullptr;
         NThreading::TPromise<NProto::TError> Promise;
         // CollectBasicStats instead of CollectStats.
         bool Basic = false;
@@ -279,19 +286,38 @@ private:
         return 0;
     }
 
+    static void DoTearDown(
+        TFiberShardImpl& impl,
+        TInflightFiberRegistry& inflight) noexcept
+    {
+        impl.TearDown();
+        inflight.WaitAll();
+    }
+
     struct TFiberShardTearDownParams
     {
         std::shared_ptr<TFiberShardImpl> Impl;
-        TInflightFiberRegistry* InflightFibers;
-        NThreading::TPromise<NProto::TError> Promise;
+        TInflightFiberRegistry* InflightFibers = nullptr;
     };
 
     static int TearDownFiberMain(TFiberShardTearDownParams* params) noexcept
     {
-        params->Impl->TearDown();
-        params->InflightFibers->WaitAll();
-        params->Promise.SetValue(MakeError(S_OK));
+        DoTearDown(*params->Impl, *params->InflightFibers);
         return 0;
+    }
+
+    static void OnTearDownFiberCompletion(silk::FiberFuture* f) noexcept
+    {
+        auto* state = static_cast<TTearDownState*>(f);
+        const int r = state->wait(); // already set
+
+        //
+        // Unfortunately, ThreadModeScope doesn't work in this context.
+        //
+
+        state->Promise.SetValue(
+            r ? MakeError(MAKE_SYSTEM_ERROR(r), "unexpected tear-down error")
+            : MakeError(S_OK));
     }
 
     struct TFiberShardCleanupParams
@@ -388,7 +414,7 @@ public:
         //
 
         if (!InflightFibers.StartDraining()) {
-            return TornDown;
+            return TearDownState.Promise;
         }
 
         //
@@ -398,33 +424,41 @@ public:
         Impl->StopCleanup();
 
         //
+        // Register TearDownState promise setter. We must set the resulting
+        // promise outside of the tear-down fiber because otherwise we might
+        // start destroying silk runtime before it cleans up this fiber - i.e.
+        // by setting the promise we might signal to the caller that we're done
+        // whereas silk runtime still has work to do.
+        //
+
+        const bool subscribed =
+            TearDownState.subscribe(OnTearDownFiberCompletion);
+        Y_ABORT_UNLESS(subscribed); // if it's false it means logic violation -
+                                    // this future has already been set
+
+        //
         // Perform shard-specific teardown.
         //
 
-        auto promise = NThreading::NewPromise<NProto::TError>();
-        TornDown = promise;
         const int r = silk::FiberScheduler::run(
             TearDownFiberMain,
             TFiberShardTearDownParams{
                 .Impl = Impl,
-                .InflightFibers = &InflightFibers,
-                .Promise = promise},
-            nullptr /* future */);
+                .InflightFibers = &InflightFibers},
+            &TearDownState);
         if (r) {
             //
-            // Should not happen. Not retrying in order not to overcomplicate
-            // the code.
+            // Should not happen. Tearing down in-place - for safety.
             //
 
             SILK_ERROR(
-                "failed to spawn tear-down fiber: %s",
+                "failed to spawn tear-down fiber: %s - tearing down in-place.",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
-            promise.SetValue(MakeError(
-                MAKE_SYSTEM_ERROR(r),
-                "failed to spawn tear-down fiber"));
+            DoTearDown(*Impl, InflightFibers);
+            TearDownState.Promise.SetValue({});
         }
 
-        return promise;
+        return TearDownState.Promise;
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \

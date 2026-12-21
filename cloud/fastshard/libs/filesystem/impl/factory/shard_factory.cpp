@@ -99,6 +99,7 @@ public:
         //
 
         TVector<NThreading::TFuture<NProto::TError>> results;
+        TVector<IFileSystemShardPtr> shards;
         for (auto& x: registry) {
             auto shard = x.lock();
             if (!shard) {
@@ -106,6 +107,13 @@ public:
             }
 
             results.push_back(shard->TearDown());
+
+            //
+            // Saving a strong pointer to the shard - we must make sure that the
+            // shard doesn't die while its tear-down is still in progress.
+            //
+
+            shards.push_back(std::move(shard));
         }
 
         //

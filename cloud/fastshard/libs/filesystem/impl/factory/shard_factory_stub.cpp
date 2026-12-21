@@ -1,6 +1,7 @@
 #include "shard_factory.h"
 
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/mem/memshard.h>
 
 #include <silk/util/logger.h>
 
@@ -22,11 +23,13 @@ public:
     {
         Y_UNUSED(fileSystemId);
         Y_UNUSED(clientId);
-        Y_UNUSED(config);
-        Y_UNUSED(shardNo);
         Y_UNUSED(generation);
 
-        return MakeError(E_NOT_IMPLEMENTED, "factory stub");
+        if (config.HasPersistentConfig()) {
+            return MakeError(E_NOT_IMPLEMENTED, "factory stub");
+        }
+
+        return CreateMemFileSystemShard(shardNo, config.GetMemConfig());
     }
 
     void Start() override
