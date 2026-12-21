@@ -4,6 +4,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <contrib/ydb/core/scheme/scheme_tablecell.h>
 #include <contrib/ydb/core/tablet_flat/flat_database.h>
 #include <contrib/ydb/core/tablet_flat/flat_dbase_scheme.h>
 
@@ -23,6 +24,13 @@ struct TBoundColumn
     size_t IndexInReadColumnIds;
 };
 
+struct TBoundKeyPrefix
+{
+    NKikimr::TOwnedCellVec Cells;
+    TVector<NKikimr::NScheme::TTypeId> Types;
+    size_t KeyColumnCount = 0;
+};
+
 struct TBoundSelect
 {
     TSelect Query;
@@ -31,6 +39,7 @@ struct TBoundSelect
     // Preserves projection order and duplicates; SELECT * uses column ID order.
     TVector<size_t> OutputPositions;
     THashMap<TString, TBoundColumn> Columns;
+    TBoundKeyPrefix KeyPrefix;
 };
 
 TResultOrError<TBoundSelect> Bind(

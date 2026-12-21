@@ -57,6 +57,9 @@ public:
             return Error;
         }
 
+        if (!BuildKeyPrefix()) {
+            return Error;
+        }
         return std::move(Bound);
     }
 
@@ -196,25 +199,102 @@ public:
     bool BindNode(TBinaryOperatorNode& binary)
     {
         return std::visit(
-            [this](auto& predicate)
-            { return BindPredicate(predicate); },
+            [this](auto& predicate) { return BindPredicate(predicate); },
             binary.Operator);
     }
 
     bool BindNode(TMultiOperatorNode& multi)
     {
         return std::visit(
-            [this](auto& predicate)
-            { return BindPredicate(predicate); },
+            [this](auto& predicate) { return BindPredicate(predicate); },
             multi.Operator);
     }
 
-    // Checks the expression and records the row position of every column it
-    // references, so that the evaluator does not look columns up by name.
     bool BindExpression(TExpression& expression)
     {
         return std::visit(
             [this](auto& node) { return BindNode(node); },
+            expression.Node);
+    }
+
+    bool BuildKeyPrefix()
+    {
+        if (!Bound.Query.Where) {
+            return true;
+        }
+
+        THashMap<ui32, const TValue*> equalities;
+        CollectLiteralEqualities(*Bound.Query.Where, equalities);
+
+        TVector<TCell> cells;
+        auto& prefix = Bound.KeyPrefix;
+        prefix.KeyColumnCount = Table.KeyColumns.size();
+        for (const auto id: Table.KeyColumns) {
+            const auto* value = equalities.FindPtr(id);
+            if (!value) {
+                break;
+            }
+
+            const auto* column = Table.Columns.FindPtr(id);
+            if (!column) {
+                Error = MakeError(
+                    E_INVALID_STATE,
+                    TStringBuilder()
+                        << "Missing schema metadata for key column (id " << id
+                        << ") in table '" << Table.Name << "'");
+                return false;
+            }
+            const auto type = column->PType.GetTypeId();
+            prefix.Types.push_back(type);
+            if (const auto* number = std::get_if<ui64>(*value)) {
+                cells.push_back(
+                    type == NScheme::NTypeIds::Uint32
+                        ? TCell::Make(static_cast<ui32>(*number))
+                        : TCell::Make(*number));
+            } else {
+                const auto& text = std::get<TString>(**value);
+                cells.push_back(TCell(text.data(), text.size()));
+            }
+        }
+        prefix.Cells = TOwnedCellVec::Make(cells);
+        return true;
+    }
+
+    template <typename TPredicate>
+    void CollectLiteralEqualitiesFromPredicate(
+        const TPredicate& predicate,
+        THashMap<ui32, const TValue*>& equalities)
+    {
+        if constexpr (std::is_same_v<TPredicate, TEqualPredicate>) {
+            if (!std::holds_alternative<TColumnRef>(predicate.Value)) {
+                equalities.emplace(
+                    Bound.ReadColumnIds[predicate.IndexInReadColumnIds],
+                    &predicate.Value);
+            }
+        } else if constexpr (std::is_same_v<TPredicate, TLogicalExpression>) {
+            if (predicate.Operator == ELogicalOperator::And) {
+                CollectLiteralEqualities(*predicate.Left, equalities);
+                CollectLiteralEqualities(*predicate.Right, equalities);
+            }
+        }
+    }
+
+    void CollectLiteralEqualities(
+        const TExpression& expression,
+        THashMap<ui32, const TValue*>& equalities)
+    {
+        std::visit(
+            [&](const auto& node)
+            {
+                std::visit(
+                    [&](const auto& predicate)
+                    {
+                        CollectLiteralEqualitiesFromPredicate(
+                            predicate,
+                            equalities);
+                    },
+                    node.Operator);
+            },
             expression.Node);
     }
 };
@@ -396,7 +476,20 @@ TResultOrError<TQueryResult> Execute(
         return output;
     }
 
-    auto iterator = db.IterateRange(query.TableId, {}, query.ReadColumnIds);
+    const auto& prefix = query.KeyPrefix;
+    TVector<TRawTypeValue> key;
+    TKeyRange range;
+    if (!prefix.Cells.empty()) {
+        key.resize(prefix.KeyColumnCount);
+        for (size_t i = 0; i < prefix.Cells.size(); ++i) {
+            const auto& cell = prefix.Cells[i];
+            key[i] = TRawTypeValue(cell.Data(), cell.Size(), prefix.Types[i]);
+        }
+        range.MinKey = key;
+        range.MaxKey = {key.data(), prefix.Cells.size()};
+    }
+
+    auto iterator = db.IterateRange(query.TableId, range, query.ReadColumnIds);
     TVector<TQueryValue> row;
     row.reserve(query.ReadColumnIds.size());
     TEvaluator evaluator(row);
