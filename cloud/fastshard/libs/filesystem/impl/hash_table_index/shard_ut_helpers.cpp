@@ -1,5 +1,6 @@
 #include "shard_ut_helpers.h"
 
+#include <cloud/fastshard/libs/filesystem/impl/model/ut_helpers.h>
 #include <cloud/fastshard/libs/fiber/event.h>
 
 #include <gtest/gtest.h>
@@ -64,6 +65,15 @@ NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
         return e;
     }
 
+    //
+    // The journal rejects the page groups which are not sorted.
+    //
+
+    e = CheckPageGroupOrder(pageGroups);
+    if (HasError(e)) {
+        return e;
+    }
+
     if (WritesBeforeRejection == 0) {
         return MakeError(E_REJECTED, "write rejected");
     }
@@ -109,6 +119,15 @@ NCloud::NProto::TError TInMemoryStorageGroup::ReadPages(
     }
 
     auto e = ReadError.Get();
+    if (HasError(e)) {
+        return e;
+    }
+
+    //
+    // The journal rejects the page groups which are not sorted.
+    //
+
+    e = CheckPageGroupOrder(pageGroupRefs);
     if (HasError(e)) {
         return e;
     }

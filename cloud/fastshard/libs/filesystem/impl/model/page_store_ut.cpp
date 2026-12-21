@@ -1,10 +1,10 @@
 #include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/ut_helpers.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/hash.h>
 #include <util/generic/map.h>
-#include <util/string/builder.h>
 #include <util/string/cast.h>
 
 #include <gtest/gtest.h>
@@ -99,16 +99,9 @@ struct TTestStorageGroup: IStorageGroup
         // The journal rejects the page ranges which are not sorted.
         //
 
-        ui64 prevEnd = 0;
-        for (const auto& ref: pageGroupRefs) {
-            if (ref.FirstPageNo < prevEnd) {
-                return MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "page group " << ref.FirstPageNo
-                        << "+" << ref.PageCount << " starts before the end "
-                        << prevEnd << " of the previous one");
-            }
-            prevEnd = ref.FirstPageNo + ref.PageCount;
+        auto error = CheckPageGroupOrder(pageGroupRefs);
+        if (HasError(error)) {
+            return error;
         }
 
         for (const auto& ref: pageGroupRefs) {
