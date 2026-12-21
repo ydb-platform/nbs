@@ -140,6 +140,9 @@ message TAddClientResponse
     // Host the volume tablet is running on.
     string TabletHost = 9;
 
+    // True if the volume tablet is run by hive.
+    bool IsHiveManaged = 10;
+
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }

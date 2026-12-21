@@ -36,7 +36,8 @@ std::unique_ptr<TEvVolume::TEvAddClientResponse> CreateAddClientResponse(
     bool forceTabletRestart,
     TString instanceId,
     const TVolumeState& state,
-    bool volumeClientMigrationInProgress)
+    bool volumeClientMigrationInProgress,
+    EVolumeStartMode startMode)
 {
     auto response = std::make_unique<TEvVolume::TEvAddClientResponse>();
     *response->Record.MutableError() = std::move(error);
@@ -45,6 +46,7 @@ std::unique_ptr<TEvVolume::TEvAddClientResponse> CreateAddClientResponse(
     response->Record.SetForceTabletRestart(forceTabletRestart);
     response->Record.SetVolumeClientMigrationInProgress(volumeClientMigrationInProgress);
     response->Record.SetTabletHost(FQDNHostName());
+    response->Record.SetIsHiveManaged(startMode == EVolumeStartMode::ONLINE);
 
     const auto& volumeConfig = state.GetMeta().GetVolumeConfig();
     auto* volumeInfo = response->Record.MutableVolume();
@@ -365,7 +367,8 @@ void TVolumeActor::HandleDevicesAcquireFinishedImpl(
             request.ForceTabletRestart,
             request.ClientRequest->AddedClientInfo.GetInstanceId(),
             *State,
-            /* volumeClientMigrationInProgress = */ false);
+            /* volumeClientMigrationInProgress = */ false,
+            StartMode);
 
         NCloud::Reply(ctx, *clientRequest->RequestInfo, std::move(response));
 
@@ -698,7 +701,8 @@ void TVolumeActor::CompleteAddClient(
             args.ForceTabletRestart,
             args.Info.GetInstanceId(),
             *State,
-            args.VolumeClientMigrationInProgress);
+            args.VolumeClientMigrationInProgress,
+            StartMode);
 
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
     }

@@ -411,7 +411,7 @@ private:
     const TStorageConfigPtr Config;
     const TRequestInfoPtr RequestInfo;
     const TString SessionId;
-    const TMountRequestParams Params;
+    TMountRequestParams Params;
     const bool MountOptionsChanged;
 
     NProto::TMountVolumeRequest Request;
@@ -951,21 +951,31 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
     const auto& error = msg->GetError();
 
     Error = error;
-    Volume = msg->Record.GetVolume();
-    TabletHost = msg->Record.GetTabletHost();
+    const auto& record = msg->Record;
+
+    Volume = record.GetVolume();
+    TabletHost = record.GetTabletHost();
 
     if (SUCCEEDED(error.GetCode())) {
         AddClientRequestCompleted = true;
 
-        if (msg->Record.GetVolumeClientMigrationInProgress()) {
+        if (record.GetVolumeClientMigrationInProgress()) {
             MountMode = NProto::VOLUME_MOUNT_REMOTE;
         }
 
-        if (msg->Record.GetForceTabletRestart() &&
-            MountMode == NProto::VOLUME_MOUNT_LOCAL)
-        {
+        const bool forceRestart = record.GetForceTabletRestart();
+        if (forceRestart && MountMode == NProto::VOLUME_MOUNT_LOCAL) {
             IsVolumeRestarting = true;
             RequestVolumeStop(ctx);
+            return;
+        }
+
+        if (Config->GetStagedLocalMountOnStartupEnabled() &&
+            record.GetIsHiveManaged() && !VolumeStarted && !forceRestart &&
+            !record.GetVolumeClientMigrationInProgress())
+        {
+            Params.BindingType = NProto::BINDING_REMOTE;
+            NotifyAndDie(ctx);
             return;
         }
 
