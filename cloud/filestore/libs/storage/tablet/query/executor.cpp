@@ -210,6 +210,8 @@ public:
             multi.Operator);
     }
 
+    // Checks expression against the schema and records the row position of
+    // columns, so the evaluator does not look up columns by name
     bool BindExpression(TExpression& expression)
     {
         return std::visit(
@@ -230,29 +232,22 @@ public:
         auto& prefix = Bound.KeyPrefix;
         prefix.KeyColumnCount = Table.KeyColumns.size();
         for (const auto id: Table.KeyColumns) {
-            const auto* value = equalities.FindPtr(id);
-            if (!value) {
+            const auto* found = equalities.FindPtr(id);
+            const auto* column = Table.Columns.FindPtr(id);
+            if (!found || !column) {
                 break;
             }
 
-            const auto* column = Table.Columns.FindPtr(id);
-            if (!column) {
-                Error = MakeError(
-                    E_INVALID_STATE,
-                    TStringBuilder()
-                        << "Missing schema metadata for key column (id " << id
-                        << ") in table '" << Table.Name << "'");
-                return false;
-            }
+            const TValue& literal = **found;
             const auto type = column->PType.GetTypeId();
             prefix.Types.push_back(type);
-            if (const auto* number = std::get_if<ui64>(*value)) {
+            if (const auto* number = std::get_if<ui64>(&literal)) {
                 cells.push_back(
                     type == NScheme::NTypeIds::Uint32
                         ? TCell::Make(static_cast<ui32>(*number))
                         : TCell::Make(*number));
             } else {
-                const auto& text = std::get<TString>(**value);
+                const auto& text = std::get<TString>(literal);
                 cells.push_back(TCell(text.data(), text.size()));
             }
         }
@@ -480,8 +475,12 @@ TResultOrError<TQueryResult> Execute(
     TVector<TRawTypeValue> key;
     TKeyRange range;
     if (!prefix.Cells.empty()) {
+        // Missing columns in a key are treated as +inf,
+        // therefore a MaxKey can stay short so it covers every row with the
+        // prefix. MinKey is padded with nulls so it starts at the first row.
         key.resize(prefix.KeyColumnCount);
         for (size_t i = 0; i < prefix.Cells.size(); ++i) {
+            // TRawTypeValue stores the pointer, so this must stay a reference
             const auto& cell = prefix.Cells[i];
             key[i] = TRawTypeValue(cell.Data(), cell.Size(), prefix.Types[i]);
         }
