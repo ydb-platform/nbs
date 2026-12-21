@@ -5016,22 +5016,38 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         );
         volume.AddClient(clientInfo);
 
-        const auto threeBlocks =
-            TBlockRange64::WithLength(0, 3);   // delay = 2s, budget = 1s,
-        // the resulting delay should be exactly 1s
+        // The first read consumes the entire delay budget of the next read.
+        const auto threeBlocks = TBlockRange64::WithLength(0, 3);
         volume.SendReadBlocksRequest(threeBlocks, clientInfo.GetClientId());
         TEST_NO_RESPONSE(runtime, ReadBlocks);
 
-        // should stay in queue for at least 1s
+        constexpr ui64 QueuedReadCookie = 1;
         const auto oneBlock = TBlockRange64::MakeOneBlock(0);
-        // => more than limit
-        volume.SendReadBlocksRequest(oneBlock, clientInfo.GetClientId());
+        volume.SendToPipe(
+            volume.CreateReadBlocksRequest(oneBlock, clientInfo.GetClientId()),
+            QueuedReadCookie);
         TEST_NO_RESPONSE(runtime, ReadBlocks);
 
-        // TODO test that the second request gets rejected, not just any one of
-        // the two requests
-        TEST_RESPONSE(volume, ReadBlocks, E_BS_THROTTLED, TDuration::Seconds(1));
+        auto rejected =
+            runtime->GrabEdgeEventIf<TEvService::TEvReadBlocksResponse>(
+                volume.GetSender(),
+                [](const auto& ev) { return ev->Cookie == QueuedReadCookie; },
+                TDuration::Seconds(1));
+        UNIT_ASSERT(rejected);
+        UNIT_ASSERT_VALUES_EQUAL(E_BS_THROTTLED, rejected->Get()->GetStatus());
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            0,
+            rejected->Get()->Record.GetHeaders().GetThrottler().GetDelay());
         TEST_RESPONSE(volume, ReadBlocks, S_OK, WaitTimeout);
+
+        volume.SendReadBlocksRequest(
+            TBlockRange64::WithLength(0, 10),
+            clientInfo.GetClientId());
+        auto immediate = volume.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_BS_THROTTLED, immediate->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            immediate->Record.GetHeaders().GetThrottler().GetDelay());
     }
 
     Y_UNIT_TEST(ShouldAcceptAddClientRequestWithLargerRequestGeneration)
