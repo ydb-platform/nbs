@@ -2,7 +2,7 @@ ServiceSet {
   PDisks {
     NodeID: 1
     PDiskID: 1
-    Path: "data/pdisk-ssd.data"
+    Path: "/dev/ram0"
     PDiskGuid: 12295272128197728740
     PDiskCategory: 1
   }

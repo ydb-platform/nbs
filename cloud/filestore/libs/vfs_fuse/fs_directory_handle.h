@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include "directory_handle_stats.h"
 #include "fs.h"
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -85,9 +86,6 @@ struct TReadContentResult
     };
     EStatus Status = EStatus::Miss;
     TDirectoryContent DirectoryContent;
-    // Set only for Hit.
-    bool ChunkSwitched = false;
-    ui64 HandleSize = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -108,6 +106,10 @@ private:
     // Key of the chunk served by the last UpdateContent or ReadContent.
     std::optional<ui64> LastReadKey;
 
+    // Null while the handle is not accounted in the module stats.
+    TDirectoryHandleModuleStatsPtr Stats;
+    ui64 ChunkSwitchStatsMinHandleSize = 0;
+
     mutable TMutex Lock;
 
 public:
@@ -115,6 +117,15 @@ public:
 
 public:
     explicit TDirectoryHandle(fuse_ino_t ino);
+    ~TDirectoryHandle();
+
+    // Starts accounting the handle in the module stats.
+    void AttachStats(
+        TDirectoryHandleModuleStatsPtr stats,
+        ui64 chunkSwitchStatsMinHandleSize);
+    // Stops accounting the handle; later changes of the handle don't touch
+    // the stats. Does nothing if the stats are not attached.
+    void DetachStats();
 
     TDirectoryHandleChunk UpdateContent(
         size_t size,
@@ -131,8 +142,13 @@ public:
     TDirectoryHandleStats GetStats() const;
     bool IsEmpty() const;
 
-    // not thread safe, use only during restoration from storage
+    // not thread safe, use only during restoration from storage, before the
+    // stats are attached
     void ConsumeChunk(TDirectoryHandleChunk& chunk, TLog& Log);
+
+private:
+    // Requires Lock.
+    ui64 GetChunkCount() const;
 };
 
 }   // namespace NCloud::NFileStore::NFuse

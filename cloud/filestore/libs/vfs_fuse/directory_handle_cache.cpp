@@ -4,26 +4,6 @@
 
 namespace NCloud::NFileStore::NFuse {
 
-namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-
-TDirectoryHandleStats SumDirectoryHandlesStats(
-    const TDirectoryHandleMap& handles)
-{
-    TDirectoryHandleStats total;
-    for (const auto& [_, handle]: handles) {
-        if (handle) {
-            const auto s = handle->GetStats();
-            total.SerializedSize += s.SerializedSize;
-            total.ChunkCount += s.ChunkCount;
-        }
-    }
-    return total;
-}
-
-}   // namespace
-
 ////////////////////////////////////////////////////////////////////////////////
 
 TDirectoryHandleCache::TDirectoryHandleCache(
@@ -40,14 +20,13 @@ TDirectoryHandleCache::TDirectoryHandleCache(
 {
     if (Storage) {
         Storage->LoadHandles(Handles);
-        if (DirectoryEntryVersionCache) {
-            for (const auto& [_, handle]: Handles) {
+        for (const auto& [_, handle]: Handles) {
+            handle->AttachStats(Stats, ChunkSwitchStatsMinHandleSize);
+            if (DirectoryEntryVersionCache) {
                 DirectoryEntryVersionCache->RegisterHandle(handle->Index);
             }
         }
     }
-
-    IncreaseStats(SumDirectoryHandlesStats(Handles), Handles.size());
 }
 
 bool TDirectoryHandleCache::IsPersistent() const
@@ -65,19 +44,17 @@ ui64 TDirectoryHandleCache::CreateHandle(fuse_ino_t ino)
             handleId = RandomNumber<ui64>();
         } while (!Handles.try_emplace(handleId, handle).second);
 
+        handle->AttachStats(Stats, ChunkSwitchStatsMinHandleSize);
+
         if (DirectoryEntryVersionCache) {
             DirectoryEntryVersionCache->RegisterHandle(ino);
         }
 
-        // A fresh handle has exactly one chunk (the default one we're about
-        // to store); its serialized size equals BaseSerializedSize. Build
-        // the chunk once and reuse it for both the stats delta and the
-        // storage call.
-        const TDirectoryHandleChunk initialChunk{.Index = ino};
-        IncreaseStats({initialChunk.GetSerializedSize(), 1}, 1);
-
         if (Storage) {
-            Storage->StoreHandle(handleId, *handle, initialChunk);
+            Storage->StoreHandle(
+                handleId,
+                *handle,
+                TDirectoryHandleChunk{.Index = ino});
         }
     }
 
@@ -99,7 +76,7 @@ void TDirectoryHandleCache::RemoveHandle(ui64 handleId)
         auto it = Handles.find(handleId);
         if (it != Handles.end()) {
             const fuse_ino_t ino = it->second->Index;
-            DecreaseStats(it->second->GetStats(), 1);
+            it->second->DetachStats();
             Handles.erase(it);
             if (DirectoryEntryVersionCache) {
                 DirectoryEntryVersionCache->UnregisterHandle(ino);
@@ -122,7 +99,7 @@ bool TDirectoryHandleCache::RemoveHandle(ui64 handleId, fuse_ino_t ino)
             const fuse_ino_t handleIno = it->second->Index;
             isConsistent = handleIno == ino;
 
-            DecreaseStats(it->second->GetStats(), 1);
+            it->second->DetachStats();
             Handles.erase(it);
             if (DirectoryEntryVersionCache) {
                 DirectoryEntryVersionCache->UnregisterHandle(handleIno);
@@ -145,15 +122,8 @@ void TDirectoryHandleCache::ResetHandle(ui64 handleId)
         if (it == Handles.end()) {
             return;
         }
-        const auto& handle = it->second;
 
-        DecreaseStats(handle->GetStats(), /* openHandles */ 0);
-
-        handle->ResetContent();
-
-        IncreaseStats(handle->GetStats(), /* openHandles */ 0);
-
-        Stats->IncrementRewindCount();
+        it->second->ResetContent();
 
         if (Storage) {
             Storage->ResetHandle(handleId);
@@ -166,23 +136,8 @@ void TDirectoryHandleCache::AppendChunk(
     const std::shared_ptr<TDirectoryHandle>& handle,
     const TDirectoryHandleChunk& handleChunk)
 {
-    // Lock-free: the delta is taken from the chunk itself. A removed-handle
-    // race may briefly over-count, but it does not occur under the normal
-    // workflow, only during session reset or vhost destruction, where
-    // metrics are dropped on restart anyway. The impact is negligible.
-    IncreaseStats({handleChunk.GetSerializedSize(), 1}, /* openHandles */ 0);
-
     if (Storage) {
         Storage->UpdateHandle(handleId, *handle, handleChunk);
-    }
-}
-
-void TDirectoryHandleCache::RecordRead(const TReadContentResult& result)
-{
-    if (result.ChunkSwitched &&
-        result.HandleSize > ChunkSwitchStatsMinHandleSize)
-    {
-        Stats->IncrementChunkSwitchCount();
     }
 }
 
@@ -190,9 +145,9 @@ void TDirectoryHandleCache::Clear()
 {
     with_lock (Lock) {
         STORAGE_DEBUG("clear directory cache of size %lu", Handles.size());
-        DecreaseStats(SumDirectoryHandlesStats(Handles), Handles.size());
-        if (DirectoryEntryVersionCache) {
-            for (const auto& [_, handle]: Handles) {
+        for (const auto& [_, handle]: Handles) {
+            handle->DetachStats();
+            if (DirectoryEntryVersionCache) {
                 DirectoryEntryVersionCache->UnregisterHandle(handle->Index);
             }
         }
@@ -204,9 +159,9 @@ void TDirectoryHandleCache::Reset()
 {
     with_lock (Lock) {
         STORAGE_DEBUG("reset directory cache of size %lu", Handles.size());
-        DecreaseStats(SumDirectoryHandlesStats(Handles), Handles.size());
-        if (DirectoryEntryVersionCache) {
-            for (const auto& [_, handle]: Handles) {
+        for (const auto& [_, handle]: Handles) {
+            handle->DetachStats();
+            if (DirectoryEntryVersionCache) {
                 DirectoryEntryVersionCache->UnregisterHandle(handle->Index);
             }
         }
@@ -215,28 +170,6 @@ void TDirectoryHandleCache::Reset()
         if (Storage) {
             Storage->Clear();
         }
-    }
-}
-
-void TDirectoryHandleCache::IncreaseStats(
-    const TDirectoryHandleStats& stats,
-    size_t openHandles)
-{
-    Stats->ChangeCacheSize(static_cast<i64>(stats.SerializedSize));
-    Stats->ChangeChunkCount(static_cast<i64>(stats.ChunkCount));
-    if (openHandles != 0) {
-        Stats->ChangeOpenHandleCount(static_cast<i64>(openHandles));
-    }
-}
-
-void TDirectoryHandleCache::DecreaseStats(
-    const TDirectoryHandleStats& stats,
-    size_t openHandles)
-{
-    Stats->ChangeCacheSize(-static_cast<i64>(stats.SerializedSize));
-    Stats->ChangeChunkCount(-static_cast<i64>(stats.ChunkCount));
-    if (openHandles != 0) {
-        Stats->ChangeOpenHandleCount(-static_cast<i64>(openHandles));
     }
 }
 

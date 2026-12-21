@@ -2,11 +2,8 @@ Command {
   DefineHostConfig {
     HostConfigId: 1
     Drive {
-      Path: "data/pdisk-ssd.data"
+      Path: "/dev/ram0"
       Type: SSD
-    }
-    Drive {
-      Path: "data/pdisk-rot.data"
     }
   }
 }

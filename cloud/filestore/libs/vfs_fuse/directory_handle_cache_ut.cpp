@@ -60,15 +60,13 @@ ReadContent(TDirectoryHandle& handle, size_t size, size_t offset)
     return result.ExtractResult();
 }
 
-void ReadAndRecord(
-    TDirectoryHandleCache& cache,
+void ReadContentAndAssertHit(
     TDirectoryHandle& handle,
     size_t size,
     size_t offset)
 {
     const auto result = ReadContent(handle, size, offset);
     UNIT_ASSERT_EQUAL(EStatus::Hit, result.Status);
-    cache.RecordRead(result);
 }
 
 struct TDirectoryHandleCacheTestFixture: public NUnitTest::TBaseFixture
@@ -770,38 +768,48 @@ Y_UNIT_TEST_SUITE_F(TDirectoryHandleCacheTest, TDirectoryHandleCacheTestFixture)
         UNIT_ASSERT(chunkSwitchCount);
         UNIT_ASSERT_VALUES_EQUAL(0, chunkSwitchCount->Val());
 
-        ReadAndRecord(cache, *handle, 1024, 2048);
-        ReadAndRecord(cache, *handle, 1024, 2560);
+        ReadContentAndAssertHit(*handle, 1024, 2048);
+        ReadContentAndAssertHit(*handle, 1024, 2560);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(0, chunkSwitchCount->Val());
 
-        ReadAndRecord(cache, *handle, 1024, 256);
-        ReadAndRecord(cache, *handle, 1024, 512);
+        ReadContentAndAssertHit(*handle, 1024, 256);
+        ReadContentAndAssertHit(*handle, 1024, 512);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(1, chunkSwitchCount->Val());
 
-        ReadAndRecord(cache, *handle, 1024, 1024);
-        ReadAndRecord(cache, *handle, 1024, 2048);
+        ReadContentAndAssertHit(*handle, 1024, 1024);
+        ReadContentAndAssertHit(*handle, 1024, 2048);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(2, chunkSwitchCount->Val());
 
-        ReadAndRecord(cache, *handle, 1024, 256);
+        ReadContentAndAssertHit(*handle, 1024, 256);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(3, chunkSwitchCount->Val());
 
-        ReadAndRecord(cache, *handle, 1024, 2048);
+        ReadContentAndAssertHit(*handle, 1024, 2048);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(3, chunkSwitchCount->Val());
 
         handle->ResetContent();
         handle->UpdateContent(1024, 0, CreateContent(1024, 'x'), 1, {});
-        ReadAndRecord(cache, *handle, 1024, 256);
+        ReadContentAndAssertHit(*handle, 1024, 256);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(3, chunkSwitchCount->Val());
     }
 
     Y_UNIT_TEST(ShouldNotReportChunkSwitchOnFirstReadAfterRestore)
     {
+        auto timer = CreateWallClockTimer();
+        auto stats =
+            CreateDirectoryHandleStats(timer, nullptr /* storageStats */);
+
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        auto metricsRegistry = NMetrics::CreateMetricsRegistry({}, counters);
+        stats->RegisterCounters(
+            metricsRegistry,
+            NMetrics::CreateMetricsRegistryStub());
+
         TDirectoryHandle handle(42);
         for (ui64 i = 0; i < 3; ++i) {
             TDirectoryHandleChunk chunk{
@@ -812,11 +820,28 @@ Y_UNIT_TEST_SUITE_F(TDirectoryHandleCacheTest, TDirectoryHandleCacheTestFixture)
             };
             handle.ConsumeChunk(chunk, Log);
         }
+        handle.AttachStats(stats, ChunkSwitchStatsMinHandleSize);
 
-        UNIT_ASSERT(!ReadContent(handle, 1024, 256).ChunkSwitched);
-        UNIT_ASSERT(ReadContent(handle, 1024, 1024).ChunkSwitched);
-        UNIT_ASSERT(!ReadContent(handle, 1024, 2048).ChunkSwitched);
-        UNIT_ASSERT(ReadContent(handle, 1024, 256).ChunkSwitched);
+        metricsRegistry->Update(timer->Now());
+        auto chunkSwitchCount = counters->FindCounter("ChunkSwitchCount");
+        UNIT_ASSERT(chunkSwitchCount);
+        UNIT_ASSERT_VALUES_EQUAL(0, chunkSwitchCount->Val());
+
+        ReadContent(handle, 1024, 256);
+        metricsRegistry->Update(timer->Now());
+        UNIT_ASSERT_VALUES_EQUAL(0, chunkSwitchCount->Val());
+
+        ReadContent(handle, 1024, 1024);
+        metricsRegistry->Update(timer->Now());
+        UNIT_ASSERT_VALUES_EQUAL(1, chunkSwitchCount->Val());
+
+        ReadContent(handle, 1024, 2048);
+        metricsRegistry->Update(timer->Now());
+        UNIT_ASSERT_VALUES_EQUAL(1, chunkSwitchCount->Val());
+
+        ReadContent(handle, 1024, 256);
+        metricsRegistry->Update(timer->Now());
+        UNIT_ASSERT_VALUES_EQUAL(2, chunkSwitchCount->Val());
     }
 
     Y_UNIT_TEST(ShouldRecordReadStatsOnlyForHandlesOverThreshold)
@@ -859,7 +884,7 @@ Y_UNIT_TEST_SUITE_F(TDirectoryHandleCacheTest, TDirectoryHandleCacheTestFixture)
         auto chunkSwitchCount = counters->FindCounter("ChunkSwitchCount");
         UNIT_ASSERT(chunkSwitchCount);
 
-        ReadAndRecord(cache, *handle, 1024, 256);
+        ReadContentAndAssertHit(*handle, 1024, 256);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(0, chunkSwitchCount->Val());
 
@@ -875,7 +900,7 @@ Y_UNIT_TEST_SUITE_F(TDirectoryHandleCacheTest, TDirectoryHandleCacheTestFixture)
             handle->GetStats().SerializedSize,
             chunkSwitchStatsMinHandleSize);
 
-        ReadAndRecord(cache, *handle, 1024, 256);
+        ReadContentAndAssertHit(*handle, 1024, 256);
         metricsRegistry->Update(timer->Now());
         UNIT_ASSERT_VALUES_EQUAL(1, chunkSwitchCount->Val());
     }

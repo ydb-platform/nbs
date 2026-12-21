@@ -6,10 +6,6 @@ CreateTenantRequest {
         unit_kind: "ssd"
         count: 1
       }
-      storage_units {
-        unit_kind: "rot"
-        count: 1
-      }
     }
   }
 }
