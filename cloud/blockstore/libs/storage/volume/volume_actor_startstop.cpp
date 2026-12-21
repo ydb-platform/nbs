@@ -587,17 +587,14 @@ void TVolumeActor::DisableTidyUpPartitionMode(const TActorContext& ctx)
     }
 
     TidyUpPartitionMode = false;
-    if (PartitionsStartedReason == EPartitionsStartedReason::STARTED_FOR_GC) {
-        PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_USE;
-    }
-    for (const auto& partition: State->GetPartitions()) {
-        if (const auto actorId = partition.GetTopActorId()) {
-            NCloud::Send(
-                ctx,
-                actorId,
-                std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(false));
-        }
-    }
+    const auto oldState = State->GetPartitionsState();
+
+    // Keep the mount pipe alive while restarting the partitions for use.
+    StopPartitions(ctx, {});
+    State->SetPartitionsState(TPartitionInfo::UNKNOWN);
+    State->UpdatePartitionsState();
+    OnPartitionStateChanged(ctx, oldState);
+    StartPartitionsForUse(ctx);
 }
 
 void TVolumeActor::StartPartitionsForUse(const TActorContext& ctx)
@@ -914,6 +911,7 @@ void TVolumeActor::HandleBootExternalResponse(
     auto siblingCount = State->GetPartitions().size();
     auto selfId = SelfId();
     auto volumeTabletId = TabletID();
+    const bool tidyUpPartitionMode = TidyUpPartitionMode;
 
     auto factory = [=](
                        const TActorId& owner,
@@ -937,7 +935,7 @@ void TVolumeActor::HandleBootExternalResponse(
                        siblingCount,
                        selfId,
                        volumeTabletId,
-                       false)
+                       tidyUpPartitionMode)
                 .release();
         } else {
             return NPartition2::CreatePartitionTablet(
@@ -1056,15 +1054,6 @@ void TVolumeActor::HandleTabletStatus(
                     msg->TabletId);
             }
 
-            // Partitions start with tidy-up mode off. Apply the current mode
-            // now that the partition actor is available.
-            if (IsTidyUpPartitionModeAllowed()) {
-                NCloud::Send(
-                    ctx,
-                    msg->TabletUser,
-                    std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(
-                        TidyUpPartitionMode));
-            }
             break;
         }
         case TEvBootstrapper::STOPPED: {

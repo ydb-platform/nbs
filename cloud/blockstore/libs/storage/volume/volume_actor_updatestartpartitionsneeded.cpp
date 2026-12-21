@@ -108,7 +108,7 @@ void TVolumeActor::HandleTidyUpCompleted(
         LogTitle.GetWithTime().c_str(),
         partitionTabletId);
 
-    if (State->ShouldStartPartitionsForGc(ctx.Now())) {
+    if (TidyUpPartitionMode && State->ShouldStartPartitionsForGc(ctx.Now())) {
         auto requestInfo = CreateRequestInfo(
             ev->Sender,
             ev->Cookie,
