@@ -43,6 +43,7 @@ PEERDIR(
     cloud/storage/core/libs/common
     cloud/storage/core/libs/diagnostics
 
+    library/cpp/blockcodecs
     library/cpp/lwtrace
     library/cpp/threading/future
     library/cpp/threading/future/subscription

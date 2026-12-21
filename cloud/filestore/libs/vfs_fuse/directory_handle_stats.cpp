@@ -12,6 +12,7 @@ TDirectoryHandleModuleStats::TDirectoryHandleModuleStats(
     ITimerPtr timer,
     IDirectoryHandleStorageStatsPtr storageStats)
     : CacheSize(timer)
+    , UncompressedCacheSize(timer)
     , ChunkCount(timer)
     , OpenHandleCount(timer)
     , EntryVersionCacheEntryCount(timer)
@@ -32,6 +33,10 @@ void TDirectoryHandleModuleStats::RegisterCounters(
     localMetricsRegistry->Register(
         {NMetrics::CreateSensor("MaxCacheSize")},
         NMetrics::CreateMetric([self] { return self->CacheSize.GetValue(); }));
+    localMetricsRegistry->Register(
+        {NMetrics::CreateSensor("MaxUncompressedCacheSize")},
+        NMetrics::CreateMetric(
+            [self] { return self->UncompressedCacheSize.GetValue(); }));
     localMetricsRegistry->Register(
         {NMetrics::CreateSensor("MaxChunkCount")},
         NMetrics::CreateMetric([self] { return self->ChunkCount.GetValue(); }));
@@ -66,6 +71,11 @@ void TDirectoryHandleModuleStats::ChangeCacheSize(i64 delta)
     CacheSize.Change(delta);
 }
 
+void TDirectoryHandleModuleStats::ChangeUncompressedCacheSize(i64 delta)
+{
+    UncompressedCacheSize.Change(delta);
+}
+
 void TDirectoryHandleModuleStats::ChangeChunkCount(i64 delta)
 {
     ChunkCount.Change(delta);
@@ -96,6 +106,7 @@ void TDirectoryHandleModuleStats::UpdateStats(TInstant now)
     Y_UNUSED(now);
 
     CacheSize.UpdateMax();
+    UncompressedCacheSize.UpdateMax();
     ChunkCount.UpdateMax();
     OpenHandleCount.UpdateMax();
     EntryVersionCacheEntryCount.UpdateMax();
