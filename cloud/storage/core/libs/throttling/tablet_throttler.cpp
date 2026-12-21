@@ -171,14 +171,15 @@ public:
             }
         }
 
-        if (rejected) {
-            return ETabletThrottlerStatus::REJECTED;
-        }
-
         TDuration delay = TDuration::Zero();
         if (PostponedQueueFlushInProgress) {
             delay = callContext->Advance(GetCycleCount());
         }
+
+        if (rejected) {
+            return ETabletThrottlerStatus::REJECTED;
+        }
+
         Logger.LogRequestAdvanced(
             ctx,
             *callContext,
