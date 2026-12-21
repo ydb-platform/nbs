@@ -55,7 +55,7 @@ private:
     TInstant RequestSent;
     TInstant ResponseReceived;
     std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
-    TStorageStatusFlags StorageStatusFlags;
+    TStorageStatusFlags BlobStorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
     TVector<ui32> BlockChecksums;
 
@@ -235,7 +235,7 @@ void TWriteBlobActor::NotifyCompleted(
         std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobCompleted>(
             response.GetError(),
             Request->BlobId,
-            StorageStatusFlags,
+            BlobStorageStatusFlags,
             ApproximateFreeSpaceShare,
             ResponseReceived - RequestSent,
             BSGroupOperationId);
@@ -309,7 +309,7 @@ void TWriteBlobActor::HandlePutResult(
 
     RequestInfo->CallContext->LWOrbit = std::move(msg->Orbit);
 
-    StorageStatusFlags = msg->StatusFlags;
+    BlobStorageStatusFlags = msg->StatusFlags;
     ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     if (msg->Status != NKikimrProto::OK) {
@@ -460,7 +460,7 @@ void TIOCompanion::HandleWriteBlobCompleted(
 
     Client.ProcessStorageStatusFlags(
         ctx,
-        msg->StorageStatusFlags,
+        msg->BlobStorageStatusFlags,
         channel,
         msg->BlobId.Generation(),
         msg->ApproximateFreeSpaceShare);
@@ -476,7 +476,7 @@ void TIOCompanion::HandleWriteBlobCompleted(
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
             WriteBlobErrors.RegisterError(
                 msg->BlobStorageStatus,
-                msg->StorageStatusFlags,
+                msg->BlobStorageStatusFlags,
                 Config->GetMaxWriteBlobErrorsBeforeSuicide()))
         {
             ReportTabletBSFailure(

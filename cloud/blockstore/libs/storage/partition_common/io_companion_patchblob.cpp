@@ -45,7 +45,7 @@ private:
     TInstant RequestSent;
     TInstant ResponseReceived;
     std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
-    TStorageStatusFlags StorageStatusFlags;
+    TStorageStatusFlags BlobStorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
 
     ui32 OriginalGroupId = 0;
@@ -172,7 +172,7 @@ void TPatchBlobActor::NotifyCompleted(
             response.GetError());
     request->OriginalBlobId = Request->OriginalBlobId;
     request->PatchedBlobId = Request->PatchedBlobId;
-    request->StorageStatusFlags = StorageStatusFlags;
+    request->BlobStorageStatusFlags = BlobStorageStatusFlags;
     request->ApproximateFreeSpaceShare = ApproximateFreeSpaceShare;
     request->RequestTime = ResponseReceived - RequestSent;
     request->BSGroupOperationId = BSGroupOperationId;
@@ -244,7 +244,7 @@ void TPatchBlobActor::HandlePatchResult(
 
     const auto* msg = ev->Get();
 
-    StorageStatusFlags = msg->StatusFlags;
+    BlobStorageStatusFlags = msg->StatusFlags;
     ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     if (msg->Status != NKikimrProto::OK) {
@@ -371,7 +371,7 @@ void TIOCompanion::HandlePatchBlobCompleted(
 
     Client.ProcessStorageStatusFlags(
         ctx,
-        msg->StorageStatusFlags,
+        msg->BlobStorageStatusFlags,
         patchedChannel,
         msg->PatchedBlobId.Generation(),
         msg->ApproximateFreeSpaceShare);
@@ -387,7 +387,7 @@ void TIOCompanion::HandlePatchBlobCompleted(
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
             PatchBlobErrors.RegisterError(
                 msg->BlobStorageStatus,
-                msg->StorageStatusFlags,
+                msg->BlobStorageStatusFlags,
                 Config->GetMaxPatchBlobErrorsBeforeSuicide()))
         {
             ReportTabletBSFailure(

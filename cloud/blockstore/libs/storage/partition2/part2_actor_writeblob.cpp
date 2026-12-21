@@ -41,7 +41,7 @@ private:
 
     TInstant RequestSent;
     TInstant ResponseReceived;
-    TStorageStatusFlags StorageStatusFlags;
+    TStorageStatusFlags BlobStorageStatusFlags;
     double ApproximateFreeSpaceShare = 0;
 
 public:
@@ -170,7 +170,7 @@ void TWriteBlobActor::NotifyCompleted(
     auto request = std::make_unique<TEvPartitionPrivate::TEvWriteBlobCompleted>(
         error);
     request->BlobId = Request->BlobId;
-    request->StorageStatusFlags = StorageStatusFlags;
+    request->BlobStorageStatusFlags = BlobStorageStatusFlags;
     request->ApproximateFreeSpaceShare = ApproximateFreeSpaceShare;
     request->RequestTime = ResponseReceived - RequestSent;
 
@@ -222,7 +222,7 @@ void TWriteBlobActor::HandlePutResult(
 
     RequestInfo->CallContext->LWOrbit = std::move(msg->Orbit);
 
-    StorageStatusFlags = msg->StatusFlags;
+    BlobStorageStatusFlags = msg->StatusFlags;
     ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     if (msg->Status != NKikimrProto::OK) {
@@ -349,15 +349,15 @@ void TPartitionActor::HandleWriteBlobCompleted(
     const auto yellowStopFlag =
         NKikimrBlobStorage::EStatusFlags::StatusDiskSpaceYellowStop;
 
-    if (msg->StorageStatusFlags.Check(isValidFlag)) {
-        const auto permissions = StorageStatusFlags2ChannelPermissions(
-            msg->StorageStatusFlags);
+    if (msg->BlobStorageStatusFlags.Check(isValidFlag)) {
+        const auto permissions =
+            StorageStatusFlags2ChannelPermissions(msg->BlobStorageStatusFlags);
         UpdateChannelPermissions(ctx, channel, permissions);
         State->UpdateChannelFreeSpaceShare(
             channel,
             msg->ApproximateFreeSpaceShare);
 
-        if (msg->StorageStatusFlags.Check(yellowStopFlag)) {
+        if (msg->BlobStorageStatusFlags.Check(yellowStopFlag)) {
             LOG_WARN(ctx, TBlockStoreComponents::PARTITION,
                 "[%lu] Yellow stop flag received for channel %u and group %u",
                 TabletID(),
@@ -366,7 +366,7 @@ void TPartitionActor::HandleWriteBlobCompleted(
 
             ScheduleYellowStateUpdate(ctx);
             ReassignChannelsIfNeeded(ctx);
-        } else if (msg->StorageStatusFlags.Check(yellowMoveFlag)) {
+        } else if (msg->BlobStorageStatusFlags.Check(yellowMoveFlag)) {
             LOG_WARN(ctx, TBlockStoreComponents::PARTITION,
                 "[%lu] Yellow move flag received for channel %u and group %u",
                 TabletID(),

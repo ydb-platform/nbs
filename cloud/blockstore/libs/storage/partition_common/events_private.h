@@ -331,7 +331,7 @@ struct TEvPartitionCommonPrivate
     struct TWriteBlobCompleted
     {
         TPartialBlobId BlobId;
-        NKikimr::TStorageStatusFlags StorageStatusFlags;
+        NKikimr::TStorageStatusFlags BlobStorageStatusFlags;
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
@@ -341,13 +341,13 @@ struct TEvPartitionCommonPrivate
         TWriteBlobCompleted() = default;
 
         TWriteBlobCompleted(
-                const TPartialBlobId& blobId,
-                NKikimr::TStorageStatusFlags storageStatusFlags,
-                double approximateFreeSpaceShare,
-                TDuration requestTime,
-                ui64 bsGroupOperationId)
+            const TPartialBlobId& blobId,
+            NKikimr::TStorageStatusFlags blobStorageStatusFlags,
+            double approximateFreeSpaceShare,
+            TDuration requestTime,
+            ui64 bsGroupOperationId)
             : BlobId(blobId)
-            , StorageStatusFlags(storageStatusFlags)
+            , BlobStorageStatusFlags(blobStorageStatusFlags)
             , ApproximateFreeSpaceShare(approximateFreeSpaceShare)
             , RequestTime(requestTime)
             , BSGroupOperationId(bsGroupOperationId)
@@ -398,7 +398,7 @@ struct TEvPartitionCommonPrivate
     {
         TPartialBlobId OriginalBlobId;
         TPartialBlobId PatchedBlobId;
-        NKikimr::TStorageStatusFlags StorageStatusFlags;
+        NKikimr::TStorageStatusFlags BlobStorageStatusFlags;
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
@@ -408,14 +408,14 @@ struct TEvPartitionCommonPrivate
         TPatchBlobCompleted() = default;
 
         TPatchBlobCompleted(
-                const TPartialBlobId& originalBlobId,
-                const TPartialBlobId& patchedBlobId,
-                NKikimr::TStorageStatusFlags storageStatusFlags,
-                double approximateFreeSpaceShare,
-                TDuration requestTime)
+            const TPartialBlobId& originalBlobId,
+            const TPartialBlobId& patchedBlobId,
+            NKikimr::TStorageStatusFlags blobStorageStatusFlags,
+            double approximateFreeSpaceShare,
+            TDuration requestTime)
             : OriginalBlobId(originalBlobId)
             , PatchedBlobId(patchedBlobId)
-            , StorageStatusFlags(storageStatusFlags)
+            , BlobStorageStatusFlags(blobStorageStatusFlags)
             , ApproximateFreeSpaceShare(approximateFreeSpaceShare)
             , RequestTime(requestTime)
         {}

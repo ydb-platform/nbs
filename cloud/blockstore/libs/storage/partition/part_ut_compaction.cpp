@@ -1569,7 +1569,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         UNIT_ASSERT(HasError(msg->GetError()));
                         UNIT_ASSERT_VALUES_EQUAL(
                             statusFlags,
-                            msg->StorageStatusFlags.Raw);
+                            msg->BlobStorageStatusFlags.Raw);
                         UNIT_ASSERT_VALUES_EQUAL(
                             freeSpaceShare,
                             msg->ApproximateFreeSpaceShare);
