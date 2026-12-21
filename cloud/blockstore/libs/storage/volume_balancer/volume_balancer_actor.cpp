@@ -223,7 +223,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
         State->UpdateVolumeStats(
             std::move(msg->VolumeStats),
             statusMap,
-            *CpuWaitCounter,
+            cpuLack,
             ctx.Now());
 
         if (State->IsPushSuppressed()) {
