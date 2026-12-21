@@ -1,4 +1,5 @@
 import json
+import os
 import requests
 import socket
 import time
@@ -140,7 +141,10 @@ def start_nbs(
         name='nbs-server',
         ydb_ssl_port=None,
         extra_params=()):
-    exe_path = yatest_common.binary_path("cloud/blockstore/apps/server/nbsd")
+    # NBS_SERVER_BINARY lets another build of the server run the same tests
+    exe_path = yatest_common.binary_path(os.environ.get(
+        "NBS_SERVER_BINARY",
+        "cloud/blockstore/apps/server/nbsd"))
 
     cwd = get_unique_path_for_current_test(
         output_path=yatest_common.output_path(),
