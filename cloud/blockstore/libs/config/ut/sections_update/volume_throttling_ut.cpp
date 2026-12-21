@@ -58,7 +58,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
 
         // Check that runtime updates put dynamic rules first and do not inherit
         // coefficients omitted from a replacement.
-        const auto startup = MergeBlockstoreConfigSources(staticConfig, {});
+        const auto startup = MergeBlockstoreConfigProtos(staticConfig, {});
         NProto::TBlockstoreConfig runtime;
         const auto diagnostics = PrepareRuntimeBlockstoreConfig(
             staticConfig,
@@ -78,7 +78,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
         // Check that repeated updates do not duplicate rules and an empty
         // dynamic list restores the static rules.
         const auto repeated =
-            MergeBlockstoreConfigSources(staticConfig, dynamicConfig);
+            MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
         UNIT_ASSERT_VALUES_EQUAL(
             runtime.GetVolumeThrottling().SerializeAsString(),
             repeated.GetVolumeThrottling().SerializeAsString());
@@ -120,7 +120,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
             ->AddRules()
             ->MutableDisks()
             ->AddDiskIds("unknown");
-        const auto startup = MergeBlockstoreConfigSources(staticConfig, {});
+        const auto startup = MergeBlockstoreConfigProtos(staticConfig, {});
         NProto::TBlockstoreConfig runtime;
         PrepareRuntimeBlockstoreConfig(
             staticConfig,
@@ -237,7 +237,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
                 yaml);
 
             // Preserve explicit default values while omitting deletion rules.
-            const auto merged = MergeBlockstoreConfigSources({}, config);
+            const auto merged = MergeBlockstoreConfigProtos({}, config);
             UNIT_ASSERT_VALUES_EQUAL(
                 expectedRules,
                 merged.GetVolumeThrottling().RulesSize());

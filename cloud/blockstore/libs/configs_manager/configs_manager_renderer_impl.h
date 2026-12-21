@@ -13,7 +13,8 @@ Internal helpers shared by the renderer and its unit tests.
 namespace NCloud::NBlockStore::NPrivate {
 
 // Build every configuration section for the Effective column, including live
-// ICB overrides from the StorageConfig effective proto.
+// ICB overrides. Read Storage and Features from one consistent configuration
+// of the live TStorageConfig.
 NProto::TBlockstoreConfig BuildEffectiveConfig(
     const IBlockstoreConfig& currentConfig);
 

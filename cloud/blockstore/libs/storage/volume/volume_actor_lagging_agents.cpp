@@ -20,11 +20,13 @@ LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 
 bool TVolumeActor::LaggingDevicesAreAllowed() const
 {
+    const auto config = Config->GetConsistentConfig();
+
     switch (State->GetConfig().GetStorageMediaKind()) {
         case NProto::STORAGE_MEDIA_SSD_MIRROR2: {
             const auto& partConfig = State->GetConfig();
-            return Config->GetLaggingDevicesForMirror2DisksEnabled() ||
-                   Config->IsLaggingDevicesForMirror2DisksFeatureEnabled(
+            return config->GetLaggingDevicesForMirror2DisksEnabled() ||
+                   config->IsLaggingDevicesForMirror2DisksFeatureEnabled(
                        partConfig.GetCloudId(),
                        partConfig.GetFolderId(),
                        partConfig.GetDiskId());
@@ -32,8 +34,8 @@ bool TVolumeActor::LaggingDevicesAreAllowed() const
 
         case NProto::STORAGE_MEDIA_SSD_MIRROR3: {
             const auto& partConfig = State->GetConfig();
-            return Config->GetLaggingDevicesForMirror3DisksEnabled() ||
-                   Config->IsLaggingDevicesForMirror3DisksFeatureEnabled(
+            return config->GetLaggingDevicesForMirror3DisksEnabled() ||
+                   config->IsLaggingDevicesForMirror3DisksFeatureEnabled(
                        partConfig.GetCloudId(),
                        partConfig.GetFolderId(),
                        partConfig.GetDiskId());
