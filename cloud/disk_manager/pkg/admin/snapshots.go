@@ -649,6 +649,7 @@ func newSnapshotsCmd(
 		newGetSnapshotCmd(clientConfig, serverConfig),
 		newListSnapshotsCmd(clientConfig, serverConfig),
 		newBackupSnapshotCmd(clientConfig, serverConfig),
+		newRestoreSnapshotMetadataCmd(clientConfig, serverConfig),
 		newCreateSnapshotCmd(clientConfig),
 		newDeleteSnapshotCmd(clientConfig),
 		newExportSnapshotCmd(clientConfig, serverConfig),

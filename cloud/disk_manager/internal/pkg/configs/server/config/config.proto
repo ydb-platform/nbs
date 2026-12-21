@@ -143,4 +143,5 @@ message ServerConfig {
     optional string ProxyOverlayDiskIdPrefix = 23 [default = "proxy-"];
     optional DisabledZonesConfig DisabledZonesConfig = 25;
     optional ExportConfig ExportConfig = 24;
+    repeated backup.ReadOnlySnapshotStorageBackupConfig ReadOnlySnapshotStorageBackupConfigs = 26;
 }

@@ -37,4 +37,7 @@ message ImagesConfig {
     optional string CollectBackupQueueMetricsTaskScheduleInterval = 16 [default = "10m"];
     // How often the running metrics task reads the image backup queue.
     optional string BackupQueueMetricsCollectionInterval = 17 [default = "1m"];
+    // Positive limits for restoring missing metadata from backup S3.
+    optional uint32 RestoreMetadataWorkerCount = 18 [default = 50];
+    optional uint32 RestoreMetadataBatchSize = 19 [default = 1000];
 }

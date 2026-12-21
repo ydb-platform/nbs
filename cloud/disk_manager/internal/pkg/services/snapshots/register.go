@@ -29,6 +29,7 @@ func RegisterForExecution(
 	backupS3 *backup.S3,
 	snapshotsWithoutDiskKeyPrefix string,
 	backupMetricsRegistry metrics.Registry,
+	restorationBackpuS3s []*backup.S3,
 	exportConfigs ...*server_config.ExportConfig,
 ) error {
 
@@ -78,6 +79,29 @@ func RegisterForExecution(
 	})
 	if err != nil {
 		return err
+	}
+
+	readers := make([]backup.SnapshotMetadataReader, 0,
+		len(restorationBackpuS3s),
+	)
+	for _, reader := range restorationBackpuS3s {
+		readers = append(readers, reader)
+	}
+	if len(readers) != 0 {
+		err = taskRegistry.RegisterForExecution(
+			"snapshots.RestoreSnapshotMetadata",
+			func() tasks.Task {
+				return &restoreSnapshotMetadataTask{
+					storage:     storage,
+					backupS3s:   readers,
+					workerCount: int(config.GetRestoreMetadataWorkerCount()),
+					batchSize:   int(config.GetRestoreMetadataBatchSize()),
+				}
+			},
+		)
+		if err != nil {
+			return err
+		}
 	}
 
 	if backupS3 != nil {

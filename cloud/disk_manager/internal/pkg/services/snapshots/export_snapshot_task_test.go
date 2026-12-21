@@ -235,6 +235,7 @@ func TestSnapshotExportRegistrationRequiresConfig(t *testing.T) {
 			nil, // backupS3
 			"",  // snapshotsWithoutDiskKeyPrefix
 			nil, // backupMetricsRegistry
+			nil, // restoration backup sources
 			exportConfig,
 		)
 		require.NoError(t, err)

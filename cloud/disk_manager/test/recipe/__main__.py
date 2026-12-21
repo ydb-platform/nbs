@@ -77,6 +77,7 @@ def parse_args(args):
         type=str,
         default="",
     )
+    parser.add_argument("--backup-s3", action="store_true", default=False)
     parser.add_argument("--s3-quota", action='append', default=[])
     parser.add_argument(
         "--regular-filesystem-scrubbing-config",
@@ -386,6 +387,8 @@ def start(argv):
             is_dataplane=False,
             disk_manager_binary_path=disk_manager_binary_path,
             with_nemesis=args.nemesis,
+            backup_s3_port=s3.port if args.backup_s3 else None,
+            backup_s3_credentials_file=s3_credentials_file,
             nfs_port=nfs.secure_port,
             nfs2_port=nfs2.secure_port,
             nfs3_port=nfs3.secure_port,
@@ -433,6 +436,8 @@ def start(argv):
             is_dataplane=True,
             disk_manager_binary_path=disk_manager_binary_path,
             with_nemesis=args.nemesis,
+            backup_s3_port=s3.port if args.backup_s3 else None,
+            backup_s3_credentials_file=s3_credentials_file,
             nfs_port=nfs.secure_port,
             nfs2_port=nfs2.secure_port,
             nfs3_port=nfs3.secure_port,
