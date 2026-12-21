@@ -1822,6 +1822,12 @@ void TServer::Stop()
     }
 
     for (auto& poller: CompletionPollers) {
+        for (const auto& session: *poller->GetSessions()) {
+            session->Stop();
+        }
+    }
+
+    for (auto& poller: CompletionPollers) {
         poller->Stop();
     }
 
