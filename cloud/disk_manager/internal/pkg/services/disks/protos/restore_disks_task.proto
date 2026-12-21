@@ -16,10 +16,16 @@ message RestoreDisksTaskState {
     repeated string FailedDiskIds = 2;
     string LastDiskId = 3;
     bool FailedDiskIdsTruncated = 4;
+    repeated string UnresolvedBaseDiskIds = 5;
+    bool UnresolvedBaseDiskIdsTruncated = 6;
+    bool PoolsRestored = 7;
+    string LastBaseDiskId = 8;
 }
 
 message RestoreDisksResponse {
     uint64 Restored = 1;
     repeated string FailedDiskIds = 2;
     bool FailedDiskIdsTruncated = 3;
+    repeated string UnresolvedBaseDiskIds = 4;
+    bool UnresolvedBaseDiskIdsTruncated = 5;
 }

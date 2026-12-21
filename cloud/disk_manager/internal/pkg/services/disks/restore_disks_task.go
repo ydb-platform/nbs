@@ -18,6 +18,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos"
+	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -26,6 +28,7 @@ import (
 type restoreDisksTask struct {
 	restoreConfig  *config.DisksRestoreConfig
 	storage        resources.Storage
+	poolStorage    pool_storage.Storage
 	nbsFactory     nbs.Factory
 	disabledZones  *common.DisabledZones
 	basePrefix     string
@@ -36,15 +39,19 @@ type restoreDisksTask struct {
 	request        *protos.RestoreDisksRequest
 	state          *protos.RestoreDisksTaskState
 	failedIDs      map[string]struct{}
+	unresolvedIDs  map[string]struct{}
 
 	cellsConfig *cells_config.CellsConfig
 }
 
 // Inventory is rebuilt on each run; task state records progress cursors.
 type recoveryInventory struct {
-	diskIDs       []string
-	descriptions  map[string]nbs.DiskParams
-	systemDiskIDs map[string]bool
+	diskIDs                   []string
+	diskIDsExistingInDatabase map[string]bool
+	undescribedDiskIDs        []string
+	baseDiskIDs               map[string]bool
+	descriptions              map[string]nbs.DiskParams
+	systemDiskIDs             map[string]bool
 }
 
 type diskDescription struct {
@@ -81,9 +88,23 @@ func (t *restoreDisksTask) initReportedIDs() {
 		t.failedIDs[id] = struct{}{}
 	}
 
+	t.unresolvedIDs = make(
+		map[string]struct{},
+		len(t.state.UnresolvedBaseDiskIds),
+	)
+	for _, baseDiskID := range t.state.UnresolvedBaseDiskIds {
+		t.unresolvedIDs[baseDiskID] = struct{}{}
+	}
+
 	if len(t.state.FailedDiskIds) > maxReportedIDs {
 		t.state.FailedDiskIds = t.state.FailedDiskIds[:maxReportedIDs]
 		t.state.FailedDiskIdsTruncated = true
+	}
+
+	if len(t.state.UnresolvedBaseDiskIds) > maxReportedIDs {
+		t.state.UnresolvedBaseDiskIds =
+			t.state.UnresolvedBaseDiskIds[:maxReportedIDs]
+		t.state.UnresolvedBaseDiskIdsTruncated = true
 	}
 }
 
@@ -92,10 +113,13 @@ func (t *restoreDisksTask) GetMetadata(context.Context) (proto.Message, error) {
 }
 
 func (t *restoreDisksTask) GetResponse() proto.Message {
+	unresolvedTruncated := t.state.GetUnresolvedBaseDiskIdsTruncated()
 	return &protos.RestoreDisksResponse{
-		Restored:               t.state.GetRestored(),
-		FailedDiskIds:          t.state.GetFailedDiskIds(),
-		FailedDiskIdsTruncated: t.state.GetFailedDiskIdsTruncated(),
+		Restored:                       t.state.GetRestored(),
+		FailedDiskIds:                  t.state.GetFailedDiskIds(),
+		UnresolvedBaseDiskIds:          t.state.GetUnresolvedBaseDiskIds(),
+		FailedDiskIdsTruncated:         t.state.GetFailedDiskIdsTruncated(),
+		UnresolvedBaseDiskIdsTruncated: unresolvedTruncated,
 	}
 }
 
@@ -104,7 +128,7 @@ func (t *restoreDisksTask) Cancel(
 	tasks.ExecutionContext,
 ) error {
 
-	// Retain restored disk metadata on cancellation.
+	// Retain restored disk metadata and slots on cancellation.
 	return nil
 }
 
@@ -124,6 +148,32 @@ func (t *restoreDisksTask) failed(ctx context.Context, id string, err error) {
 	t.state.FailedDiskIds = ids
 	t.state.FailedDiskIdsTruncated =
 		t.state.FailedDiskIdsTruncated || truncated
+}
+
+func (t *restoreDisksTask) unresolved(
+	ctx context.Context,
+	baseDiskID, reason string,
+) {
+
+	logging.Warn(
+		ctx,
+		"RestoreDisks preserving base cell=%q disk=%q: %v",
+		t.request.CellId,
+		baseDiskID,
+		reason,
+	)
+	if t.unresolvedIDs == nil {
+		t.initReportedIDs()
+	}
+
+	ids, truncated := t.appendReportedID(
+		t.state.UnresolvedBaseDiskIds,
+		t.unresolvedIDs,
+		baseDiskID,
+	)
+	t.state.UnresolvedBaseDiskIds = ids
+	t.state.UnresolvedBaseDiskIdsTruncated =
+		t.state.UnresolvedBaseDiskIdsTruncated || truncated
 }
 
 // Each worker describes one volume at a time. Results and diagnostic state are
@@ -151,17 +201,16 @@ func (t *restoreDisksTask) describeDisks(
 	}
 
 	sort.Strings(ids)
-	diskIDs := ids[:0]
-	for _, id := range ids {
-		if !existing[id] {
-			diskIDs = append(diskIDs, id)
-		}
-	}
+	diskIDs := ids
+
+	descriptions := make(map[string]nbs.DiskParams, len(diskIDs))
 
 	inventory := &recoveryInventory{
-		diskIDs:       diskIDs,
-		descriptions:  make(map[string]nbs.DiskParams, len(diskIDs)),
-		systemDiskIDs: make(map[string]bool),
+		diskIDs:                   diskIDs,
+		diskIDsExistingInDatabase: existing,
+		baseDiskIDs:               make(map[string]bool),
+		descriptions:              descriptions,
+		systemDiskIDs:             make(map[string]bool),
 	}
 
 	jobs := make(chan string)
@@ -207,6 +256,10 @@ func (t *restoreDisksTask) describeDisks(
 	}()
 	for result := range results {
 		if result.err != nil {
+			inventory.undescribedDiskIDs = append(
+				inventory.undescribedDiskIDs,
+				result.id,
+			)
 			t.failed(ctx, result.id, result.err)
 			continue
 		}
@@ -216,6 +269,25 @@ func (t *restoreDisksTask) describeDisks(
 
 	if err = ctx.Err(); err != nil {
 		return nil, err
+	}
+
+	if len(inventory.undescribedDiskIDs) != 0 {
+		sort.Strings(inventory.undescribedDiskIDs)
+		undescribedDiskIDs := inventory.undescribedDiskIDs
+		limit := int(t.restoreConfig.GetMaxReportedIDs())
+		if len(undescribedDiskIDs) > limit {
+			undescribedDiskIDs = undescribedDiskIDs[:limit]
+		}
+
+		omitted := len(inventory.undescribedDiskIDs) - len(undescribedDiskIDs)
+		logging.Warn(
+			ctx,
+			"RestoreDisks cell=%q: failed to describe disks %q (omitted=%d); "+
+				"base disks might have missing slots",
+			t.request.CellId,
+			undescribedDiskIDs,
+			omitted,
+		)
 	}
 
 	for _, id := range diskIDs {
@@ -234,9 +306,24 @@ func (t *restoreDisksTask) describeDisks(
 			)
 		}
 
+		if t.isBaseDiskID(id) {
+			inventory.baseDiskIDs[id] = true
+		}
+
 		if p.IsSystem || t.isBaseDiskID(id) || isProxy {
 			inventory.systemDiskIDs[id] = true
 		}
+	}
+
+	// Referenced IDs identify legacy bases even without a service marker.
+	for id, p := range inventory.descriptions {
+		if !inventory.systemDiskIDs[id] && p.BaseDiskID != "" {
+			inventory.baseDiskIDs[p.BaseDiskID] = true
+		}
+	}
+
+	for baseDiskID := range inventory.baseDiskIDs {
+		inventory.systemDiskIDs[baseDiskID] = true
 	}
 
 	return inventory, nil
@@ -273,6 +360,169 @@ func isUUIDv4(id string) bool {
 func validDiskSize(p nbs.DiskParams) bool {
 	return p.BlockSize != 0 &&
 		p.BlocksCount <= math.MaxUint64/uint64(p.BlockSize)
+}
+
+func (t *restoreDisksTask) restorePools(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	client nbs.Client,
+	inventory *recoveryInventory,
+) error {
+
+	slotsByBaseDiskID := make(map[string][]pool_storage.RestoredBaseDiskSlot)
+	unsafeBaseDiskIDs := make(map[string]bool)
+	for _, id := range inventory.diskIDs {
+		p, ok := inventory.descriptions[id]
+		if !ok || p.BaseDiskID == "" {
+			continue
+		}
+
+		if inventory.systemDiskIDs[id] || !validDiskSize(p) {
+			unsafeBaseDiskIDs[p.BaseDiskID] = true
+			continue
+		}
+
+		base, ok := inventory.descriptions[p.BaseDiskID]
+		if !ok || !validDiskSize(base) || p.BaseDiskCheckpointID == "" {
+			unsafeBaseDiskIDs[p.BaseDiskID] = true
+			continue
+		}
+
+		slotsByBaseDiskID[p.BaseDiskID] = append(
+			slotsByBaseDiskID[p.BaseDiskID],
+			pool_storage.RestoredBaseDiskSlot{
+				BaseDiskID:   p.BaseDiskID,
+				CheckpointID: p.BaseDiskCheckpointID,
+				BaseDiskSize: base.BlocksCount * uint64(base.BlockSize),
+				Slot: pool_storage.Slot{
+					OverlayDisk: &types.Disk{
+						DiskId: id,
+						ZoneId: t.request.CellId,
+					},
+					OverlayDiskKind: p.Kind,
+					OverlayDiskSize: p.BlocksCount * uint64(p.BlockSize),
+				},
+			},
+		)
+	}
+
+	baseDiskIDs := make([]string, 0, len(inventory.baseDiskIDs))
+	for baseDiskID := range inventory.baseDiskIDs {
+		baseDiskIDs = append(baseDiskIDs, baseDiskID)
+	}
+
+	sort.Strings(baseDiskIDs)
+	var batch []pool_storage.RestoredBaseDiskSlot
+	var batchBaseDiskIDs []string
+	var lastBaseDiskID string
+	processed := 0
+	flush := func() error {
+		if len(batch) != 0 {
+			writeCtx, cancel := context.WithTimeout(ctx, t.requestTimeout)
+			err := t.poolStorage.RestoreBaseDiskSlots(writeCtx, batch)
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			if err != nil {
+				for _, baseDiskID := range batchBaseDiskIDs {
+					t.unresolved(ctx, baseDiskID, err.Error())
+				}
+			}
+		}
+
+		t.state.LastBaseDiskId = lastBaseDiskID
+		if err := execCtx.SaveState(ctx); err != nil {
+			return err
+		}
+
+		batch = nil
+		batchBaseDiskIDs = nil
+		processed = 0
+		return nil
+	}
+
+	for _, baseDiskID := range baseDiskIDs {
+		if baseDiskID <= t.state.LastBaseDiskId {
+			continue
+		}
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		lastBaseDiskID = baseDiskID
+		processed++
+		slots := slotsByBaseDiskID[baseDiskID]
+		if len(slots) == 0 {
+			if unsafeBaseDiskIDs[baseDiskID] {
+				t.unresolved(ctx, baseDiskID, "unresolved dependents")
+			} else {
+				logging.Warn(
+					ctx,
+					"RestoreDisks preserving base cell=%q disk=%q: no slots",
+					t.request.CellId,
+					baseDiskID,
+				)
+			}
+		} else {
+			err := t.validateBaseDiskCheckpoints(ctx, client, baseDiskID, slots)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			if err != nil {
+				t.unresolved(ctx, baseDiskID, err.Error())
+			} else {
+				batch = append(batch, slots...)
+				batchBaseDiskIDs = append(batchBaseDiskIDs, baseDiskID)
+				if unsafeBaseDiskIDs[baseDiskID] {
+					t.unresolved(ctx, baseDiskID, "unresolved dependents")
+				}
+			}
+		}
+
+		if processed == t.batchSize {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+
+	if processed != 0 {
+		return flush()
+	}
+
+	return nil
+}
+
+func (t *restoreDisksTask) validateBaseDiskCheckpoints(
+	ctx context.Context,
+	client nbs.Client,
+	baseDiskID string,
+	slots []pool_storage.RestoredBaseDiskSlot,
+) error {
+
+	checkpoints, err := client.GetCheckpoints(ctx, baseDiskID)
+	if err != nil {
+		return err
+	}
+
+	checkpointIDs := make(map[string]bool, len(checkpoints))
+	for _, checkpointID := range checkpoints {
+		checkpointIDs[checkpointID] = true
+	}
+
+	// All slots must reference the same checkpoint ID, which is the image ID.
+	for _, slot := range slots {
+		if !checkpointIDs[slot.CheckpointID] ||
+			slot.CheckpointID != slots[0].CheckpointID {
+			return fmt.Errorf("missing checkpoint or conflicting image IDs")
+		}
+	}
+
+	return nil
 }
 
 func (t *restoreDisksTask) prepareDisk(
@@ -421,7 +671,8 @@ func (t *restoreDisksTask) restoreDisks(
 		lastDiskID = id
 		processed++
 		p, described := inventory.descriptions[id]
-		if described && !inventory.systemDiskIDs[id] {
+		if described && !inventory.systemDiskIDs[id] &&
+			!inventory.diskIDsExistingInDatabase[id] {
 			prepareCtx, cancel := context.WithTimeout(ctx, t.requestTimeout)
 			d, err := t.prepareDisk(prepareCtx, client, id, p)
 			cancel()
@@ -491,16 +742,28 @@ func (t *restoreDisksTask) Run(
 		return err
 	}
 
+	if !t.state.PoolsRestored {
+		if err = t.restorePools(ctx, execCtx, client, inventory); err != nil {
+			return err
+		}
+
+		t.state.PoolsRestored = true
+		if err = execCtx.SaveState(ctx); err != nil {
+			return err
+		}
+	}
+
 	if err = t.restoreDisks(ctx, execCtx, client, inventory); err != nil {
 		return err
 	}
 
 	logging.Info(
 		ctx,
-		"RestoreDisks cell=%q restored=%v failed=%v",
+		"RestoreDisks cell=%q restored=%v failed=%v unresolved_bases=%v",
 		t.request.CellId,
 		t.state.Restored,
 		t.state.FailedDiskIds,
+		t.state.UnresolvedBaseDiskIds,
 	)
 	return nil
 }

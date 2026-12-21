@@ -328,3 +328,11 @@ func NewStorageMock() *StorageMock {
 func assertStorageMockIsStorage(arg *StorageMock) storage.Storage {
 	return arg
 }
+
+func (s *StorageMock) RestoreBaseDiskSlots(
+	ctx context.Context,
+	restored []storage.RestoredBaseDiskSlot,
+) error {
+
+	return s.Called(ctx, restored).Error(0)
+}
