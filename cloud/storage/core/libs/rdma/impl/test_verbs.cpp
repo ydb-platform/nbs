@@ -405,7 +405,11 @@ struct TTestVerbs
 
         static void Destroy(rdma_event_channel* channel)
         {
-            delete static_cast<TEventChannel*>(channel);
+            auto* self = static_cast<TEventChannel*>(channel);
+            if (self->Context->DestroyEventChannel) {
+                self->Context->DestroyEventChannel();
+            }
+            delete self;
         }
     };
 
@@ -435,11 +439,14 @@ struct TTestVerbs
         : rdma_cm_id
     {
         TString Peer;
+        TTestContextPtr TestContext;
 
         TConnection(
+            TTestContextPtr testContext,
             rdma_event_channel* channel,
             void* context,
             rdma_port_space ps)
+            : TestContext(std::move(testContext))
         {
             *static_cast<rdma_cm_id*>(this) = {};
 
@@ -450,7 +457,11 @@ struct TTestVerbs
 
         static int Destroy(rdma_cm_id *id)
         {
-            delete static_cast<TConnection*>(id);
+            auto* self = static_cast<TConnection*>(id);
+            if (self->TestContext->DestroyConnection) {
+                self->TestContext->DestroyConnection(id);
+            }
+            delete self;
             return 0;
         }
     };
@@ -461,7 +472,7 @@ struct TTestVerbs
         rdma_port_space ps,
         ui8 tos) override
     {
-        auto* connection = new TConnection(channel, context, ps);
+        auto* connection = new TConnection(TestContext, channel, context, ps);
         TestContext->Connection = static_cast<rdma_cm_id*>(connection);
         TestContext->ToS = tos;
 
