@@ -530,7 +530,7 @@ func (f *checksumTestFixture) startRunnersWithMigration(
 
 	if migrationDstStorage != nil {
 		err = registry.RegisterForExecution(
-			migrateSnapshotTestTaskType,
+			"dataplane.MigrateSnapshotTask",
 			func() tasks.Task {
 				return &migrateSnapshotTask{
 					config:     dataplaneConfig,
