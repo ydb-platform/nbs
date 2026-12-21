@@ -1676,7 +1676,7 @@ private:
             if (ShouldStop()) {
                 if (!flushStarted) {
                     if (WaitMode == EWaitMode::Poll) {
-                        StopEvent.Clear();
+                        PollHandle.Detach(StopEvent.Handle());
                     }
                     FlushSessions();
                     flushStarted = true;
