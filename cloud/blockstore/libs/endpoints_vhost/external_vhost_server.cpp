@@ -46,6 +46,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstring>
 #include <thread>
 
 namespace NCloud::NBlockStore::NServer {
@@ -278,6 +279,21 @@ struct TPipe
     }
 };
 
+void WriteAll(int fd, const char* data, size_t size) noexcept
+{
+    while (size) {
+        const ssize_t written = ::write(fd, data, size);
+        if (written == -1 && errno == EINTR) {
+            continue;
+        }
+        if (written <= 0) {
+            return;
+        }
+        data += written;
+        size -= static_cast<size_t>(written);
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 TChild SpawnChild(
@@ -285,6 +301,14 @@ TChild SpawnChild(
     TVector<TString> args)
 {
     args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
+
+    // Resolve the path before the fork: execvp() searches PATH for relative
+    // names, which is not async-signal-safe, so use execv() with an absolute
+    // path. VhostServerPath is a filesystem path (see PrefetchBinaryToCache).
+    TFsPath binary = TFsPath{binaryPath};
+    if (binary.IsRelative()) {
+        binary = TFsPath::Cwd() / binary;
+    }
 
     TPipe stdOut;
     TPipe stdErr;
@@ -295,6 +319,14 @@ TChild SpawnChild(
     // duplicated in the child.
     TVector<char*> qargs;
     qargs.reserve(args.size() + 2);
+
+    // Following "const_cast"s are safe:
+    // http://pubs.opengroup.org/onlinepubs/9699919799/functions/exec.html
+    qargs.push_back(const_cast<char*>(binaryPath.data()));
+    for (auto& arg: args) {
+        qargs.push_back(const_cast<char*>(arg.data()));
+    }
+    qargs.emplace_back();
 
     pid_t childPid = ::fork();
 
@@ -317,25 +349,21 @@ TChild SpawnChild(
         stdOut.LinkTo(STDOUT_FILENO);
         stdErr.LinkTo(STDERR_FILENO);
 
-        // Last chance to figure out what's going on.
-        // freopen((TString("/tmp/out.") + ToString(::getpid())).c_str(), "w",
-        // stdout); freopen((TString("/tmp/err.") +
-        // ToString(::getpid())).c_str(), "w", stderr);
-
-        // Following "const_cast"s are safe:
-        // http://pubs.opengroup.org/onlinepubs/9699919799/functions/exec.html
-        qargs.push_back(const_cast<char*>(binaryPath.data()));
-        for (auto& arg: args) {
-            qargs.push_back(const_cast<char*>(arg.data()));
-        }
-        qargs.emplace_back();
-
-        ::execvp(binaryPath.c_str(), qargs.data());
+        ::execv(binary.c_str(), qargs.data());
     }
 
+    // exec failed. Y_ABORT is not safe here: Panic() allocates memory and
+    // locks a mutex, which can deadlock in the forked child. Report the error
+    // with async-signal-safe calls and terminate the child.
     int err = errno;
     char buf[64] {};
-    Y_ABORT("Process was not created: %s", ::strerror_r(err, buf, sizeof(buf)));
+    const char* message = ::strerror_r(err, buf, sizeof(buf));
+
+    constexpr char prefix[] = "Process was not created: ";
+    WriteAll(STDERR_FILENO, prefix, sizeof(prefix) - 1);
+    WriteAll(STDERR_FILENO, message, ::strlen(message));
+    WriteAll(STDERR_FILENO, "\n", 1);
+    ::_exit(127);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
