@@ -242,9 +242,9 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
         "Bootstrap configuration is incomplete");
 
     Y_ENSURE(
-        !config.ServerConfig->GetNbdDeviceMapper() ||
+        !config.ServerConfig->GetNbdDeviceMapperEnabled() ||
             config.ServerConfig->GetAutomaticNbdDeviceManagement(),
-        "NbdDeviceMapper requires AutomaticNbdDeviceManagement");
+        "NbdDeviceMapperEnabled requires AutomaticNbdDeviceManagement");
 
     // Retain the selected wrappers and values for the bootstrap lifetime.
     BootstrapConfig =
@@ -728,7 +728,7 @@ void TBootstrapBase::Init()
         std::move(nbdDeviceFactory),
         BootstrapConfig->ServerConfig->GetNbdDevicePrefix(),
         BootstrapConfig->ServerConfig->GetNbdDeviceMapperPrefix(),
-        BootstrapConfig->ServerConfig->GetNbdDeviceMapper());
+        BootstrapConfig->ServerConfig->GetNbdDeviceMapperEnabled());
 
     EndpointManager = CreateEndpointManager(
         Timer,

@@ -317,7 +317,7 @@ message TServerConfig
     // Use device mapper to create linear mappings over freshly allocated NBD
     // devices. Requires AutomaticNbdDeviceManagement. Existing endpoints select
     // the device type based on their persisted path regardless of this flag.
-    optional bool NbdDeviceMapper = 141;
+    optional bool NbdDeviceMapperEnabled = 141;
 
     // Prefix for mapped devices. Defaults to /dev/dm-nbd. NBS will own
     // these paths; parent directory must exist. Both this and NbdDevicePrefix

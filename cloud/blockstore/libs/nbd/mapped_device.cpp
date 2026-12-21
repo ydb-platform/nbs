@@ -286,8 +286,8 @@ public:
         Y_ENSURE(NbdDevicePrefix, "Empty NBD device prefix");
         Y_ENSURE(MappedDevicePrefix, "Empty mapped device prefix");
         Y_ENSURE(
-            NbdDevicePrefix != MappedDevicePrefix,
-            "Device prefixes must differ");
+            !NbdDevicePrefix.StartsWith(MappedDevicePrefix),
+            "NBD device prefix must not start with mapped device prefix");
     }
 
     IDevicePtr Create(

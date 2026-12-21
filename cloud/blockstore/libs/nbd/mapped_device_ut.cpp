@@ -249,6 +249,10 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         TFixture f;
         const TString prefix = "/devices/nbd";
         const TString dmPrefix = "/devices/dm-nbd";
+        UNIT_ASSERT_EXCEPTION(f.Factory(true, dmPrefix, dmPrefix), yexception);
+        UNIT_ASSERT_EXCEPTION(
+            f.Factory(true, dmPrefix + "-nbd", dmPrefix),
+            yexception);
         f.Nbd->Path = prefix + "7";
         auto device = f.Factory(true, prefix, dmPrefix)->CreateFree(
             TNetworkAddress("localhost", 1234), prefix, 1024, 4096);

@@ -101,7 +101,7 @@ constexpr TDuration Seconds(int s)
     xxx(NbdDevicePrefix,             TString,               "/dev/nbd"        )\
     xxx(SocketAccessMode,            ui32,                  MODE0660          )\
     xxx(NbdNetlink,                  bool,                  false             )\
-    xxx(NbdDeviceMapper,             bool,                  false             )\
+    xxx(NbdDeviceMapperEnabled,      bool,                  false             )\
     xxx(NbdDeviceMapperPrefix,                                                 \
         TString,                                                               \
         TString(NBD::DEVICE_MAPPER_PREFIX)                                    )\
