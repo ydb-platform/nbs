@@ -499,3 +499,19 @@ func NewClientMock() *ClientMock {
 func assertClientMockIsClient(arg *ClientMock) nbs.Client {
 	return arg
 }
+
+func (c *ClientMock) List(ctx context.Context) ([]string, error) {
+	args := c.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}
+func (c *ClientMock) GetCheckpoints(
+	ctx context.Context,
+	diskID string,
+) (
+	[]string,
+	error,
+) {
+
+	args := c.Called(ctx, diskID)
+	return args.Get(0).([]string), args.Error(1)
+}

@@ -738,3 +738,20 @@ func (s *StorageMock) UnlockDisk(
 
 	return s.Called(ctx, tx, diskID, taskID).Error(0)
 }
+func (s *StorageMock) InsertMissingReadyDisks(
+	ctx context.Context,
+	disks []resources.DiskMeta,
+) ([]resources.DiskRestoreFailure, error) {
+
+	args := s.Called(ctx, disks)
+	var failed []resources.DiskRestoreFailure
+	if args.Get(0) != nil {
+		failed = args.Get(0).([]resources.DiskRestoreFailure)
+	}
+	return failed, args.Error(1)
+}
+
+func (s *StorageMock) ListDiskIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}

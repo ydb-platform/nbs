@@ -75,6 +75,11 @@ type DiskParams struct {
 	Tags map[string]string
 
 	IsDiskRegistryBasedDisk bool
+
+	IsSystem             bool
+	BaseDiskCheckpointID string
+	PlacementGroupID     string
+	CreationTs           uint64
 }
 
 type DiskState struct {
@@ -177,6 +182,8 @@ type Session interface {
 ////////////////////////////////////////////////////////////////////////////////
 
 type Client interface {
+	List(ctx context.Context) ([]string, error)
+	GetCheckpoints(ctx context.Context, diskID string) ([]string, error)
 	Ping(ctx context.Context) error
 
 	Create(ctx context.Context, params CreateDiskParams) error
@@ -515,10 +522,6 @@ type TestingClient interface {
 	MountForReadWrite(diskID string) (func(), error)
 
 	Write(diskID string, startIndex int, bytes []byte) error
-
-	GetCheckpoints(ctx context.Context, diskID string) ([]string, error)
-
-	List(ctx context.Context) ([]string, error)
 
 	BackupDiskRegistryState(
 		ctx context.Context,

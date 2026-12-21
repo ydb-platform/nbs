@@ -1372,6 +1372,7 @@ func newPrivateCmd(
 		newMigrateDiskBetweenCellsCmd(clientConfig),
 		newRestoreFilesystemShardCmd(clientConfig, serverConfig),
 		newScheduleTransferFromBackupToDiskTaskCmd(clientConfig, serverConfig),
+		newRestoreDisksCmd(clientConfig, serverConfig),
 	)
 
 	return cmd

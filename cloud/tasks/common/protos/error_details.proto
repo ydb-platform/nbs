@@ -7,7 +7,12 @@ option go_package = "github.com/ydb-platform/nbs/cloud/tasks/common/protos";
 ////////////////////////////////////////////////////////////////////////////////
 
 message ErrorDetails {
+    enum Reason {
+        REASON_UNSPECIFIED = 0;
+        DISABLED_ZONE = 1;
+    }
     int64 Code = 1;
     string Message = 2;
     bool Internal = 3;
+    Reason reason = 4;
 }
