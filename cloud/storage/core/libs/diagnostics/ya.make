@@ -15,6 +15,7 @@ SRCS(
     max_calculator.cpp
     monitoring.cpp
     postpone_time_predictor.cpp
+    restart_count.cpp
     request_counters.cpp
     solomon_counters.cpp
     stats_fetcher.cpp

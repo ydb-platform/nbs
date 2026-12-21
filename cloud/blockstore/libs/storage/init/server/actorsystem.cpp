@@ -715,7 +715,8 @@ IActorSystemPtr CreateActorSystem(const TServerActorSystemArgs& sArgs)
     servicesMask.EnableSchedulerActor = 1;
     servicesMask.EnableProfiler = 1;
     servicesMask.EnableSelfPing = 1;
-    servicesMask.EnableRestartsCountPublisher = 1;
+    // Blockstore publishes RestartsCount from the bootstrap.
+    servicesMask.EnableRestartsCountPublisher = 0;
     servicesMask.EnableStateStorageService = 1;
     servicesMask.EnableTabletResolver = 1;
     servicesMask.EnableTabletMonitor = 0;   // configured manually
