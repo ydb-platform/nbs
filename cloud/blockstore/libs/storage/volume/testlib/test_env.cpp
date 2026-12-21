@@ -794,16 +794,22 @@ void TVolumeClient::SendPartitionTabletMetrics(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
-    NProto::TStorageServiceConfig storageServiceConfig,
+namespace {
+
+// Create the runtime and retain the same config in the Volume factory and
+// partition budget manager so their existing consumers see live updates.
+std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntimeImpl(
+    TStorageConfigPtr config,
     TDiskRegistryStatePtr diskRegistryState,
-    NProto::TFeaturesConfig featuresConfig,
     NCloud::NStorage::NRdma::IClientPtr rdmaClient,
     TVector<TDiskAgentStatePtr> diskAgentStates,
     bool debugActorRegistration,
     IProfileLogPtr profileLog,
     EVolumeStartMode startMode)
 {
+    UNIT_ASSERT_C(config, "Storage configuration is null");
+    UNIT_ASSERT_C(config->GetControls(), "Storage configuration controls are null");
+
     const ui32 agentCount = Max<ui32>(diskAgentStates.size(), 1);
     auto runtime = std::make_unique<TTestBasicRuntime>(agentCount);
 
@@ -974,9 +980,6 @@ std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
             i);
     }
 
-    auto config = CreateTestStorageConfig(
-        std::move(storageServiceConfig),
-        std::move(featuresConfig));
     config->GetControls()->Register(*runtime->GetAppData().Icb);
     auto diagConfig = CreateTestDiagnosticsConfig();
     auto partitionBudgetManager =
@@ -1015,6 +1018,43 @@ std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
     }
 
     return runtime;
+}
+
+}   // namespace
+
+std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
+    NProto::TStorageServiceConfig storageServiceConfig,
+    TDiskRegistryStatePtr diskRegistryState,
+    NProto::TFeaturesConfig featuresConfig,
+    NCloud::NStorage::NRdma::IClientPtr rdmaClient,
+    TVector<TDiskAgentStatePtr> diskAgentStates,
+    bool debugActorRegistration,
+    IProfileLogPtr profileLog,
+    EVolumeStartMode startMode)
+{
+    return PrepareTestActorRuntimeImpl(
+        CreateTestStorageConfig(
+            std::move(storageServiceConfig),
+            std::move(featuresConfig)),
+        std::move(diskRegistryState),
+        std::move(rdmaClient),
+        std::move(diskAgentStates),
+        debugActorRegistration,
+        std::move(profileLog),
+        startMode);
+}
+
+std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntimeWithStorageConfig(
+    TStorageConfigPtr liveStorageConfig)
+{
+    return PrepareTestActorRuntimeImpl(
+        std::move(liveStorageConfig),
+        {},       // diskRegistryState
+        {},       // rdmaClient
+        {},       // diskAgentStates
+        false,    // debugActorRegistration
+        nullptr,  // profileLog
+        EVolumeStartMode::ONLINE);
 }
 
 TTestRuntimeBuilder& TTestRuntimeBuilder::With(NProto::TStorageServiceConfig config)

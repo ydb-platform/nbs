@@ -12,6 +12,7 @@
 #include <util/datetime/base.h>
 #include <util/generic/deque.h>
 #include <util/generic/stack.h>
+#include <util/generic/vector.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -113,6 +114,9 @@ public:
     [[nodiscard]] bool IsKnown(NActors::TActorId actorId) const;
     [[nodiscard]] NActors::TActorId GetTop() const;
     [[nodiscard]] NActors::TActorId GetTopWrapper() const;
+
+    // Return the IDs of all actors in the stack, starting with the top.
+    [[nodiscard]] TVector<NActors::TActorId> GetActorIds() const;
 
     void UpdateStartInfo(const TPartitionStartInfo& startInfo);
     [[nodiscard]] TPartitionStartInfo GetStartInfo() const;

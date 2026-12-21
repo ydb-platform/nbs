@@ -11,6 +11,7 @@
 
 #include <cloud/storage/core/libs/common/media.h>
 
+#include <util/generic/algorithm.h>
 #include <util/stream/str.h>
 #include <util/system/hostname.h>
 
@@ -568,6 +569,31 @@ std::optional<ui64> TVolumeState::FindPartitionTabletId(
         }
     }
     return std::nullopt;
+}
+
+bool TVolumeState::HasPartitionBootstrappers() const
+{
+    return AnyOf(
+        Partitions,
+        [](const TPartitionInfo& partition)
+        { return partition.Bootstrapper != TActorId(); });
+}
+
+TVector<TActorId> TVolumeState::GetStorageConfigRecipients() const
+{
+    TVector<TActorId> ids;
+    auto appendActorIds = [&ids](const TActorsStack& stack)
+    {
+        const auto actorIds = stack.GetActorIds();
+        ids.insert(ids.end(), actorIds.begin(), actorIds.end());
+    };
+
+    appendActorIds(DiskRegistryBasedPartitionActor);
+    appendActorIds(MultiPartitionWrapper);
+    for (const auto& partition: Partitions) {
+        appendActorIds(partition.RelatedActors);
+    }
+    return ids;
 }
 
 void TVolumeState::SetPartitionsState(TPartitionInfo::EState state)

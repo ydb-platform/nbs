@@ -13,19 +13,13 @@ namespace NCloud::NBlockStore::NTestDynconfig {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Publish the initial draft with supplied or newly created ICB controls.
+// Publish the initial draft with newly created ICB controls.
 TTestBlockstoreConfigProvider::TTestBlockstoreConfigProvider(
-    NProto::TBlockstoreConfig config,
-    NStorage::TStorageConfigControlsPtr controls)
+    NProto::TBlockstoreConfig config)
     : Config(std::move(config))
-    , StorageConfig(
-          controls ? std::make_shared<NStorage::TStorageConfig>(
-                         Config.GetStorageService(),
-                         nullptr,
-                         std::move(controls))
-                   : std::make_shared<NStorage::TStorageConfig>(
-                         Config.GetStorageService(),
-                         nullptr))
+    , StorageConfig(std::make_shared<NStorage::TStorageConfig>(
+          Config.GetStorageService(),
+          nullptr))
     , Holder(BuildPublication())
 {}
 
@@ -51,6 +45,7 @@ IBlockstoreConfigMutablePtr TTestBlockstoreConfigProvider::BuildPublication()
     StorageConfig->SetRwStorageAndFeaturesConfig(
         *storageConfig->GetStorageConfigProto(),
         storageConfig->GetFeaturesConfig());
+    StorageConfig->UpdateControlsDefaults();
 
     return config;
 }
@@ -60,15 +55,24 @@ void SendDynconfigTo(
     NActors::TActorId actorId,
     IBlockstoreConfigGetterPtr provider)
 {
+    UNIT_ASSERT_C(provider, "Dynamic configuration provider is null");
+    SendDynconfigTo(runtime, actorId, provider->Get());
+}
+
+void SendDynconfigTo(
+    NActors::TTestActorRuntime& runtime,
+    NActors::TActorId actorId,
+    IBlockstoreConfigPtr config)
+{
     // Validate the notification inputs before allocating its sender.
     UNIT_ASSERT_C(actorId, "Dynamic configuration recipient is empty");
-    UNIT_ASSERT_C(provider, "Dynamic configuration provider is null");
+    UNIT_ASSERT_C(config, "Dynamic configuration is null");
 
-    // Send the current snapshot without waiting for a consumer reply.
+    // Send the exact snapshot without waiting for a consumer reply.
     runtime.Send(new NActors::IEventHandle(
         actorId,
         runtime.AllocateEdgeActor(),
-        new TEvConfigsManager::TEvConfigChanged(provider->Get())));
+        new TEvConfigsManager::TEvConfigChanged(std::move(config))));
 }
 
 }   // namespace NCloud::NBlockStore::NTestDynconfig

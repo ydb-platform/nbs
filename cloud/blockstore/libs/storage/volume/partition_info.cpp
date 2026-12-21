@@ -68,6 +68,15 @@ NActors::TActorId TActorsStack::GetTopWrapper() const
     return {};
 }
 
+TVector<NActors::TActorId> TActorsStack::GetActorIds() const
+{
+    TVector<NActors::TActorId> ids(Reserve(Actors.size()));
+    for (const auto& actor: Actors) {
+        ids.push_back(actor.ActorId);
+    }
+    return ids;
+}
+
 void TActorsStack::UpdateStartInfo(const TPartitionStartInfo& startInfo)
 {
     StartInfo = startInfo;

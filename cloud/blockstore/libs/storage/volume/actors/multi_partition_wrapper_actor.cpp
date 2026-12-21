@@ -70,6 +70,7 @@ void TMultiPartitionWrapperActor::StateWork(
 {
     switch (ev->GetTypeRewrite()) {
         HFunc(NActors::TEvents::TEvPoisonPill, HandlePoisonPill);
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
 
         HFunc(
             TEvService::TEvReadBlocksRequest,

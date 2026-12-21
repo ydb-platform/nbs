@@ -54,6 +54,7 @@ TNonreplicatedPartitionActor::TNonreplicatedPartitionActor(
         TActorId volumeActorId,
         TActorId statActorId)
     : Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , PartConfig(std::move(partConfig))
     , VolumeActorId(volumeActorId)
@@ -703,9 +704,20 @@ BLOCKSTORE_HANDLE_UNIMPLEMENTED_REQUEST(GetScanDiskStatus,        TEvVolume);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TNonreplicatedPartitionActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TNonreplicatedPartitionActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters, HandleUpdateCounters);
 
         HFunc(TEvService::TEvReadBlocksRequest, HandleReadBlocks);
@@ -771,6 +783,7 @@ STFUNC(TNonreplicatedPartitionActor::StateWork)
 STFUNC(TNonreplicatedPartitionActor::StateZombie)
 {
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters);
 
         HFunc(TEvService::TEvReadBlocksRequest, RejectReadBlocks);

@@ -108,9 +108,7 @@ void TVolumeActor::CompleteLoadState(
     TTxVolume::TLoadState& args)
 {
     if (args.StorageConfig.Defined()) {
-        Config =
-            TStorageConfig::Merge(GlobalStorageConfig, *args.StorageConfig);
-        HasStorageConfigPatch = Config != GlobalStorageConfig;
+        SetStorageConfigPatch(std::move(*args.StorageConfig));
     }
 
     // Create BlockDigestGenerator using the effective storage configuration

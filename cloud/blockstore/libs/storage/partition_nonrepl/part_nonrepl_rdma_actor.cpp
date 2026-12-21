@@ -49,6 +49,7 @@ TNonreplicatedPartitionRdmaActor::TNonreplicatedPartitionRdmaActor(
         TActorId volumeActorId,
         TActorId statActorId)
     : Config(std::move(config))
+    , ConsistentConfig(Config->GetConsistentConfig())
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , PartConfig(std::move(partConfig))
     , RdmaClient(std::move(rdmaClient))
@@ -861,9 +862,20 @@ BLOCKSTORE_HANDLE_UNIMPLEMENTED_REQUEST(GetScanDiskStatus,        TEvVolume);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TNonreplicatedPartitionRdmaActor::HandleStorageConfigChanged(
+    const TEvVolume::TEvStorageConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    Y_UNUSED(ctx);
+
+    ConsistentConfig = Config->GetConsistentConfig();
+}
+
 STFUNC(TNonreplicatedPartitionRdmaActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
+        HFunc(TEvVolume::TEvStorageConfigChanged, HandleStorageConfigChanged);
         HFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters, HandleUpdateCounters);
         HFunc(TEvents::TEvWakeup, HandleWakeup);
 
@@ -944,6 +956,7 @@ STFUNC(TNonreplicatedPartitionRdmaActor::StateWork)
 STFUNC(TNonreplicatedPartitionRdmaActor::StateZombie)
 {
     switch (ev->GetTypeRewrite()) {
+        IgnoreFunc(TEvVolume::TEvStorageConfigChanged);
         IgnoreFunc(TEvNonreplPartitionPrivate::TEvUpdateCounters);
 
         HFunc(TEvents::TEvWakeup, HandleWakeup);
