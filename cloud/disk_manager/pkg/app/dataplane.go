@@ -92,6 +92,12 @@ func initDataplane(
 			return err
 		}
 
+		// When snapshot is deleting during migration in the source storage,
+		// it is marked deleting in the destination storage as well.
+		// To prevent conflicts of snapshot collection tasks;
+		// (e.g. a snapshot is deleted by collect snapshots in source thus
+		// due to the task idempotency is not deleted in dst storage),
+		// we disable snapshot collection during the migration.
 		disableSnapshotCollection(config.GetTasksConfig())
 	}
 
@@ -114,13 +120,6 @@ func initDataplane(
 	)
 }
 
-// Snapshots must not be collected once the snapshot database migration is
-// configured. A node skips the tasks of a type whose inflight limit is zero, so
-// dataplane.CollectSnapshots stays scheduled but does not run, whatever limit
-// the config has for it. It runs again when the node is started without the
-// migration, which is after the switch to the destination database.
-//
-// Should be called before the runners are started.
 func disableSnapshotCollection(tasksConfig *tasks_config.TasksConfig) {
 	if tasksConfig.InflightTaskPerNodeLimits == nil {
 		tasksConfig.InflightTaskPerNodeLimits = make(map[string]int64)

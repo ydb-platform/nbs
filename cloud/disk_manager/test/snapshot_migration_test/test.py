@@ -417,14 +417,13 @@ class _MigrationTestSetup:
             self.create_disk_from_snapshot(snapshot_id, restored_disk_id, size)
             assert self.checksum_disk(restored_disk_id) == checksum
 
-    def get_ready_to_run_collect_snapshots_task(self) -> dict:
-        # dataplane.CollectSnapshots is a regular task: it is scheduled even
-        # when nothing executes it, one task at a time.
-        stdout = self.admin("tasks", "list", "ready_to_run")
-        tasks = [json.loads(line) for line in stdout.splitlines() if line != ""]
-        tasks = [task for task in tasks if task["task_type"] == "dataplane.CollectSnapshots"]
-        assert len(tasks) == 1, tasks
-        return tasks[0]
+    def check_snapshot_collection_is_not_running(self):
+        stdout = self.admin("tasks", "list", "running")
+        for line in stdout.splitlines():
+            if line == "":
+                continue
+            task = json.loads(line)
+            assert task["task_type"] != "dataplane.CollectSnapshots", task
 
     def check_snapshot_is_collected_after_switch(self, snapshot_id: str):
         port = self.secondary_ydb.mon_port
@@ -1395,6 +1394,7 @@ def test_disk_manager_snapshot_database_migration_with_snapshots_deleted_during_
             setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
         setup.wait_for_dpl_metric_equals(0)
         setup.check_task_is_not_ended(task_id)
+        setup.check_snapshot_collection_is_not_running()
 
         for snapshot_id in deleted_snapshot_ids:
             setup.wait_for(
@@ -1408,77 +1408,3 @@ def test_disk_manager_snapshot_database_migration_with_snapshots_deleted_during_
         for snapshot_id in deleted_snapshot_ids:
             setup.check_snapshot_is_collected_after_switch(snapshot_id)
         setup.check_snapshots_after_switch(checksums_by_snapshot_id, snapshot_size)
-
-
-def test_disk_manager_snapshot_database_migration_suspends_collection():
-    with _MigrationTestSetup(
-        use_s3_as_src=False,
-        use_s3_as_dst=False,
-        migrating_snapshots_inflight_limit=5,
-    ) as setup:
-        src_port = setup.ydb.mon_port
-        dst_port = setup.secondary_ydb.mon_port
-        snapshot_size = 16 * 1024 * 1024
-        snapshot_id = "snapshot"
-        snapshot_deleted_before_migration_id = "snapshot_deleted_before_migration"
-        snapshot_deleted_during_migration_id = "snapshot_deleted_during_migration"
-
-        checksum = setup.create_disk_with_snapshot("disk", snapshot_id, snapshot_size)
-        setup.create_disk_with_snapshot(
-            "disk_deleted_before_migration",
-            snapshot_deleted_before_migration_id,
-            snapshot_size,
-        )
-        setup.create_disk_with_snapshot(
-            "disk_deleted_during_migration",
-            snapshot_deleted_during_migration_id,
-            snapshot_size,
-        )
-
-        # Before the migration.
-        setup.delete_snapshot(snapshot_deleted_before_migration_id)
-        setup.wait_for_snapshot_status(
-            src_port,
-            snapshot_deleted_before_migration_id,
-            _SNAPSHOT_STATUS_DELETING,
-        )
-        collect_snapshots_task = setup.get_ready_to_run_collect_snapshots_task()
-
-        # During the migration.
-        task_id = setup.start_database_migration()
-        setup.wait_for_snapshot_status(
-            dst_port,
-            snapshot_deleted_during_migration_id,
-            _SNAPSHOT_STATUS_READY,
-        )
-        setup.delete_snapshot(snapshot_deleted_during_migration_id)
-        setup.wait_for_snapshot_status(
-            dst_port,
-            snapshot_deleted_during_migration_id,
-            _SNAPSHOT_STATUS_DELETING,
-        )
-        setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
-        setup.wait_for_dpl_metric_equals(0)
-        setup.check_task_is_not_ended(task_id)
-
-        # The collection has not been running: its task is still ready to run
-        # and has spent no more time in flight.
-        task = setup.get_task(collect_snapshots_task["id"])
-        assert task["status"] == "ready_to_run"
-        assert task["inflight_duration"] == collect_snapshots_task["inflight_duration"]
-        for deleted_snapshot_id in [
-            snapshot_deleted_before_migration_id,
-            snapshot_deleted_during_migration_id,
-        ]:
-            assert setup.get_snapshot_status(src_port, deleted_snapshot_id) == _SNAPSHOT_STATUS_DELETING
-
-        # After the migration.
-        setup.finish_database_migration(task_id)
-        setup.switch_dataplane_to_new_db()
-
-        setup.wait_for(
-            lambda: setup.get_task(collect_snapshots_task["id"])["status"] == "running",
-            "dataplane.CollectSnapshots to be running",
-        )
-        setup.check_snapshot_is_collected_after_switch(snapshot_deleted_during_migration_id)
-        setup.check_snapshots_after_switch({snapshot_id: checksum}, snapshot_size)

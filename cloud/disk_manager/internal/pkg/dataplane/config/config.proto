@@ -32,9 +32,8 @@ message DataplaneConfig {
     // Abort replication if SecondsRemaining degrades in X iterations.
     optional uint32 UselessReplicationIterationsBeforeAbort = 15 [default = 100];
 
-    // The destination of the snapshot database migration. A node that has it
-    // does not execute dataplane.CollectSnapshots: deleted snapshots are
-    // collected after the switch to the destination database.
+    // The destination storage of the snapshot database migration.
+    // Note: if migration is enabled, snapshot collection is disabled.
     optional snapshot.SnapshotConfig MigrationDstSnapshotConfig = 17;
     optional uint32 MigratingSnapshotsInflightLimit = 18 [default = 10];
 
