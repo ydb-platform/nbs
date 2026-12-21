@@ -1522,12 +1522,11 @@ public:
 
     void Stop() override
     {
-        // the poller clears the event as soon as it sees the flag
+        AtomicSet(StopFlag, 1);
+
         if (Config->WaitMode == EWaitMode::Poll) {
             StopEvent.Set();
         }
-
-        AtomicSet(StopFlag, 1);
 
         Join();
     }
@@ -1677,7 +1676,7 @@ private:
             if (ShouldStop()) {
                 if (!flushStarted) {
                     if (WaitMode == EWaitMode::Poll) {
-                        StopEvent.Clear();
+                        PollHandle.Detach(StopEvent.Handle());
                     }
                     FlushSessions();
                     flushStarted = true;
