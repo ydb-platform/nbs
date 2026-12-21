@@ -1,5 +1,9 @@
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/medium.inc)
 
+IF (NOT SANITIZER_TYPE)
+    SPLIT_FACTOR(2)
+ENDIF()
+
 PEERDIR(
     cloud/filestore/tests/python/lib
 )
