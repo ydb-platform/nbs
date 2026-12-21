@@ -10,6 +10,7 @@
 #include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <silk/fibers/event.h>
+#include <silk/util/logger.h>
 
 #include <library/cpp/json/json_reader.h>
 #include <library/cpp/threading/future/future.h>
@@ -342,6 +343,8 @@ TEST(
     HashTableIndexShardRaceTest,
     ReusesClustersOfCommittedCreateHandleWithTruncate)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TShardFixture fx;
 
     const auto a = fx.CreateFile("a");

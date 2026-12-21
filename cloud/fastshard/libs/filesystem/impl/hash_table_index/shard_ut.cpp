@@ -636,7 +636,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
 
 TEST(HashTableIndexShardTest, Formats)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 
@@ -774,7 +774,7 @@ TEST(HashTableIndexShardTest, Formats)
 
 TEST(HashTableIndexShardTest, WritesAndReadsFiles)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 
@@ -1440,7 +1440,7 @@ TEST(HashTableIndexShardTest, UpdatesTimes)
 
 TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 
@@ -1585,7 +1585,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 
 TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 
@@ -1767,7 +1767,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
 
 TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 
@@ -1911,7 +1911,7 @@ TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
 
 TEST(HashTableIndexShardTest, TruncatesInTheMiddleOfPageCluster)
 {
-    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+    silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TStorageFixture fx;
 

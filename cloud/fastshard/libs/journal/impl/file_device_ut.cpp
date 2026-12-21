@@ -554,6 +554,16 @@ Y_UNIT_TEST_SUITE(TFileDeviceTest)
 
         Device = CreateDevice(pageCount);
 
+        //
+        // Check the new file before the first write: it has no data yet, so
+        // a file system that counts allocated blocks reports less than the
+        // file size. Some file systems (for example, filestore) derive the
+        // block count from the file size and always report the full size
+        //
+
+        const bool countsAllocatedBlocks =
+            TFileStat(FilePath()).AllocationSize < pageCount * DefaultPageSize;
+
         TVector<TString> pages(pageCount, Page('a'));
         WritePages({{0, pages}});
 
@@ -562,9 +572,16 @@ Y_UNIT_TEST_SUITE(TFileDeviceTest)
 
         ZeroPages({{0, pageCount}});
 
-        // the pages are punched out of the file rather than overwritten
-        const ui64 allocatedAfter = TFileStat(FilePath()).AllocationSize;
-        UNIT_ASSERT_LT(allocatedAfter, allocatedBefore);
+        //
+        // Check that the pages are punched out of the file, not overwritten.
+        // Skip the check when the file system cannot show it
+        //
+
+        if (countsAllocatedBlocks) {
+            const ui64 allocatedAfter = TFileStat(FilePath()).AllocationSize;
+            UNIT_ASSERT_LT(allocatedAfter, allocatedBefore);
+        }
+
         UNIT_ASSERT_VALUES_EQUAL(pageCount * DefaultPageSize, FileSize());
     }
 
