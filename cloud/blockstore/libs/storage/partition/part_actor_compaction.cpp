@@ -670,6 +670,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                 std::move(batch.BlobOffsets),
                 std::move(subSgList),
                 batch.GroupId,
+                EBlobIOOrigin::System,
                 NKikimrBlobStorage::AsyncRead,
                 readBlobDeadline,   // deadline
                 shouldCalculateChecksums,
@@ -838,7 +839,8 @@ void TCompactionActor::WriteBlobs(const TActorContext& ctx)
                 TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
                 rc.DataBlobId,
                 std::move(content),
-                0,      // blockSizeForChecksums
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::System,
                 true,   // async
                 !writeCompressedBlob && !rc.CompressionFailed &&
                     rc.ChannelDataKind == EChannelDataKind::Merged,

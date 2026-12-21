@@ -229,12 +229,14 @@ void TWriteMixedBlocksActor::WriteBlobs(const TActorContext& ctx)
         const auto& req = Requests[i];
         auto guardedSglist = BuildBlobContent(req);
 
-        auto request = std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
-            req.BlobId,
-            std::move(guardedSglist),
-            BlockSizeForChecksums,
-            false,  // async
-            false); // compressedSizeEstimationCandidate
+        auto request =
+            std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
+                req.BlobId,
+                std::move(guardedSglist),
+                BlockSizeForChecksums,
+                EBlobIOOrigin::User,
+                false,    // async
+                false);   // compressedSizeEstimationCandidate
 
         ui64 requestId = request->CallContext->RequestId;
         for (const auto& sr: req.SubRequests) {

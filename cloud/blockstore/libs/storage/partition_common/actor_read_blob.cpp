@@ -204,12 +204,13 @@ void TReadBlobActor::NotifyCompleted(
 {
     auto request =
         std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobCompleted>(
-            response.GetError());
-
-    request->BlobId = Request->BlobId;
-    request->BytesCount = BytesCount;
-    request->RequestTime = ResponseReceived - RequestSent;
-    request->GroupId = Request->GroupId;
+            response.GetError(),
+            Request->BlobId,
+            Request->Origin,
+            BytesCount,
+            BytesRead,
+            ResponseReceived - RequestSent,
+            Request->GroupId);
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
     request->IsBackgroundRequest = Request->IsBackgroundRequest;
@@ -557,6 +558,8 @@ void TReadBlobActor::HandleGetResult(
             ReplyError(ctx, description, EErrorSource::ContractViolation, msg);
             return;
         }
+        // Count the returned payload before decompression or repair.
+        BytesRead += response.Buffer.GetSize();
     }
 
     if (auto guard = Request->Sglist.Acquire()) {

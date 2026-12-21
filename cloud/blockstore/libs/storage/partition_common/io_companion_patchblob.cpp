@@ -168,12 +168,13 @@ void TPatchBlobActor::NotifyCompleted(
 {
     auto request =
         std::make_unique<TEvPartitionCommonPrivate::TEvPatchBlobCompleted>(
-            response.GetError());
-    request->OriginalBlobId = Request->OriginalBlobId;
-    request->PatchedBlobId = Request->PatchedBlobId;
-    request->StorageStatusFlags = StorageStatusFlags;
-    request->ApproximateFreeSpaceShare = ApproximateFreeSpaceShare;
-    request->RequestTime = ResponseReceived - RequestSent;
+            response.GetError(),
+            Request->OriginalBlobId,
+            Request->PatchedBlobId,
+            Request->DiffCount,
+            StorageStatusFlags,
+            ApproximateFreeSpaceShare,
+            ResponseReceived - RequestSent);
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
 
@@ -408,6 +409,15 @@ void TIOCompanion::HandlePatchBlobCompleted(
                 msg->PatchedBlobId.BlobSize(),
                 1,
                 ChannelsState.GetChannelDataKind(patchedChannel));
+
+            if (SUCCEEDED(msg->GetStatus())) {
+                // BlobStorage creates the full blob from the changed blocks.
+                counters->Cumulative.SysBytesWritten.Increment(
+                    msg->PatchedBlobId.BlobSize());
+                counters->Cumulative.RealSysBytesWritten.Increment(
+                    static_cast<ui64>(msg->DiffCount) *
+                    PartitionConfig.GetBlockSize());
+            }
         });
 
     ChannelsState.CompleteIORequest(patchedChannel);

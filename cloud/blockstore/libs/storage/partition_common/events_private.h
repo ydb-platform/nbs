@@ -48,6 +48,12 @@ enum class EErrorSource
     BlobStorage,
 };
 
+enum class EBlobIOOrigin
+{
+    User,
+    System,
+};
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TEvPartitionCommonPrivate
@@ -118,6 +124,7 @@ struct TEvPartitionCommonPrivate
         TVector<ui16> BlobOffsets;
         TGuardedSgList Sglist;
         ui32 GroupId = 0;
+        const EBlobIOOrigin Origin;
         NKikimrBlobStorage::EGetHandleClass HandleClass =
             NKikimrBlobStorage::FastRead;
         TInstant Deadline;
@@ -131,6 +138,7 @@ struct TEvPartitionCommonPrivate
             TVector<ui16> blobOffsets,
             TGuardedSgList sglist,
             ui32 groupId,
+            EBlobIOOrigin origin,
             NKikimrBlobStorage::EGetHandleClass handleClass,
             TInstant deadline,
             bool shouldCalculateChecksums,
@@ -140,6 +148,7 @@ struct TEvPartitionCommonPrivate
             , BlobOffsets(std::move(blobOffsets))
             , Sglist(std::move(sglist))
             , GroupId(groupId)
+            , Origin(origin)
             , HandleClass(handleClass)
             , Deadline(deadline)
             , ShouldCalculateChecksums(shouldCalculateChecksums)
@@ -159,7 +168,9 @@ struct TEvPartitionCommonPrivate
     struct TReadBlobCompleted
     {
         NKikimr::TLogoBlobID BlobId;
+        const EBlobIOOrigin Origin;
         ui32 BytesCount = 0;
+        const ui32 BytesRead;
         TDuration RequestTime;
         ui32 GroupId = 0;
         bool DeadlineSeen = false;
@@ -167,15 +178,17 @@ struct TEvPartitionCommonPrivate
         ui64 BSGroupOperationId = 0;
         bool IsBackgroundRequest = false;
 
-        TReadBlobCompleted() = default;
-
         TReadBlobCompleted(
-                const NKikimr::TLogoBlobID& blobId,
-                ui32 bytesCount,
-                TDuration requestTime,
-                ui32 groupId)
+            const NKikimr::TLogoBlobID& blobId,
+            EBlobIOOrigin origin,
+            ui32 bytesCount,
+            ui32 bytesRead,
+            TDuration requestTime,
+            ui32 groupId)
             : BlobId(blobId)
+            , Origin(origin)
             , BytesCount(bytesCount)
+            , BytesRead(bytesRead)
             , RequestTime(requestTime)
             , GroupId(groupId)
         {}
@@ -296,23 +309,27 @@ struct TEvPartitionCommonPrivate
         // BlockSize is used to calculate checksums. If it's 0, checksums won't
         // be calculated.
         const ui32 BlockSizeForChecksums;
+        const EBlobIOOrigin Origin;
         const bool Async;
         const bool CompressedSizeEstimationCandidate;
         const TInstant Deadline;
 
         template <typename TData>
         TWriteBlobRequest(
-                TPartialBlobId blobId,
-                TData data,
-                ui32 blockSizeForChecksums,
-                bool async,
-                bool compressedSizeEstimationCandidate,
-                TInstant deadline = TInstant::Max())
+            TPartialBlobId blobId,
+            TData data,
+            ui32 blockSizeForChecksums,
+            EBlobIOOrigin origin,
+            bool async,
+            bool compressedSizeEstimationCandidate,
+            TInstant deadline = TInstant::Max())
             : BlobId(blobId)
             , Data(std::move(data))
             , BlockSizeForChecksums(blockSizeForChecksums)
+            , Origin(origin)
             , Async(async)
-            , CompressedSizeEstimationCandidate(compressedSizeEstimationCandidate)
+            , CompressedSizeEstimationCandidate(
+                  compressedSizeEstimationCandidate)
             , Deadline(deadline)
         {}
     };
@@ -331,21 +348,22 @@ struct TEvPartitionCommonPrivate
     struct TWriteBlobCompleted
     {
         TPartialBlobId BlobId;
+        const EBlobIOOrigin Origin;
         NKikimr::TStorageStatusFlags StorageStatusFlags;
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
         std::optional<EErrorSource> ErrorSource;
 
-        TWriteBlobCompleted() = default;
-
         TWriteBlobCompleted(
-                const TPartialBlobId& blobId,
-                NKikimr::TStorageStatusFlags storageStatusFlags,
-                double approximateFreeSpaceShare,
-                TDuration requestTime,
-                ui64 bsGroupOperationId)
+            const TPartialBlobId& blobId,
+            EBlobIOOrigin origin,
+            NKikimr::TStorageStatusFlags storageStatusFlags,
+            double approximateFreeSpaceShare,
+            TDuration requestTime,
+            ui64 bsGroupOperationId)
             : BlobId(blobId)
+            , Origin(origin)
             , StorageStatusFlags(storageStatusFlags)
             , ApproximateFreeSpaceShare(approximateFreeSpaceShare)
             , RequestTime(requestTime)
@@ -397,22 +415,23 @@ struct TEvPartitionCommonPrivate
     {
         TPartialBlobId OriginalBlobId;
         TPartialBlobId PatchedBlobId;
+        const ui32 DiffCount;
         NKikimr::TStorageStatusFlags StorageStatusFlags;
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
         std::optional<EErrorSource> ErrorSource = std::nullopt;
 
-        TPatchBlobCompleted() = default;
-
         TPatchBlobCompleted(
-                const TPartialBlobId& originalBlobId,
-                const TPartialBlobId& patchedBlobId,
-                NKikimr::TStorageStatusFlags storageStatusFlags,
-                double approximateFreeSpaceShare,
-                TDuration requestTime)
+            const TPartialBlobId& originalBlobId,
+            const TPartialBlobId& patchedBlobId,
+            ui32 diffCount,
+            NKikimr::TStorageStatusFlags storageStatusFlags,
+            double approximateFreeSpaceShare,
+            TDuration requestTime)
             : OriginalBlobId(originalBlobId)
             , PatchedBlobId(patchedBlobId)
+            , DiffCount(diffCount)
             , StorageStatusFlags(storageStatusFlags)
             , ApproximateFreeSpaceShare(approximateFreeSpaceShare)
             , RequestTime(requestTime)

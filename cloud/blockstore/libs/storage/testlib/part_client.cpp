@@ -69,6 +69,13 @@ TPartitionClient::CreateStatPartitionRequest()
     return std::make_unique<TEvPartition::TEvStatPartitionRequest>();
 }
 
+std::unique_ptr<TEvPartitionCommonPrivate::TEvGetPartCountersRequest>
+TPartitionClient::CreateGetPartCountersRequest()
+{
+    return std::make_unique<
+        TEvPartitionCommonPrivate::TEvGetPartCountersRequest>();
+}
+
 std::unique_ptr<TEvService::TEvWriteBlocksRequest>
 TPartitionClient::CreateWriteBlocksRequest(
     ui32 blockIndex,
@@ -433,6 +440,7 @@ TPartitionClient::CreateReadBlobRequest(
             blobOffsets,
             TGuardedSgList(std::move(sglist)),
             bSGroupId,
+            EBlobIOOrigin::User,
             NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums

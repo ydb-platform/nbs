@@ -145,9 +145,10 @@ void TFlushActor::WriteBlobs(const TActorContext& ctx)
             std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
                 req.BlobId,
                 req.BlobContent.GetGuardedSgList(),
-                0,      // blockSizeForChecksums
-                true,   // async
-                false,  // compressedSizeEstimationCandidate
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::System,
+                true,    // async
+                false,   // compressedSizeEstimationCandidate
                 BlobStorageAsyncRequestTimeout
                     ? ctx.Now() + BlobStorageAsyncRequestTimeout
                     : TInstant::Max()   // deadline

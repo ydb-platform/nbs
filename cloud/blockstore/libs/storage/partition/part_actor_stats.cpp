@@ -20,25 +20,7 @@ void TPartitionActor::UpdateStats(const NProto::TPartitionStats& update)
         UpdatePartitionCounters(stats, update);
     });
 
-    ui32 blockSize = State->GetBlockSize();
-    PartCounters->Cumulative.BytesWritten.Increment(
-        update.GetUserWriteCounters().GetBlocksCount() * blockSize);
-
-    PartCounters->Cumulative.BytesRead.Increment(
-        update.GetUserReadCounters().GetBlocksCount() * blockSize);
-
-    PartCounters->Cumulative.SysBytesWritten.Increment(
-        update.GetSysWriteCounters().GetBlocksCount() * blockSize);
-
-    PartCounters->Cumulative.SysBytesRead.Increment(
-        update.GetSysReadCounters().GetBlocksCount() * blockSize);
-
-    PartCounters->Cumulative.RealSysBytesWritten.Increment(
-        update.GetRealSysWriteCounters().GetBlocksCount() * blockSize);
-
-    PartCounters->Cumulative.RealSysBytesRead.Increment(
-        update.GetRealSysReadCounters().GetBlocksCount() * blockSize);
-
+    // Blob I/O bytes are accounted for by TIOCompanion on completion.
     PartCounters->Cumulative.BatchCount.Increment(
         update.GetUserWriteCounters().GetBatchCount());
 }

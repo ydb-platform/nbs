@@ -522,6 +522,7 @@ void TReadBlocksActor::ReadBlocks(
                 batch.BlobOffsets,
                 ReadHandler->GetGuardedSgList(batch.Requests, baseDisk),
                 batch.GroupId,
+                EBlobIOOrigin::User,
                 BlobReadHandleClass,
                 TInstant::Max(),   // deadline
                 ChecksumsEnabled,

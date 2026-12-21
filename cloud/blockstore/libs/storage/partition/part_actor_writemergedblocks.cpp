@@ -288,6 +288,7 @@ void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
             req.BlobId,
             std::move(req.Content),
             req.ShouldWriteCompressedBlob() ? 0 : BlockSizeForChecksums,
+            EBlobIOOrigin::User,
             false,   // async
             !req.ShouldWriteCompressedBlob() &&
                 !req.CompressionFailed);   // compressedSizeEstimationCandidate

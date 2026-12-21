@@ -1245,6 +1245,14 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         );
 
         UNIT_ASSERT(stats.GetUserWriteCounters().GetExecTime() != 0);
+
+        const auto counters = partition.GetPartCounters();
+        UNIT_ASSERT_VALUES_EQUAL(
+            3 * DefaultBlockSize,
+            counters->DiskCounters->Cumulative.BytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            counters->DiskCounters->Cumulative.BytesRead.Value);
     }
 
     Y_UNIT_TEST(ShouldStoreBlocksInFreshChannel)
@@ -1279,6 +1287,60 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         );
 
         UNIT_ASSERT(stats.GetUserWriteCounters().GetExecTime() != 0);
+
+        const auto counters = partition.GetPartCounters();
+        const auto& disk = *counters->DiskCounters;
+        UNIT_ASSERT_GT(disk.RequestCounters.WriteBlob.FreshRequestBytes, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            disk.RequestCounters.WriteBlob.FreshRequestBytes,
+            disk.Cumulative.BytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(0, disk.Cumulative.BytesRead.Value);
+    }
+
+    Y_UNIT_TEST(ShouldAccountAsyncUserBlobWriteAsUserIO)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        ui32 generation = 0;
+        auto restored = runtime->AddObserver<TEvTablet::TEvRestored>(
+            [&](TEvTablet::TEvRestored::TPtr& ev)
+            {
+                if (ev->Get()->TabletID == TestTabletId) {
+                    generation = ev->Get()->Generation;
+                }
+            });
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        UNIT_ASSERT_GT(generation, 0);
+
+        const TPartialBlobId
+            blobId(generation, 1, DataChannelOffset, DefaultBlockSize, 0, 0);
+        bool asyncPutSeen = false;
+        auto observer = runtime->AddObserver<TEvBlobStorage::TEvPut>(
+            [&](TEvBlobStorage::TEvPut::TPtr& ev)
+            {
+                if (ev->Get()->Id == MakeBlobId(TestTabletId, blobId)) {
+                    asyncPutSeen =
+                        ev->Get()->HandleClass == NKikimrBlobStorage::AsyncBlob;
+                }
+            });
+
+        partition.SendToPipe(
+            std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
+                blobId,
+                GetBlockContent('a'),
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::User,
+                true,      // async
+                false));   // compressedSizeEstimationCandidate
+        const auto write = partition.RecvWriteBlobResponse();
+        UNIT_ASSERT_C(!HasError(write->GetError()), write->GetError());
+        UNIT_ASSERT(asyncPutSeen);
+
+        const auto response = partition.GetPartCounters();
+        const auto& counters = response->DiskCounters->Cumulative;
+        UNIT_ASSERT_VALUES_EQUAL(DefaultBlockSize, counters.BytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(0, counters.SysBytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(0, counters.RealSysBytesWritten.Value);
     }
 
     Y_UNIT_TEST(ShouldStoreBlocksAtTheEndOfAMaxSizeDisk)
@@ -1887,6 +1949,22 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             "",
             GetBlockContent(partition.ReadBlocks(3))
         );
+
+        // Zero markers carry no data and reads of zeroed blocks need no GET.
+        const auto response = partition.GetPartCounters();
+        const auto& counters = response->DiskCounters->Cumulative;
+        UNIT_ASSERT_VALUES_EQUAL(
+            3 * DefaultBlockSize,
+            counters.BytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3 * DefaultBlockSize,
+            counters.BytesRead.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3 * DefaultBlockSize,
+            counters.SysBytesWritten.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3 * DefaultBlockSize,
+            counters.RealSysBytesWritten.Value);
     }
 
     Y_UNIT_TEST(ShouldZeroBlocksWrittenToFreshChannelAfterReboot)
@@ -6069,6 +6147,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         partition.WaitReady();
         partition.WriteBlocks(TBlockRange32::WithLength(0, 1001), 1);
 
+        // Start a new reporting interval before injecting write failures.
+        partition.GetPartCounters();
         UNIT_ASSERT_VALUES_EQUAL(0, contractViolationErrors->Val());
         ui64 expectedContractViolationErrors = 0;
         bool cancelWriteBlob = true;
@@ -6189,6 +6269,11 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             UNIT_ASSERT(!suicideHappened);
             UNIT_ASSERT_VALUES_EQUAL(i + 1, putRequests);
         }
+
+        const auto failedWrites = partition.GetPartCounters();
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            failedWrites->DiskCounters->Cumulative.BytesWritten.Value);
 
         writeBlobShouldViolateContract = false;
 
@@ -7205,6 +7290,20 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             // Both counters increased by reading and writing 301 ChangedBlocks
             // from blobstorage
             statsChecker.CheckStats(stats, 301, 301, 1024, 1024);
+            const auto responseCounters = partition.GetPartCounters();
+            const auto& counters = responseCounters->DiskCounters->Cumulative;
+            UNIT_ASSERT_VALUES_EQUAL(
+                1024 * DefaultBlockSize,
+                counters.SysBytesWritten.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                301 * DefaultBlockSize,
+                counters.RealSysBytesWritten.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                301 * DefaultBlockSize,
+                counters.SysBytesRead.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                301 * DefaultBlockSize,
+                counters.RealSysBytesRead.Value);
         }
 
         partition.WriteBlocks(TBlockRange32::WithLength(0, 256), 3);

@@ -152,6 +152,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     BlobOffsets,
                     GuardedSglist,
                     GroupId,
+                    EBlobIOOrigin::User,
                     NKikimrBlobStorage::FastRead,
                     TInstant::Max(),   // deadline
                     shouldCalculateChecksums,
@@ -267,6 +268,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 E_REJECTED,
                 completed->GetError().GetCode());
             UNIT_ASSERT_VALUES_EQUAL(0, completed->BytesCount);
+            UNIT_ASSERT_VALUES_EQUAL(0, completed->BytesRead);
             UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
             UNIT_ASSERT_STRING_CONTAINS(
                 response->GetError().GetMessage(),
@@ -803,6 +805,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
+                EBlobIOOrigin::User,
                 NKikimrBlobStorage::FastRead,
                 TInstant::Max(),             // deadline
                 false,                       // shouldCalculateChecksums
@@ -907,6 +910,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     TVector<ui16>{0},
                     TGuardedSgList(std::move(sglist)),
                     groupId,
+                    EBlobIOOrigin::User,
                     handleClass,
                     TInstant::Max(),             // deadline
                     false,                       // shouldCalculateChecksums
@@ -973,6 +977,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     blobOffsets,
                     guardedSglist,
                     12,
+                    EBlobIOOrigin::User,
                     NKikimrBlobStorage::FastRead,
                     TInstant::Max(),
                     checksums,
@@ -1003,6 +1008,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         NKikimrProto::OK,
                         queryCount,
                         12);
+                ui32 bytesRead = 0;
                 for (size_t i = 0; i < queryCount; ++i) {
                     auto& response = getResult->Responses[i];
                     if (brokenMask & (1u << i)) {
@@ -1023,6 +1029,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         data.append(TString(blockSize, 'a' + offset));
                     }
                     response.Buffer = TRope(std::move(data));
+                    bytesRead += query.Size;
                 }
                 ActorSystem.Send(new NActors::IEventHandle(
                     readActor,
@@ -1038,6 +1045,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 auto completed = ActorSystem.GrabEdgeEvent<
                     TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
                 UNIT_ASSERT(completed->ErrorSource == std::nullopt);
+                UNIT_ASSERT_VALUES_EQUAL(bytesRead, completed->BytesRead);
                 UNIT_ASSERT_VALUES_EQUAL(
                     checksums ? blobOffsets.size() : 0,
                     response->BlockChecksums.size());
@@ -1104,6 +1112,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     blobOffsets,
                     TGuardedSgList(std::move(sglist)),
                     12,
+                    EBlobIOOrigin::User,
                     NKikimrBlobStorage::FastRead,
                     TInstant::Max(),
                     false,
@@ -1176,6 +1185,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
+                EBlobIOOrigin::User,
                 NKikimrBlobStorage::FastRead,
                 TInstant::Max(),             // deadline
                 false,                       // shouldCalculateChecksums
@@ -1258,6 +1268,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
+                EBlobIOOrigin::User,
                 NKikimrBlobStorage::FastRead,
                 TInstant::Max(),             // deadline
                 false,                       // shouldCalculateChecksums
@@ -1340,6 +1351,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         TVector<ui16>{0, 1},
                         TGuardedSgList(std::move(sglist)),
                         12,
+                        EBlobIOOrigin::User,
                         NKikimrBlobStorage::FastRead,
                         TInstant::Max(),
                         false,

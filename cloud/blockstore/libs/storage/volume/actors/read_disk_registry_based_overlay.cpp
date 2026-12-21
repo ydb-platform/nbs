@@ -390,6 +390,7 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::HandleDescribeBlocksCompleted(
                 std::move(request.BlobOffsets),
                 BaseDiskRequest.Sglist.Create(std::move(sgList)),
                 request.GroupId,
+                EBlobIOOrigin::User,
                 NKikimrBlobStorage::FastRead,
                 TInstant::Max(),
                 false,

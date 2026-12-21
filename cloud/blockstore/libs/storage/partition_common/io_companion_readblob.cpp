@@ -114,24 +114,6 @@ void TIOCompanion::HandleReadBlobCompleted(
             ctx.Now(), channel, groupId, msg->BytesCount, isOverlayDisk));
     }
 
-    if (isOverlayDisk) {
-        // Treat this situation as we were reading from base disk.
-        // TODO(svartmetal): verify that |blobTabletId| corresponds to base
-        // disk partition tablet.
-
-        PartCounters->Access(
-            [&](auto& counters)
-            {
-                counters->RequestCounters.ReadBlob.AddRequest(
-                    msg->RequestTime.MicroSeconds(),
-                    msg->BytesCount,
-                    1,
-                    EChannelDataKind::External);
-            });
-
-        return;
-    }
-
     PartCounters->Access(
         [&](auto& counters)
         {
@@ -139,8 +121,20 @@ void TIOCompanion::HandleReadBlobCompleted(
                 msg->RequestTime.MicroSeconds(),
                 msg->BytesCount,
                 1,
-                ChannelsState.GetChannelDataKind(channel));
+                isOverlayDisk ? EChannelDataKind::External
+                              : ChannelsState.GetChannelDataKind(channel));
+
+            if (msg->Origin == EBlobIOOrigin::System) {
+                counters->Cumulative.SysBytesRead.Increment(msg->BytesRead);
+                counters->Cumulative.RealSysBytesRead.Increment(msg->BytesRead);
+            } else {
+                counters->Cumulative.BytesRead.Increment(msg->BytesRead);
+            }
         });
+
+    if (isOverlayDisk) {
+        return;
+    }
 
     ChannelsState.CompleteIORequest(channel);
 

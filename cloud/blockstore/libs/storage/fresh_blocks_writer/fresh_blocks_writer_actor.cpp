@@ -235,29 +235,9 @@ void TFreshBlocksWriterActor::UpdateStats(const NProto::TPartitionStats& update)
     SharedState->PartStats.Access([&](NProto::TPartitionStats& stats)
                       { UpdatePartitionCounters(stats, update); });
 
-    auto blockSize = PartitionConfig.GetBlockSize();
-
     SharedState->PartCounters.Access(
         [&](auto& partCounters)
         {
-            partCounters->Cumulative.BytesWritten.Increment(
-                update.GetUserWriteCounters().GetBlocksCount() * blockSize);
-
-            partCounters->Cumulative.BytesRead.Increment(
-                update.GetUserReadCounters().GetBlocksCount() * blockSize);
-
-            partCounters->Cumulative.SysBytesWritten.Increment(
-                update.GetSysWriteCounters().GetBlocksCount() * blockSize);
-
-            partCounters->Cumulative.SysBytesRead.Increment(
-                update.GetSysReadCounters().GetBlocksCount() * blockSize);
-
-            partCounters->Cumulative.RealSysBytesWritten.Increment(
-                update.GetRealSysWriteCounters().GetBlocksCount() * blockSize);
-
-            partCounters->Cumulative.RealSysBytesRead.Increment(
-                update.GetRealSysReadCounters().GetBlocksCount() * blockSize);
-
             partCounters->Cumulative.BatchCount.Increment(
                 update.GetUserWriteCounters().GetBatchCount());
         });

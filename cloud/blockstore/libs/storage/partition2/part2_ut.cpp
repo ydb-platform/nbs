@@ -792,6 +792,7 @@ public:
                 blobOffsets,
                 std::move(sglist),
                 bSGroupId,
+                EBlobIOOrigin::User,
                 NKikimrBlobStorage::FastRead,
                 TInstant::Max(),   // deadline
                 false,             // shouldCalculateChecksums

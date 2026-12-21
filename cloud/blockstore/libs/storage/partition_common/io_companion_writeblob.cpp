@@ -234,6 +234,7 @@ void TWriteBlobActor::NotifyCompleted(
         std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobCompleted>(
             response.GetError(),
             Request->BlobId,
+            Request->Origin,
             StorageStatusFlags,
             ApproximateFreeSpaceShare,
             ResponseReceived - RequestSent,
@@ -445,13 +446,25 @@ void TIOCompanion::HandleWriteBlobCompleted(
             msg->BlobId.BlobSize()));
     }
 
-    PartCounters->Access([&](auto& counters) {
-        counters->RequestCounters.WriteBlob.AddRequest(
-            msg->RequestTime.MicroSeconds(),
-            msg->BlobId.BlobSize(),
-            1,
-            ChannelsState.GetChannelDataKind(channel));
-    });
+    PartCounters->Access(
+        [&](auto& counters)
+        {
+            const auto bytes = msg->BlobId.BlobSize();
+            counters->RequestCounters.WriteBlob.AddRequest(
+                msg->RequestTime.MicroSeconds(),
+                bytes,
+                1,
+                ChannelsState.GetChannelDataKind(channel));
+
+            if (SUCCEEDED(msg->GetStatus())) {
+                if (msg->Origin == EBlobIOOrigin::System) {
+                    counters->Cumulative.SysBytesWritten.Increment(bytes);
+                    counters->Cumulative.RealSysBytesWritten.Increment(bytes);
+                } else {
+                    counters->Cumulative.BytesWritten.Increment(bytes);
+                }
+            }
+        });
 
     ChannelsState.CompleteIORequest(channel);
 

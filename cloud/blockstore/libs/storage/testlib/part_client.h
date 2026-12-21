@@ -63,6 +63,9 @@ public:
     std::unique_ptr<TEvPartition::TEvStatPartitionRequest>
     CreateStatPartitionRequest();
 
+    std::unique_ptr<TEvPartitionCommonPrivate::TEvGetPartCountersRequest>
+    CreateGetPartCountersRequest();
+
     std::unique_ptr<TEvService::TEvWriteBlocksRequest> CreateWriteBlocksRequest(
         ui32 blockIndex,
         TString blockContent);
@@ -302,6 +305,7 @@ public:
     BLOCKSTORE_PARTITION_REQUESTS(BLOCKSTORE_DECLARE_METHOD, TEvPartition)
     BLOCKSTORE_PARTITION_REQUESTS_PRIVATE(BLOCKSTORE_DECLARE_METHOD, TEvPartitionPrivate)
     BLOCKSTORE_PARTITION_COMMON_REQUESTS_PRIVATE(BLOCKSTORE_DECLARE_METHOD, TEvPartitionCommonPrivate)
+    BLOCKSTORE_DECLARE_METHOD(GetPartCounters, TEvPartitionCommonPrivate)
     BLOCKSTORE_PARTITION_REQUESTS_FWD_SERVICE(BLOCKSTORE_DECLARE_METHOD, TEvService)
     BLOCKSTORE_PARTITION_REQUESTS_FWD_VOLUME(BLOCKSTORE_DECLARE_METHOD, TEvVolume)
 

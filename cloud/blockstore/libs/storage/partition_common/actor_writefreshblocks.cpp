@@ -172,13 +172,15 @@ void TWriteFreshBlocksActor::WriteBlob(const NActors::TActorContext& ctx)
         0   // partId
     );
 
-    auto request = std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
-        CombinedContext,
-        BlobId,
-        std::move(BlobContent),
-        0,      // blockSizeForChecksums
-        false,  // async
-        false); // compressedSizeEstimationCandidate
+    auto request =
+        std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
+            CombinedContext,
+            BlobId,
+            std::move(BlobContent),
+            0,   // blockSizeForChecksums
+            EBlobIOOrigin::User,
+            false,    // async
+            false);   // compressedSizeEstimationCandidate
 
     NCloud::Send(
         ctx,

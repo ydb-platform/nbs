@@ -253,9 +253,10 @@ void TWriteMixedBlocksActor::WriteBlobs(const TActorContext& ctx)
             std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
                 req.BlobId,
                 std::move(guardedSglist),
-                0,        // blockSizeForChecksums
-                false,  // async
-                false); // compressedSizeEstimationCandidate
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::User,
+                false,    // async
+                false);   // compressedSizeEstimationCandidate
 
         ui64 requestId = 0;
 

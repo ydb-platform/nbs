@@ -238,6 +238,7 @@ NProto::TError TScanDiskActor::SendReadBlobRequest(
             std::move(blobOffsets),
             std::move(subSgList),
             blobMark.BSGroupId,
+            EBlobIOOrigin::System,
             NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums

@@ -53,6 +53,7 @@ private:
     TVector<TBlockRange32> QueryBlockRanges;
     TVector<NKikimr::TEvBlobStorage::TEvGet::TQuery> Queries;
     ui32 BytesCount = 0;
+    ui32 BytesRead = 0;
 
     TInstant RequestSent;
     TInstant ResponseReceived;

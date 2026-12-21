@@ -429,6 +429,11 @@ void TPartitionActor::CompleteWriteBlocks(
 
         UpdateCPUUsageStat(ctx.Now(), execCycles);
         UpdateNetworkStat(ctx.Now(), totalBytes);
+
+        // Fresh blocks written directly to the tablet DB bypass WriteBlob.
+        if (!args.Interrupted) {
+            PartCounters->Cumulative.BytesWritten.Increment(totalBytes);
+        }
     }
 
     NProto::TPartitionStats stats;

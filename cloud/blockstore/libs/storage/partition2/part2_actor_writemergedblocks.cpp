@@ -194,9 +194,10 @@ void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
             std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
                 req.BlobId,
                 std::move(guardedSglist),
-                0,        // blockSizeForChecksums
-                false,  // async
-                true);  // compressedSizeEstimationCandidate
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::User,
+                false,   // async
+                true);   // compressedSizeEstimationCandidate
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(

@@ -298,6 +298,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                     std::move(req.DataBlobOffsets),
                     req.BlobContent.GetGuardedSgList(),
                     req.GroupId,
+                    EBlobIOOrigin::System,
                     NKikimrBlobStorage::AsyncRead,
                     readBlobDeadline,   // deadline
                     false,              // shouldCalculateChecksums
@@ -341,9 +342,10 @@ void TCompactionActor::WriteBlobs(const TActorContext& ctx)
                 TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
                 req.BlobId,
                 BuildBlobContent(req),
-                0,        // blockSizeForChecksums
-                true,   // async
-                true);  // compressedSizeEstimationCandidate
+                0,   // blockSizeForChecksums
+                EBlobIOOrigin::System,
+                true,    // async
+                true);   // compressedSizeEstimationCandidate
 
             if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
                 LWTRACK(
