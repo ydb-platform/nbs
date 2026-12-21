@@ -144,12 +144,12 @@ struct TTestEnv
     }
 };
 
-TTestEnv CreateTestEnv(IBlockStorePtr service)
+TTestEnv CreateTestEnv(
+    IBlockStorePtr service,
+    const NProto::TRdmaTarget& rdmaTargetProto = {})
 {
     auto server = std::make_shared<TTestServer>();
 
-    NProto::TRdmaTarget rdmaTargetProto;
-    rdmaTargetProto.SetWorkerThreads(1);
     auto config =
         std::make_shared<TBlockstoreServerRdmaTargetConfig>(rdmaTargetProto);
 
@@ -202,9 +202,9 @@ TString SerializeWriteBlocksRequest(const TString& data)
     return buffer;
 }
 
-// The target has a single worker, so a ping sent while the service is being
-// called is handled only after the task that called it is over.
-void WaitForHandlingTask(
+// Ping replies synchronously on the thread handling the request.
+// With a single worker it also serves as a barrier for previous tasks.
+TReply PingAndWait(
     const NCloud::NStorage::NRdma::IServerHandlerPtr& handler,
     TTestEndpoint& endpoint)
 {
@@ -221,6 +221,7 @@ void WaitForHandlingTask(
     auto reply = endpoint.WaitReply(&context);
     handler->HandleRequest(&context, handler->CreateCallContext(), in, out);
     reply.Wait();
+    return reply.GetValue();
 }
 
 }   // namespace
@@ -229,6 +230,34 @@ void WaitForHandlingTask(
 
 Y_UNIT_TEST_SUITE(TRequestHandlerTest)
 {
+    Y_UNIT_TEST(ShouldHandleRequestsInlineOnlyForExplicitZeroWorkers)
+    {
+        const auto caller = std::this_thread::get_id();
+        auto dispatch = [](const NProto::TRdmaTarget& config)
+        {
+            auto env = CreateTestEnv(std::make_shared<TTestService>(), config);
+            auto reply = PingAndWait(env.GetHandler(), *env.GetEndpoint());
+            env.Target->Stop();
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, reply.Error);
+            return reply.ThreadId;
+        };
+
+        NProto::TRdmaTarget config;
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            TBlockstoreServerRdmaTargetConfig(config).WorkerThreads);
+        UNIT_ASSERT(dispatch(config) != caller);
+
+        config.SetWorkerThreads(0);
+        UNIT_ASSERT(dispatch(config) == caller);
+
+        config.SetWorkerThreads(2);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            TBlockstoreServerRdmaTargetConfig(config).WorkerThreads);
+        UNIT_ASSERT(dispatch(config) != caller);
+    }
+
     Y_UNIT_TEST(ShouldCloseGuardedSgListOnReadBlocksComplete)
     {
         auto service = std::make_shared<TTestService>();
@@ -509,7 +538,7 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
             inBuf,
             outBuf);
         serviceCalled.GetFuture().Wait();
-        WaitForHandlingTask(handler, *endpoint);
+        PingAndWait(handler, *endpoint);
 
         response.SetValue({});
 
@@ -551,7 +580,7 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
             inBuf,
             outBuf);
         serviceCalled.GetFuture().Wait();
-        WaitForHandlingTask(handler, *endpoint);
+        PingAndWait(handler, *endpoint);
 
         response.SetValue({});
 

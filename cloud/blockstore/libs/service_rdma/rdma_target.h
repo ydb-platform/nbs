@@ -17,6 +17,7 @@ struct TBlockstoreServerRdmaTargetConfig
 {
     TString Host = "localhost";
     ui32 Port = 10088;
+    // An explicit zero runs request handlers on the RDMA completion thread.
     ui32 WorkerThreads = 1;
 
     explicit TBlockstoreServerRdmaTargetConfig(
@@ -32,8 +33,8 @@ struct TBlockstoreServerRdmaTargetConfig
             Port = port;
         }
 
-        if (auto threads = target.GetWorkerThreads()) {
-            WorkerThreads = threads;
+        if (target.HasWorkerThreads()) {
+            WorkerThreads = target.GetWorkerThreads();
         }
     }
 };

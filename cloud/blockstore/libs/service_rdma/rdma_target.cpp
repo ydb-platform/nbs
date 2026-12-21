@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/service/service.h>
 
 #include <cloud/storage/core/libs/common/block_data_ref.h>
+#include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/thread_pool.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -715,15 +716,17 @@ IStartablePtr CreateBlockstoreServerRdmaTarget(
     NCloud::NStorage::NRdma::IServerPtr server,
     IBlockStorePtr service)
 {
-    auto threadPool = CreateThreadPool("RDMA", rdmaTargetConfig->WorkerThreads);
-    threadPool->Start();
+    const auto workers = rdmaTargetConfig->WorkerThreads;
+    auto taskQueue =
+        workers ? CreateThreadPool("RDMA", workers) : CreateTaskQueueStub();
+    taskQueue->Start();
 
     return std::make_shared<TRdmaTarget>(
         std::move(rdmaTargetConfig),
         std::move(logging),
         std::move(traceSerializer),
         std::move(server),
-        std::move(threadPool),
+        std::move(taskQueue),
         std::move(service));
 }
 
