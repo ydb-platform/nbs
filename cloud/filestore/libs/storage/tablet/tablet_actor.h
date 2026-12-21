@@ -376,6 +376,10 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    // see tablet_actor_syncshardsessions.cpp
+    void StartBatchedSyncSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,

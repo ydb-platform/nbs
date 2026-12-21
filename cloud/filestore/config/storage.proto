@@ -1076,4 +1076,15 @@ message TStorageConfig
     // The minimum fast shard count of a filesystem with fast shards,
     // regardless of its size.
     optional uint32 MinFastShardCount = 577;
+
+    // Enables lazy shard sessions, see
+    // doc/filestore/design/lazy_shard_sessions.md:
+    // * The sync of the shard sessions processes the shards in batches, one
+    //   by one, and sends all the sessions which a shard needs in a single
+    //   request.
+    optional bool LazyShardSessionsEnabled = 578;
+
+    // The max number of shards in a batch of the sync of the shard sessions
+    // if LazyShardSessionsEnabled is set, 0 - all the shards.
+    optional uint32 MaxShardSessionsSyncInflight = 579;
 }

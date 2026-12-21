@@ -33,6 +33,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(Compaction,                             __VA_ARGS__)                   \
     xxx(CollectGarbage,                         __VA_ARGS__)                   \
     xxx(SyncSessions,                           __VA_ARGS__)                   \
+    xxx(SyncShardSessionsBatch,                 __VA_ARGS__)                   \
     xxx(CleanupSessions,                        __VA_ARGS__)                   \
     xxx(DeleteCheckpoint,                       __VA_ARGS__)                   \
     xxx(DumpCompactionRange,                    __VA_ARGS__)                   \
@@ -246,6 +247,30 @@ struct TEvIndexTabletPrivate
     struct TSyncShardSessionsOneByOneResponse
     {
         TShardSessionsInfo Info;
+    };
+
+    //
+    // SyncShardSessionsBatch: the sync of the shard sessions which processes
+    // the shards in batches, see TBatchedSyncShardSessionsActor. The request
+    // has the shards of a batch with the sessions which they have, the
+    // response has the sessions which each of these shards needs. The sync
+    // sends them to the shards and reports the completion of the batch.
+    //
+
+    struct TSyncShardSessionsBatchRequest
+    {
+        // the sessions of each shard of the batch
+        TVector<NProtoPrivate::TDescribeSessionsResponse> Shards;
+    };
+
+    struct TSyncShardSessionsBatchResponse
+    {
+        // for each shard of the request, in the same order
+        TVector<NProtoPrivate::TSyncShardSessionsRequest> Sessions;
+    };
+
+    struct TSyncShardSessionsBatchCompleted
+    {
     };
 
     //
