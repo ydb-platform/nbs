@@ -3,8 +3,6 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/mem/memshard.h>
 
-#include <silk/util/logger.h>
-
 namespace NCloud::NFastShard {
 
 namespace {

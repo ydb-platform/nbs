@@ -147,7 +147,8 @@ private:
             NThreading::NewPromise<NProto::TError>();
 
     };
-    TTearDownState TearDownState;
+    std::shared_ptr<TTearDownState> TearDownState =
+        std::make_shared<TTearDownState>();
 
 public:
     explicit TFiberShard(std::shared_ptr<TFiberShardImpl> impl)
@@ -156,7 +157,7 @@ public:
 
     ~TFiberShard() override
     {
-        Y_ABORT_UNLESS(TearDownState.Promise.HasValue());
+        Y_ABORT_UNLESS(TearDownState->Promise.HasValue());
     }
 
 private:
@@ -298,6 +299,10 @@ private:
     {
         std::shared_ptr<TFiberShardImpl> Impl;
         TInflightFiberRegistry* InflightFibers = nullptr;
+
+        // holding this to make sure that tear-down state lives at least as long
+        // as the on-completion callback
+        std::shared_ptr<TTearDownState> TearDownState;
     };
 
     static int TearDownFiberMain(TFiberShardTearDownParams* params) noexcept
@@ -414,7 +419,7 @@ public:
         //
 
         if (!InflightFibers.StartDraining()) {
-            return TearDownState.Promise;
+            return TearDownState->Promise;
         }
 
         //
@@ -432,7 +437,7 @@ public:
         //
 
         const bool subscribed =
-            TearDownState.subscribe(OnTearDownFiberCompletion);
+            TearDownState->subscribe(OnTearDownFiberCompletion);
         Y_ABORT_UNLESS(subscribed); // if it's false it means logic violation -
                                     // this future has already been set
 
@@ -444,8 +449,9 @@ public:
             TearDownFiberMain,
             TFiberShardTearDownParams{
                 .Impl = Impl,
-                .InflightFibers = &InflightFibers},
-            &TearDownState);
+                .InflightFibers = &InflightFibers,
+                .TearDownState = TearDownState},
+            &*TearDownState);
         if (r) {
             //
             // Should not happen. Tearing down in-place - for safety.
@@ -455,10 +461,10 @@ public:
                 "failed to spawn tear-down fiber: %s - tearing down in-place.",
                 NCloud::NFastShard::SystemErrorText(r).c_str());
             DoTearDown(*Impl, InflightFibers);
-            TearDownState.Promise.SetValue({});
+            TearDownState->Promise.SetValue({});
         }
 
-        return TearDownState.Promise;
+        return TearDownState->Promise;
     }
 
 #define FAST_SHARD_FB_DEFINE_METHOD(name, ns, ...)                             \
