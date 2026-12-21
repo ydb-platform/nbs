@@ -58,7 +58,7 @@ private:
     TPartitionChannelsState& ChannelsState;
 
     TBlobErrorCounter WriteBlobErrors;
-    TBlobErrorCounter ReadBlobErrors;
+    ui32 ReadBlobErrorCount = 0;
     TBlobErrorCounter PatchBlobErrors;
 
     TLogTitle& LogTitle;

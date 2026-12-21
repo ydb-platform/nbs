@@ -6014,6 +6014,15 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
 
         readBlobShouldViolateContract = false;
+        for (ui32 i = 0; i < config.GetMaxReadBlobErrorsBeforeSuicide(); ++i) {
+            auto request = partition.CreateReadBlocksRequest(0);
+            request->Record.MutableHeaders()->SetIsBackgroundRequest(true);
+            partition.SendToPipe(std::move(request));
+            UNIT_ASSERT(
+                FAILED(partition.RecvReadBlocksResponse()->GetStatus()));
+            UNIT_ASSERT(!suicideHappened);
+        }
+
         readBlobCount = 0;
 
         for (ui32 i = 1; i < config.GetMaxReadBlobErrorsBeforeSuicide(); i++) {
@@ -6046,50 +6055,6 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             );
             UNIT_ASSERT(!suicideHappened);
         }
-    }
-
-    Y_UNIT_TEST(ShouldIgnoreOutOfSpaceAndRestartOnBlockedReadBlob)
-    {
-        auto config = DefaultConfig();
-        config.SetWriteBlobThreshold(1_MB);
-        config.SetMaxReadBlobErrorsBeforeSuicide(3);
-        config.SetMaxIORequestsInFlight(1);
-        auto runtime = PrepareTestActorRuntime(config);
-
-        TPartitionClient partition(*runtime);
-        partition.WaitReady();
-        partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 1);
-
-        auto status = NKikimrProto::OUT_OF_SPACE;
-        bool tabletDead = false;
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& ev)
-            {
-                if (ev->GetTypeRewrite() == TEvBlobStorage::EvGetResult &&
-                    !tabletDead)
-                {
-                    auto* msg = ev->Get<TEvBlobStorage::TEvGetResult>();
-                    UNIT_ASSERT_VALUES_EQUAL(1, msg->ResponseSz);
-                    msg->Responses[0].Status = status;
-                } else if (ev->GetTypeRewrite() == TEvTablet::EvTabletDead) {
-                    tabletDead = true;
-                }
-                return TTestActorRuntime::DefaultObserverFunc(ev);
-            });
-
-        for (ui32 i = 0; i < config.GetMaxReadBlobErrorsBeforeSuicide(); ++i) {
-            partition.SendReadBlocksRequest(0);
-            UNIT_ASSERT(
-                FAILED(partition.RecvReadBlocksResponse()->GetStatus()));
-            UNIT_ASSERT(!tabletDead);
-        }
-
-        status = NKikimrProto::BLOCKED;
-        auto request = partition.CreateReadBlocksRequest(0);
-        request->Record.MutableHeaders()->SetIsBackgroundRequest(true);
-        partition.SendToPipe(std::move(request));
-        UNIT_ASSERT(FAILED(partition.RecvReadBlocksResponse()->GetStatus()));
-        UNIT_ASSERT(tabletDead);
     }
 
     Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxWriteBlobErrorsHappen)

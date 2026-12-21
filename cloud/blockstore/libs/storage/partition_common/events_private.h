@@ -162,7 +162,7 @@ struct TEvPartitionCommonPrivate
         ui32 BytesCount = 0;
         TDuration RequestTime;
         ui32 GroupId = 0;
-        std::optional<NKikimrProto::EReplyStatus> BlobStorageStatus;
+        bool DeadlineSeen = false;
         std::optional<EErrorSource> ErrorSource = std::nullopt;
         ui64 BSGroupOperationId = 0;
         bool IsBackgroundRequest = false;

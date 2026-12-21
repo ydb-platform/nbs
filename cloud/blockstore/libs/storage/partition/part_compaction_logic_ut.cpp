@@ -6,6 +6,7 @@
 #include <cloud/blockstore/libs/common/block_range.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
+#include <cloud/blockstore/libs/storage/model/channel_permissions.h>
 #include <cloud/blockstore/libs/storage/partition_common/part_thread_safe_state.h>
 #include <cloud/blockstore/libs/storage/testlib/test_executor.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
@@ -59,11 +60,16 @@ TFreeSpaceConfig DefaultFreeSpaceConfig()
     return {0.25, 0.15};
 }
 
-TPartitionState MakeState(size_t blockCount = 2048, bool mixedBlocksFilterEnabled = false)
+TPartitionState MakeState(
+    size_t blockCount = 2048,
+    bool mixedBlocksFilterEnabled = false,
+    ui32 mergedChannelCount = 1)
 {
+    auto meta = DefaultConfig(mergedChannelCount, blockCount);
+    const auto numChannels = meta.GetConfig().ExplicitChannelProfilesSize();
     auto threadSafeState = std::make_shared<TPartitionThreadSafeState>();
     return TPartitionState(
-        DefaultConfig(1, blockCount),
+        std::move(meta),
         BuildDefaultCompactionPolicy(5, 0, false),
         0,   // compactionScoreHistorySize
         0,   // cleanupScoreHistorySize
@@ -74,7 +80,7 @@ TPartitionState MakeState(size_t blockCount = 2048, bool mixedBlocksFilterEnable
         100,           // reassignFreshChannelsPercentageThreshold
         100,           // reassignMixedChannelsPercentageThreshold
         false,         // reassignSystemChannelsImmediately
-        5,             // channelCount (System + Log + Index + 1 Merged + Fresh)
+        numChannels,   // System + Log + Index + Merged + Fresh
         0,             // mixedIndexCacheSize
         10000,         // allocationUnit
         100,           // maxBlobsPerUnit
@@ -772,6 +778,65 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
             blobsToReadBlobMetas.size());
         for (const auto& blobId: blobsToReadBlockMasks) {
             UNIT_ASSERT(blobsToReadBlobMetas.contains(blobId));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldSkipPatchCandidateOnChannelWithoutSystemWrites)
+    {
+        auto state = MakeState(
+            2048,    // blockCount
+            false,   // mixedBlocksFilterEnabled
+            2);      // mergedChannelCount
+        auto storageInfo = MakeStorageInfo(state.GetChannelCount());
+
+        constexpr ui32 blobSize = 2 * DefaultBlockSize;
+        const TPartialBlobId fullBlob(1, 1, 3, blobSize, 0, 0);
+        constexpr ui32 writableChannel = 4;
+        state.UpdatePermissions(fullBlob.Channel(), {});
+        state.UpdatePermissions(
+            writableChannel,
+            EChannelPermission::SystemWritesAllowed);
+
+        for (bool sameSize: {false, true}) {
+            const TPartialBlobId writableBlob(
+                1,
+                2,
+                writableChannel,
+                sameSize ? blobSize : DefaultBlockSize,
+                0,
+                0);
+
+            TTxPartition::TRangeCompaction args(
+                0,
+                TBlockRange32::WithLength(0, 2));
+            args.MarkBlock(0, fullBlob.CommitId(), fullBlob, 0, false);
+            args.MarkBlock(1, writableBlob.CommitId(), writableBlob, 0, false);
+
+            TVector<TBlobCompactionRequest> requests;
+            TVector<TRangeCompactionInfo> rangeCompactionInfos;
+            CompleteRangeCompaction(
+                true,   // blobPatchingEnabled
+                0,      // mergedBlobThreshold
+                MakeCommitId(1, 3),
+                TTestExecutor::TabletId,
+                false,   // shouldRecreateBlobMetas
+                storageInfo,
+                state,
+                args,
+                requests,
+                rangeCompactionInfos,
+                0);
+
+            UNIT_ASSERT_VALUES_EQUAL(1, rangeCompactionInfos.size());
+            const auto& result = rangeCompactionInfos.front();
+            UNIT_ASSERT_VALUES_EQUAL(
+                writableChannel,
+                result.DataBlobId.Channel());
+            if (sameSize) {
+                UNIT_ASSERT_VALUES_EQUAL(writableBlob, result.OriginalBlobId);
+            } else {
+                UNIT_ASSERT(!result.OriginalBlobId);
+            }
         }
     }
 

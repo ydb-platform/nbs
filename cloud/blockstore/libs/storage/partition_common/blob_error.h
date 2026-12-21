@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cloud/blockstore/libs/storage/core/channel_permissions.h>
+#include <contrib/ydb/core/base/blobstorage.h>
 
 #include <util/string/builder.h>
 
@@ -15,10 +15,16 @@ inline bool IsOutOfSpaceError(
     NKikimr::TStorageStatusFlags flags)
 {
     // DSProxy can aggregate VDisk OUT_OF_SPACE replies into ERROR while
-    // preserving the disk space flags.
+    // preserving the disk space flags. VDisks still accept ordinary writes at
+    // LightOrange and start rejecting them at PreOrange.
+    constexpr auto outOfSpaceMask =
+        static_cast<NKikimrBlobStorage::EStatusFlags>(
+            NKikimrBlobStorage::StatusDiskSpacePreOrange |
+            NKikimrBlobStorage::StatusDiskSpaceOrange |
+            NKikimrBlobStorage::StatusDiskSpaceRed |
+            NKikimrBlobStorage::StatusDiskSpaceBlack);
     return status == NKikimrProto::OUT_OF_SPACE ||
-           (status == NKikimrProto::ERROR &&
-            !StorageStatusFlags2ChannelPermissions(flags));
+           (status == NKikimrProto::ERROR && flags.Check(outOfSpaceMask));
 }
 
 inline TString GetBlobErrorRestartReason(

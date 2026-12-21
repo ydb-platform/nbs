@@ -167,29 +167,23 @@ void TIOCompanion::HandleReadBlobCompleted(
                 FormatError(msg->GetError()).c_str());
         }
 
-        if (msg->BlobStorageStatus == NKikimrProto::DEADLINE) {
+        if (msg->DeadlineSeen) {
             PartCounters->Access(
                 [](auto& counters)
                 { counters->Simple.ReadBlobDeadlineCount.Increment(1); });
         }
 
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
-            (!msg->IsBackgroundRequest ||
-             msg->BlobStorageStatus == NKikimrProto::BLOCKED) &&
-            ReadBlobErrors.RegisterError(
-                msg->BlobStorageStatus,
-                {},
-                Config->GetMaxReadBlobErrorsBeforeSuicide()))
+            !msg->IsBackgroundRequest &&
+            ++ReadBlobErrorCount >= Config->GetMaxReadBlobErrorsBeforeSuicide())
         {
             ReportTabletBSFailure(
                 PartitionConfig.GetDiskId(),
                 PartitionConfig.GetCloudId(),
                 PartitionConfig.GetFolderId(),
-                TStringBuilder() << "Stop tablet because of "
-                                 << GetBlobErrorRestartReason(
-                                        "ReadBlob",
-                                        msg->BlobStorageStatus)
-                                 << ": " << FormatError(msg->GetError()),
+                TStringBuilder()
+                    << "Stop tablet because of too many ReadBlob errors: "
+                    << FormatError(msg->GetError()),
                 {{"actor", ev->Sender.ToString()}, {"group", groupId}});
             Client.Poison(ctx);
             return;
