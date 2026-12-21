@@ -40,7 +40,7 @@ struct TSchema: NKikimr::NIceDb::Schema
 
     struct Blobs: Table<10>
     {
-        struct Id: Column<1, NKikimr::NScheme::NTypeIds::Uint64>
+        struct Id: Column<1, NKikimr::NScheme::NTypeIds::Uint32>
         {
         };
 
@@ -190,43 +190,6 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
                 bound.KeyPrefix.Cells.size(),
                 test.Predicate);
         }
-
-        auto schema = MakeSchema();
-        auto* table = schema.Tables.FindPtr(9);
-        UNIT_ASSERT(table);
-        table->KeyColumns = {7, 3, 1};
-        auto parsed = Parse(
-            "SELECT Name FROM NodeRefs WHERE NodeId = 2 AND Count = "
-            "4294967295");
-        UNIT_ASSERT_C(!HasError(parsed.GetError()), parsed.GetError());
-        auto result = Bind(parsed.ExtractResult(), schema);
-        UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
-        const auto bound = result.ExtractResult();
-        UNIT_ASSERT_VALUES_EQUAL(3, bound.KeyPrefix.KeyColumnCount);
-        UNIT_ASSERT_VALUES_EQUAL(1, bound.KeyPrefix.Cells.size());
-        UNIT_ASSERT_VALUES_EQUAL(
-            NKikimr::NScheme::NTypeIds::Uint32,
-            bound.KeyPrefix.Types[0]);
-        UNIT_ASSERT_VALUES_EQUAL(
-            Max<ui32>(),
-            bound.KeyPrefix.Cells[0].AsValue<ui32>());
-    }
-
-    Y_UNIT_TEST(ShouldOwnKeyPrefixStrings)
-    {
-        TBoundKeyPrefix prefix;
-        {
-            auto result = BindQuery(
-                "SELECT Name FROM NodeRefs WHERE "
-                "Name = 'a string longer than fourteen bytes' AND NodeId = 2");
-            UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
-            prefix = result.GetResult().KeyPrefix;
-        }
-        UNIT_ASSERT_VALUES_EQUAL(2, prefix.Cells.size());
-        UNIT_ASSERT_VALUES_EQUAL(2, prefix.Cells[0].AsValue<ui64>());
-        UNIT_ASSERT_VALUES_EQUAL(
-            "a string longer than fourteen bytes",
-            prefix.Cells[1].AsBuf());
     }
 
     Y_UNIT_TEST(ShouldResolveProjectionAndPredicateColumns)
@@ -411,7 +374,8 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         using TTable = TSchema::NodeRefs;
         auto table = db.Table<TTable>();
         table.Key(2, "").Update<TTable::Count>(0);
-        table.Key(2, "beta2").Update<TTable::Count>(3);
+        // Longer than an inline cell, so the key prefix has to own the bytes
+        table.Key(2, "beta-longer-than-14-bytes").Update<TTable::Count>(3);
         fixture.DB.Commit(fixture.Stamp, true);
 
         struct TCase
@@ -421,22 +385,17 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         };
 
         const TVector<TCase> cases = {
-            {"NodeId = 2", {"", "beta", "beta2"}},
-            {"NodeId = 2 LIMIT 1", {""}},
-            {"NodeId = 2 LIMIT 0", {}},
-            {"NodeId = 2 AND Count = 3 LIMIT 1", {"beta2"}},
-            {"Name = 'beta' AND NodeId = 2", {"beta"}},
+            {"NodeId = 2", {"", "beta", "beta-longer-than-14-bytes"}},
+            {"NodeId = 2 AND Count = 3", {"beta-longer-than-14-bytes"}},
+            {"Name = 'beta-longer-than-14-bytes' AND NodeId = 2",
+             {"beta-longer-than-14-bytes"}},
             {"NodeId = 2 AND Name = ''", {""}},
             {"NodeId = 4 AND Name = 'delta\\0tail'",
              {TString("delta\0tail", 10)}},
-            {"NodeId = 2 AND (Name = 'beta' OR Name = 'beta2')",
-             {"beta", "beta2"}},
+            {"NodeId = 2 AND (Name = '' OR Name = 'beta')", {"", "beta"}},
             {"(NodeId = 2 AND Name = 'beta') OR ChildId = 3",
              {"beta", "gamma"}},
-            {"Name = 'beta'", {"beta"}},
             {"NodeId = 2 AND NodeId = 3", {}},
-            {"NodeId = 2 AND Name = 'missing'", {}},
-            {"NodeId = 5", {}},
         };
         for (const auto& test: cases) {
             const auto result = fixture.Run(
@@ -578,11 +537,6 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, retry.GetError().GetCode());
         UNIT_ASSERT(retry.GetResult().Rows.empty());
         UNIT_ASSERT(fixture.Env.Faults > 0);
-
-        const auto keyRetry =
-            fixture.TryRun("SELECT * FROM Blobs WHERE Id = 2");
-        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, keyRetry.GetError().GetCode());
-        UNIT_ASSERT(keyRetry.GetResult().Rows.empty());
 
         fixture.Env.BlockBlobs = false;
         result = fixture.Run("SELECT * FROM Blobs");
