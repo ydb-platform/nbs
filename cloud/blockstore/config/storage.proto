@@ -1901,5 +1901,5 @@ message TStorageServiceConfig
     // In ENABLE mode, the balancer pulls volumes only when CPU wait is below
     // CpuLackThreshold - CpuLackThresholdDelta.
     // A delta that is greater than CpuLackThreshold is ignored.
-    optional uint32 CpuLackThresholdDelta = 581 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 CpuLackThresholdDelta = 582 [(NMarkers.AllowRuntimeUpdate) = true];
 }
