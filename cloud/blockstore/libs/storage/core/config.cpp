@@ -1022,12 +1022,7 @@ TPoolKindToErasureSpeciesMapping ConvertValue(
     for (const auto& pool: value) {
         const auto erasure =
             TErasureType::ErasureSpeciesByName(pool.GetErasureSpecies());
-        if (erasure != TErasureType::ErasureSpeciesCount) {
-            result[pool.GetPoolKind()] = erasure;
-        } else {
-            // An invalid override must not silently restore a built-in value.
-            result.erase(pool.GetPoolKind());
-        }
+        result[pool.GetPoolKind()] = erasure;
     }
     return result;
 }
