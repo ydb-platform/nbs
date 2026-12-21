@@ -27,7 +27,7 @@ func TestFilesystemServiceZoneValidation(t *testing.T) {
 				scheduler: scheduler,
 				config:    &config.FilesystemConfig{},
 			}
-			factory.On("HasZone", "no-nfs").Return(false).Once()
+			factory.On("IsZoneSupported", "no-nfs").Return(false).Once()
 			id := &disk_manager.FilesystemId{
 				ZoneId:       "no-nfs",
 				FilesystemId: "fs",
@@ -105,7 +105,7 @@ func TestDeleteFilesystemZoneExceptions(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, "task", id)
-			factory.AssertNotCalled(t, "HasZone", mock.Anything)
+			factory.AssertNotCalled(t, "IsZoneSupported", mock.Anything)
 			scheduler.AssertExpectations(t)
 		})
 	}
@@ -123,7 +123,7 @@ func TestFilesystemServiceConfiguredZone(t *testing.T) {
 				scheduler: scheduler,
 				config:    &config.FilesystemConfig{},
 			}
-			factory.On("HasZone", "zone").Return(true).Once()
+			factory.On("IsZoneSupported", "zone").Return(true).Once()
 			fsID := &disk_manager.FilesystemId{
 				ZoneId:       "zone",
 				FilesystemId: "fs",

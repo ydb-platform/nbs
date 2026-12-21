@@ -133,3 +133,44 @@ func TestValidateClientTimeouts(t *testing.T) {
 		})
 	}
 }
+
+func TestIsZoneSupported(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *nfs_config.ClientConfig
+		zoneID string
+		want   bool
+	}{
+		{
+			name:   "empty list supports unconfigured zone",
+			config: &nfs_config.ClientConfig{},
+			zoneID: "zone-a",
+			want:   true,
+		},
+		{
+			name: "supported zone without endpoints",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a", "zone-b"},
+			},
+			zoneID: "zone-b",
+			want:   true,
+		},
+		{
+			name: "configured endpoints do not imply support",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-b": {Endpoints: []string{"endpoint"}},
+				},
+			},
+			zoneID: "zone-b",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := &factory{config: test.config}
+			require.Equal(t, test.want, f.IsZoneSupported(test.zoneID))
+		})
+	}
+}

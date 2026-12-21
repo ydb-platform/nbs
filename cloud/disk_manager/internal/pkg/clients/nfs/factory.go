@@ -28,9 +28,19 @@ type factory struct {
 
 type TlsConfigProvider = nfs_client.TlsConfigProvider
 
-func (f *factory) HasZone(zoneID string) bool {
-	_, ok := f.config.GetZones()[zoneID]
-	return ok
+func (f *factory) IsZoneSupported(zoneID string) bool {
+	zones := f.config.GetSupportedZones()
+	if len(zones) == 0 {
+		return true
+	}
+
+	for _, zone := range zones {
+		if zone == zoneID {
+			return true
+		}
+	}
+
+	return false
 }
 
 func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {

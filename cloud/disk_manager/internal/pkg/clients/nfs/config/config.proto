@@ -24,4 +24,6 @@ message ClientConfig {
     // up the whole budget without a retry. Zero timeout uses the existing
     // client defaults.
     optional string FilestoreControlRequestsTimeout = 8 [default = "0s"];
+    // An empty list means all zones are supported.
+    repeated string SupportedZones = 9;
 }
