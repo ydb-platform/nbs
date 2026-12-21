@@ -32,7 +32,7 @@ env:
 
 jobs:
   index:
-    name: Rebuild index files
+    name: Rebuild indexes and publish storage report
     runs-on: [self-hosted, "self-hosted", "runner_light"]
     steps:
     - name: Checkout PR
@@ -55,23 +55,16 @@ jobs:
         s3_key_secret: ${{ secrets.POOLED_HEAVY_AWS_SECRET_KEY }}
         folder_prefix: nebius-
         build_preset: "release"
-    - name: Create indices for main repo
-      if: ${{ github.repository == 'ydb-platform/nbs'}}
+    - name: Rebuild indexes and publish storage report
       shell: bash
       run: |
-        set -x
-        echo "::group::generate-listing"
-        python3 .github/scripts/index.py s3://${S3_BUCKET}/${GITHUB_REPOSITORY}/ --generate-indexes --remove-expired --apply
-        echo "::endgroup::"
-      env:
-        S3_BUCKET: ${{ vars.POOLED_HEAVY_AWS_BUCKET }}
-    - name: Create indices for non-main repo
-      if: ${{ github.repository != 'ydb-platform/nbs'}}
-      shell: bash
-      run: |
-        set -x
-        echo "::group::generate-listing"
-        python3 .github/scripts/index.py s3://${S3_BUCKET}/${GITHUB_REPOSITORY}/ --ttl default=7d --ttl ya_archive=1d --generate-indexes --remove-expired --apply
-        echo "::endgroup::"
+        ttl_args=()
+        if [[ "$GITHUB_REPOSITORY" != "ydb-platform/nbs" ]]; then
+          ttl_args=(--ttl default=7d --ttl ya_archive=1d)
+        fi
+        report_url=$(python3 .github/scripts/index.py "s3://${S3_BUCKET}/${GITHUB_REPOSITORY}/" \
+          "${ttl_args[@]}" --remove-expired --generate-indexes --generate-storage-report --apply \
+          --storage-report-s3-path "$S3_BUCKET_PATH/test_reports/storage-report.html")
+        printf '### S3 storage report\n\n[Open the storage report](%s)\n' "$report_url" >> "$GITHUB_STEP_SUMMARY"
       env:
         S3_BUCKET: ${{ vars.POOLED_HEAVY_AWS_BUCKET }}

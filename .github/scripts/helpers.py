@@ -868,8 +868,8 @@ def parse_s3_path(s3_path: str) -> tuple[str, str]:
 def convert_size(size_bytes):
     if size_bytes == 0:
         return "0 B"
-    size_name = ("B", "KB", "MB", "GB", "TB")
-    i = math.floor(math.log(size_bytes, 1024))
+    size_name = ("B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB")
+    i = min(math.floor(math.log(size_bytes, 1024)), len(size_name) - 1)
     p = math.pow(1024, i)
     s = round(size_bytes / p, 2)
     return f"{s} {size_name[i]}"
