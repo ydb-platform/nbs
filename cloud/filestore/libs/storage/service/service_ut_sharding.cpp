@@ -281,7 +281,7 @@ void ConfigureShardInAdapterMode(
 }
 
 // Runs the sync of the shard sessions and waits for its completion.
-void SyncShardSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
+void SyncSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 {
     using TRequest = TEvIndexTabletPrivate::TEvSyncSessionsRequest;
     using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
@@ -303,11 +303,13 @@ void SyncShardSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 }
 
 // Collects the shards which get the sessions via per-session CreateSession
-// requests and the ones which get them in batches.
+// requests and the ones which get them in batches, and counts the batches of
+// the sync.
 struct TShardSessionRequests
 {
     TSet<TString> CreateSession;
     TSet<TString> SyncShardSessions;
+    ui32 BatchCount = 0;
 
     bool OnEvent(const TString& mainFsId, TAutoPtr<IEventHandle>& event)
     {
@@ -327,6 +329,11 @@ struct TShardSessionRequests
                 using TRequest = TEvIndexTablet::TEvSyncShardSessionsRequest;
                 SyncShardSessions.insert(
                     event->Get<TRequest>()->Record.GetFileSystemId());
+                break;
+            }
+
+            case TEvIndexTabletPrivate::EvSyncShardSessionsBatchRequest: {
+                ++BatchCount;
                 break;
             }
         }
@@ -751,23 +758,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return false;
             });
 
-        auto describeShardSessions = [&](const TString& fsId)
-        {
-            NProtoPrivate::TDescribeSessionsRequest request;
-            request.SetFileSystemId(fsId);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            auto jsonResponse = service.ExecuteAction("describesessions", buf);
-            NProtoPrivate::TDescribeSessionsResponse response;
-            UNIT_ASSERT(
-                google::protobuf::util::JsonStringToMessage(
-                    jsonResponse->Record.GetOutput(),
-                    &response)
-                    .ok());
-            return response;
-        };
-
         TIndexTabletClient tablet(
             env.GetRuntime(),
             nodeIdx,
@@ -777,7 +767,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // Check: the session already exists in the shard, and it is not
         // orphan yet.
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL(1, response.GetSessions().size());
             UNIT_ASSERT(!response.GetSessions(0).GetIsOrphan());
         }
@@ -805,7 +795,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
         UNIT_ASSERT_C(sawSyncTick, "sync did not run");
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 1,
                 response.GetSessions().size(),
@@ -835,7 +825,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             sawStaleSessionDeleteRequest,
             "sync delete session did not run");
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 0,
                 response.GetSessions().size(),
@@ -1352,11 +1342,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
 
         requests = {};
-        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         // the sessions are sent to a shard in a single request
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
         UNIT_ASSERT_VALUES_EQUAL(2, requests.SyncShardSessions.size());
+        // a batch has one shard
+        UNIT_ASSERT_VALUES_EQUAL(2, requests.BatchCount);
 
         {
             const auto sessions =
@@ -1387,7 +1379,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
 
         service.InitSession(fsConfig.FsId, "client");
-        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         TShardSessionRequests requests;
         env.GetRuntime().SetEventFilter(
@@ -1398,13 +1390,246 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // Such a shard doesn't describe its sessions, so each sync sends them
         // to it: in a single request, as to any other shard.
-        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         UNIT_ASSERT(requests.SyncShardSessions.contains(fsConfig.Shard1Id));
         UNIT_ASSERT(!requests.CreateSession.contains(fsConfig.Shard1Id));
         // the other shard has the session
         UNIT_ASSERT(!requests.CreateSession.contains(fsConfig.Shard2Id));
         UNIT_ASSERT(!requests.SyncShardSessions.contains(fsConfig.Shard2Id));
+        // both shards are in the same batch
+        UNIT_ASSERT_VALUES_EQUAL(1, requests.BatchCount);
+    }
+
+    SERVICE_TEST(ShouldSendSessionToShardWhichIsBehind)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the client has two mounts, the second one is the latest which writes
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+        service.InitSession(
+            fsConfig.FsId,
+            "client",
+            "",     // checkpointId
+            true,   // restoreClientSession
+            1);     // sessionSeqNo
+
+        // the second shard knows only the first mount
+        TIndexTabletClient shard2(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.Shard2TabletId,
+            {}, // config
+            false // updateConfig
+        );
+        shard2.SetHeaders(headers.ClientId, headers.SessionId, 1);
+        shard2.DestroySessionInternal();
+        shard2.InitSession(headers.ClientId, headers.SessionId);
+
+        auto getMaxRwSeqNo = [&] (const TString& shardId) {
+            auto sessions = DescribeSessionsById(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, sessions.size(), shardId);
+            return sessions[headers.SessionId].GetMaxRwSeqNo();
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(1, getMaxRwSeqNo(fsConfig.Shard1Id));
+        UNIT_ASSERT_VALUES_EQUAL(0, getMaxRwSeqNo(fsConfig.Shard2Id));
+
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // the first shard knows what the main tablet does and gets nothing
+        UNIT_ASSERT(!requests.SyncShardSessions.contains(fsConfig.Shard1Id));
+        UNIT_ASSERT(requests.SyncShardSessions.contains(fsConfig.Shard2Id));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, getMaxRwSeqNo(fsConfig.Shard1Id));
+        UNIT_ASSERT_VALUES_EQUAL(1, getMaxRwSeqNo(fsConfig.Shard2Id));
+    }
+
+    SERVICE_TEST(ShouldSyncOtherShardsIfShardFailsToDescribeSessions)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+        // a batch of the sync has one shard
+        config.SetMaxShardSessionsSyncInflight(1);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        TIndexTabletClient mainTablet(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.MainTabletId,
+            {}, // config
+            false // updateConfig
+        );
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        // both shards lose the session
+        for (const auto tabletId:
+                {fsInfo.Shard1TabletId, fsInfo.Shard2TabletId})
+        {
+            TIndexTabletClient shard(
+                env.GetRuntime(),
+                nodeIdx,
+                tabletId,
+                {}, // config
+                false // updateConfig
+            );
+            shard.SetHeaders(headers.ClientId, headers.SessionId, 0);
+            shard.DestroySessionInternal();
+        }
+
+        // the first shard fails to describe its sessions for the sync
+        bool failDescribeSessions = true;
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+                using TResponse = TEvIndexTablet::TEvDescribeSessionsResponse;
+
+                const bool describeShard1 =
+                    event->GetTypeRewrite()
+                        == TEvIndexTablet::EvDescribeSessionsRequest
+                    && event->Get<TRequest>()->Record.GetFileSystemId()
+                        == fsConfig.Shard1Id;
+                if (failDescribeSessions && describeShard1) {
+                    runtime.Send(
+                        new IEventHandle(
+                            event->Sender,
+                            event->Recipient,
+                            new TResponse(MakeError(E_IO, "error")),
+                            0,  // flags
+                            event->Cookie),
+                        nodeIdx,
+                        true);  // viaActorSystem
+                    return true;
+                }
+
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        // the sync reports the error
+        using TSyncRequest = TEvIndexTabletPrivate::TEvSyncSessionsRequest;
+        using TSyncResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
+        mainTablet.SendRequest(std::make_unique<TSyncRequest>());
+        {
+            auto response = mainTablet.RecvResponse<TSyncResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_IO,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+        failDescribeSessions = false;
+
+        // the first shard gets nothing, and the second one gets the session
+        UNIT_ASSERT(!requests.SyncShardSessions.contains(fsConfig.Shard1Id));
+        UNIT_ASSERT(requests.SyncShardSessions.contains(fsConfig.Shard2Id));
+
+        UNIT_ASSERT(!DescribeSessionsById(service, fsConfig.Shard1Id)
+            .contains(headers.SessionId));
+        UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
+            .contains(headers.SessionId));
+    }
+
+    // The first shard doesn't get the requests of the given type from the
+    // sync of the shard sessions.
+    void DoShouldNotWaitForShardWhichDoesNotRespondInTime(
+        NProto::TStorageConfig& config,
+        ui32 lostRequestType)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+        // a batch of the sync has one shard
+        config.SetMaxShardSessionsSyncInflight(1);
+        config.SetShardSessionsSyncTimeout(
+            TDuration::Seconds(1).MilliSeconds());
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        TIndexTabletClient mainTablet(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.MainTabletId,
+            {}, // config
+            false // updateConfig
+        );
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        // both shards lose the session
+        for (const auto tabletId:
+                {fsInfo.Shard1TabletId, fsInfo.Shard2TabletId})
+        {
+            TIndexTabletClient shard(
+                env.GetRuntime(),
+                nodeIdx,
+                tabletId,
+                {}, // config
+                false // updateConfig
+            );
+            shard.SetHeaders(headers.ClientId, headers.SessionId, 0);
+            shard.DestroySessionInternal();
+        }
+
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+
+                const auto type = event->GetTypeRewrite();
+                TString fsId;
+                if (type == TEvIndexTablet::EvDescribeSessionsRequest) {
+                    using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+                    fsId = event->Get<TRequest>()->Record.GetFileSystemId();
+                } else if (type
+                        == TEvIndexTablet::EvSyncShardSessionsRequest)
+                {
+                    using TRequest =
+                        TEvIndexTablet::TEvSyncShardSessionsRequest;
+                    fsId = event->Get<TRequest>()->Record.GetFileSystemId();
+                }
+
+                return type == lostRequestType && fsId == fsConfig.Shard1Id;
+            });
+
+        // the sync doesn't wait for the first shard forever, and it fails
+        using TSyncRequest = TEvIndexTabletPrivate::TEvSyncSessionsRequest;
+        using TSyncResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
+        mainTablet.SendRequest(std::make_unique<TSyncRequest>());
+        {
+            auto response = mainTablet.RecvResponse<TSyncResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_TIMEOUT,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        // but the second shard gets the session
+        UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
+            .contains(headers.SessionId));
+    }
+
+    SERVICE_TEST(ShouldNotWaitForShardWhichDoesNotDescribeSessionsInTime)
+    {
+        DoShouldNotWaitForShardWhichDoesNotRespondInTime(
+            config,
+            TEvIndexTablet::EvDescribeSessionsRequest);
+    }
+
+    SERVICE_TEST(ShouldNotWaitForShardWhichDoesNotCreateSessionsInTime)
+    {
+        DoShouldNotWaitForShardWhichDoesNotRespondInTime(
+            config,
+            TEvIndexTablet::EvSyncShardSessionsRequest);
     }
 
     SERVICE_TEST(ShouldCreateNodeInShardViaLeader)

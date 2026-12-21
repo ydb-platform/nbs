@@ -1087,4 +1087,10 @@ message TStorageConfig
     // The max number of shards in a batch of the sync of the shard sessions
     // if LazyShardSessionsEnabled is set, 0 - all the shards.
     optional uint32 MaxShardSessionsSyncInflight = 579;
+
+    // The sync of the shard sessions doesn't wait for the shards of a batch
+    // longer than this if LazyShardSessionsEnabled is set (in milliseconds):
+    // it goes on with the shards which have responded and completes with
+    // E_TIMEOUT. 0 - no timeout.
+    optional uint32 ShardSessionsSyncTimeout = 580;
 }
