@@ -201,7 +201,7 @@ func filesystemQuotaStateTableDescription() persistence.CreateTableDescription {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (s *storageYDB) findFilesystemQuotaState(
+func (s *storageYDB) getFilesystemQuota(
 	ctx context.Context,
 	tx *persistence.Transaction,
 	filesystemID string,
@@ -241,7 +241,7 @@ func (s *storageYDB) findFilesystemQuotaState(
 	return &states[0], nil
 }
 
-func (s *storageYDB) updateFilesystemQuotaState(
+func (s *storageYDB) updateFilesystemQuota(
 	ctx context.Context,
 	tx *persistence.Transaction,
 	state filesystemQuotaState,
@@ -286,7 +286,7 @@ func (s *storageYDB) createFilesystemQuota(
 		)
 	}
 
-	state, err := s.findFilesystemQuotaState(ctx, tx, quota.FilesystemID, quota.QuotaID)
+	state, err := s.getFilesystemQuota(ctx, tx, quota.FilesystemID, quota.QuotaID)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func (s *storageYDB) createFilesystemQuota(
 		status: filesystemQuotaStatusCreating,
 	}
 
-	err = s.updateFilesystemQuotaState(ctx, tx, *state)
+	err = s.updateFilesystemQuota(ctx, tx, *state)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (s *storageYDB) filesystemQuotaCreated(
 	}
 	defer tx.Rollback(ctx)
 
-	state, err := s.findFilesystemQuotaState(ctx, tx, quota.FilesystemID, quota.QuotaID)
+	state, err := s.getFilesystemQuota(ctx, tx, quota.FilesystemID, quota.QuotaID)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func (s *storageYDB) filesystemQuotaCreated(
 	state.status = filesystemQuotaStatusReady
 	state.createdAt = quota.CreatedAt
 
-	err = s.updateFilesystemQuotaState(ctx, tx, *state)
+	err = s.updateFilesystemQuota(ctx, tx, *state)
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func (s *storageYDB) deleteFilesystemQuota(
 	}
 	defer tx.Rollback(ctx)
 
-	state, err := s.findFilesystemQuotaState(ctx, tx, filesystemID, quotaID)
+	state, err := s.getFilesystemQuota(ctx, tx, filesystemID, quotaID)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +457,7 @@ func (s *storageYDB) deleteFilesystemQuota(
 	state.deleteTaskID = taskID
 	state.deletingAt = deletingAt
 
-	err = s.updateFilesystemQuotaState(ctx, tx, *state)
+	err = s.updateFilesystemQuota(ctx, tx, *state)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +484,7 @@ func (s *storageYDB) filesystemQuotaDeleted(
 	}
 	defer tx.Rollback(ctx)
 
-	state, err := s.findFilesystemQuotaState(ctx, tx, filesystemID, quotaID)
+	state, err := s.getFilesystemQuota(ctx, tx, filesystemID, quotaID)
 	if err != nil {
 		return err
 	}
@@ -516,7 +516,7 @@ func (s *storageYDB) filesystemQuotaDeleted(
 	state.status = filesystemQuotaStatusDeleted
 	state.deletedAt = deletedAt
 
-	err = s.updateFilesystemQuotaState(ctx, tx, *state)
+	err = s.updateFilesystemQuota(ctx, tx, *state)
 	if err != nil {
 		return err
 	}
