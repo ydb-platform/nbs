@@ -37,45 +37,6 @@ constexpr ui64 PageClusterSize = PageClusterPageCount * PageSize;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-//
-// Blocks the first storage request which passes it until Release. Passed in
-// the fiber of the request, released from the test thread.
-//
-
-class TGate
-{
-private:
-    NThreading::TPromise<void> Entered = NThreading::NewPromise<void>();
-    silk::FiberEvent Released;
-    std::atomic<bool> Armed = true;
-
-public:
-    ~TGate()
-    {
-        Release();
-    }
-
-    void Pass()
-    {
-        if (Armed.exchange(false)) {
-            Entered.SetValue();
-            Released.wait();
-        }
-    }
-
-    void WaitEntered()
-    {
-        Entered.GetFuture().Wait();
-    }
-
-    void Release()
-    {
-        Released.set();
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 struct TFile
 {
     ui64 Handle = 0;
