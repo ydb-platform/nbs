@@ -200,13 +200,19 @@ void TWriteBlobActor::SendPutRequest(const TActorContext& ctx)
         }
     }
 
+    // Before writing blobs with a different CRC mode, update the compression
+    // actors to use that mode when estimating part sizes.
+    const auto fullBlobId = MakeBlobId(TabletId, Request->BlobId);
+    STORAGE_VERIFY(
+        fullBlobId.CrcMode() == NKikimr::TErasureType::CrcModeNone,
+        TWellKnownEntityTypes::TABLET,
+        TabletId);
     auto request = std::make_unique<TEvBlobStorage::TEvPut>(
-        MakeBlobId(TabletId, Request->BlobId),
+        fullBlobId,
         std::move(blobContent),
         Request->Deadline,
-        Request->Async
-            ? NKikimrBlobStorage::AsyncBlob
-            : NKikimrBlobStorage::UserData);
+        Request->Async ? NKikimrBlobStorage::AsyncBlob
+                       : NKikimrBlobStorage::UserData);
 
     NWilson::TTraceId traceId;
     if (PassTraceIdToBlobstorage) {

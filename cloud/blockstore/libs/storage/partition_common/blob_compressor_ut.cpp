@@ -5,6 +5,8 @@
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
+#include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
+#include <cloud/blockstore/libs/storage/protos/part.pb.h>
 
 #include <cloud/storage/core/libs/tablet/huge_blob.h>
 
@@ -39,21 +41,56 @@ T GetResultOrFail(TResultOrError<T> result)
     return result.ExtractResult();
 }
 
+struct TCompressorOptions
+{
+    ui32 BlockSize;
+    ui64 ChunkSize;
+    NCloud::NProto::ECompressionCodec Codec =
+        NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE;
+    bool IsSsd = false;
+    NKikimr::TBlobStorageGroupType GroupType;
+    TVector<ui32> SlotSizes;
+    ui32 MinPartSizeHDD = 0;
+    ui32 MinPartSizeSSD = 0;
+    ui64 MinSavingsPercent = 0;
+};
+
+TResultOrError<TBlobCompressorPtr> CreateTestCompressor(
+    const TCompressorOptions& options)
+{
+    NProto::TPartitionConfig partition;
+    partition.SetBlockSize(options.BlockSize);
+    auto* profile = partition.AddExplicitChannelProfiles();
+    profile->SetDataKind(static_cast<ui32>(EChannelDataKind::Merged));
+    profile->SetPoolKind(options.IsSsd ? "ssd" : "rot");
+
+    NProto::TStorageServiceConfig config;
+    config.SetMergedBlobsCompressionChunkSize(options.ChunkSize);
+    config.SetMergedBlobsCompressionMinSavingsPercent(
+        options.MinSavingsPercent);
+    config.SetMinHugeBlobPartSizeHDD(options.MinPartSizeHDD);
+    config.SetMinHugeBlobPartSizeSSD(options.MinPartSizeSSD);
+    for (const auto size: options.SlotSizes) {
+        config.AddHugeBlobSlotSizes(size);
+    }
+    auto* mapping = config.AddPoolKindToErasureSpeciesMapping();
+    mapping->SetPoolKind(profile->GetPoolKind());
+    mapping->SetErasureSpecies(options.GroupType.ToString());
+    return TBlobCompressor::Create(
+        options.Codec,
+        TStorageConfig(std::move(config), nullptr),
+        partition,
+        BlobHeaderSize);
+}
+
 TResultOrError<TCompressedBlob> CompressBlobForTest(
     ui32 blockSize,
     ui32 chunkSize,
     NCloud::NProto::ECompressionCodec codec,
     std::span<const TBlockDataRef> blobPayload)
 {
-    auto compressor = TBlobCompressor::Create(
-        codec,
-        {blockSize,
-         chunkSize,
-         {} /* hugeBlobSlotSizes */,
-         0 /* hugeBlobHeaderSize */,
-         0 /* minHugeBlobPartSizeHDD */,
-         0 /* minHugeBlobPartSizeSSD */,
-         0 /* minSavingsPercent */});
+    auto compressor = CreateTestCompressor(
+        {.BlockSize = blockSize, .ChunkSize = chunkSize, .Codec = codec});
     if (HasError(compressor.GetError())) {
         return compressor.GetError();
     }
@@ -169,7 +206,6 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 {
     Y_UNIT_TEST(ShouldNormalizeHugeBlobSlotsAndReturnCompressedBlob)
     {
-        const NKikimr::TBlobStorageGroupType groupType;
         const TString payload(ChunkSize + BlockSize, 'a');
         const auto blocks = MakeSgList(payload);
         const auto compressed = GetResultOrFail(CompressBlobForTest(
@@ -182,24 +218,19 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         const ui32 originalPartSize = payload.size() + BlobHeaderSize;
         UNIT_ASSERT(compressedPartSize < originalPartSize);
 
-        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-            TBlobCompressor::TCompressionConfig{
-                BlockSize,
-                ChunkSize,
-                {originalPartSize + 1,
+        const auto compressor = GetResultOrFail(CreateTestCompressor(
+            {.BlockSize = BlockSize,
+             .ChunkSize = ChunkSize,
+             .IsSsd = true,
+             .SlotSizes = {
+                 originalPartSize + 1,
                  compressedPartSize,
                  originalPartSize,
                  compressedPartSize,
-                 0},
-                BlobHeaderSize,
-                0 /* minHugeBlobPartSizeHDD */,
-                0 /* minHugeBlobPartSizeSSD */,
-                0 /* minSavingsPercent */}));
+                 0}}));
         const auto result = compressor->CompressBlobIfNeeded(
             blocks,
-            true /* isSsd */,
-            groupType,
+            0 /* channel */,
             NKikimr::TErasureType::CrcModeNone,
             false /* calculateChecksums */);
         UNIT_ASSERT_VALUES_EQUAL(S_OK, result.GetError().GetCode());
@@ -226,24 +257,21 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             groupType.MaxPartSize(crcMode, 2 * ChunkSize) + BlobHeaderSize;
         const ui32 hddThreshold =
             groupType.MaxPartSize(crcMode, 4 * ChunkSize) + BlobHeaderSize;
-        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-            TBlobCompressor::TCompressionConfig{
-                BlockSize,
-                ChunkSize,
-                slots,
-                BlobHeaderSize,
-                hddThreshold,
-                ssdThreshold,
-                0 /* minSavingsPercent */}));
+        const auto compressor = GetResultOrFail(CreateTestCompressor(
+            {.BlockSize = BlockSize,
+             .ChunkSize = ChunkSize,
+             .IsSsd = isSsd,
+             .GroupType = groupType,
+             .SlotSizes = std::move(slots),
+             .MinPartSizeHDD = hddThreshold,
+             .MinPartSizeSSD = ssdThreshold}));
 
         const ui32 thresholdChunks = isSsd ? 2 : 4;
         const ui32 threshold = isSsd ? ssdThreshold : hddThreshold;
         const TString payload(chunkCount * ChunkSize, 'a');
         auto result = compressor->CompressBlobIfNeeded(
             MakeSgList(payload),
-            isSsd,
-            groupType,
+            0 /* channel */,
             crcMode,
             false /* calculateChecksums */);
 
@@ -343,20 +371,18 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
              TErasure::CrcModeWholePart,
              S_ALREADY}};
         for (const auto& test: cases) {
-            const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                TBlobCompressor::TCompressionConfig{
-                    1 /* blockSize */,
-                    256 /* chunkSize */,
-                    {32 + BlobHeaderSize, 80},
-                    BlobHeaderSize,
-                    128 /* minHugeBlobPartSizeHDD */,
-                    test.SsdThreshold,
-                    test.MinSavingsPercent}));
+            const auto compressor = GetResultOrFail(CreateTestCompressor(
+                {.BlockSize = 1,
+                 .ChunkSize = 256,
+                 .IsSsd = test.IsSsd,
+                 .GroupType = groupType,
+                 .SlotSizes = {32 + BlobHeaderSize, 80},
+                 .MinPartSizeHDD = 128,
+                 .MinPartSizeSSD = test.SsdThreshold,
+                 .MinSavingsPercent = test.MinSavingsPercent}));
             const auto result = compressor->CompressBlobIfNeeded(
                 blocks,
-                test.IsSsd,
-                groupType,
+                0 /* channel */,
                 test.CrcMode,
                 false /* calculateChecksums */);
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -370,30 +396,27 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldValidateWriteCompressionGroupSettings)
     {
-        const NKikimr::TBlobStorageGroupType groupType;
-        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-            TBlobCompressor::TCompressionConfig{
-                BlockSize,
-                ChunkSize,
-                {BlockSize},
-                BlobHeaderSize,
-                0 /* minHugeBlobPartSizeHDD */,
-                0 /* minHugeBlobPartSizeSSD */,
-                0 /* minSavingsPercent */}));
+        const auto compressor = GetResultOrFail(CreateTestCompressor(
+            {.BlockSize = BlockSize, .ChunkSize = ChunkSize}));
         const TString payload(BlockSize, 'a');
         const auto blocks = MakeSgList(payload);
-        const auto oversizedCompressor =
-            GetResultOrFail(TBlobCompressor::Create(
-                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                TBlobCompressor::TCompressionConfig{
-                    Max<ui32>(),
-                    Max<ui32>(),
-                    {Max<ui32>()},
-                    BlobHeaderSize,
-                    0 /* minHugeBlobPartSizeHDD */,
-                    0 /* minHugeBlobPartSizeSSD */,
-                    0 /* minSavingsPercent */}));
+        AssertArgumentError(
+            [&]
+            {
+                return compressor
+                    ->CompressBlobIfNeeded(
+                        blocks,
+                        1 /* unknown channel */,
+                        NKikimr::TErasureType::CrcModeNone,
+                        false /* calculateChecksums */)
+                    .GetError();
+            });
+
+        const auto oversizedCompressor = GetResultOrFail(CreateTestCompressor(
+            {.BlockSize = Max<ui32>(),
+             .ChunkSize = Max<ui32>(),
+             .IsSsd = true,
+             .SlotSizes = {Max<ui32>()}}));
         const TSgList oversizedBlocks = {
             TBlockDataRef::CreateZeroBlock(Max<ui32>()),
             TBlockDataRef::CreateZeroBlock(Max<ui32>())};
@@ -403,8 +426,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 return oversizedCompressor
                     ->CompressBlobIfNeeded(
                         oversizedBlocks,
-                        true /* isSsd */,
-                        groupType,
+                        0 /* channel */,
                         NKikimr::TErasureType::CrcModeNone,
                         false /* calculateChecksums */)
                     .GetError();
@@ -413,8 +435,6 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldNormalizeWriteCompressionChunkSize)
     {
-        const NKikimr::TBlobStorageGroupType groupType;
-
         struct TCase
         {
             ui32 BlockSize;
@@ -436,20 +456,14 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         for (const auto& [blockSize, chunkSize, expectedChunkSize]: cases) {
             const TString payload(3 * blockSize, 'a');
             const auto blocks = MakeSgList(payload, blockSize);
-            const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                TBlobCompressor::TCompressionConfig{
-                    blockSize,
-                    chunkSize,
-                    {} /* hugeBlobSlotSizes */,
-                    BlobHeaderSize,
-                    0 /* minHugeBlobPartSizeHDD */,
-                    Max<ui32>(),
-                    0 /* minSavingsPercent */}));
+            const auto compressor = GetResultOrFail(CreateTestCompressor(
+                {.BlockSize = blockSize,
+                 .ChunkSize = chunkSize,
+                 .IsSsd = true,
+                 .MinPartSizeSSD = Max<ui32>()}));
             const auto result = compressor->CompressBlobIfNeeded(
                 blocks,
-                true /* isSsd */,
-                groupType,
+                0 /* channel */,
                 NKikimr::TErasureType::CrcModeNone,
                 false /* calculateChecksums */);
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -480,35 +494,11 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectInvalidWriteCompressionSettings)
     {
-        const TBlobCompressor::TCompressionConfig cases[] = {
-            {0 /* blockSize */,
-             ChunkSize,
-             {} /* hugeBlobSlotSizes */,
-             0 /* hugeBlobHeaderSize */,
-             0 /* minHugeBlobPartSizeHDD */,
-             0 /* minHugeBlobPartSizeSSD */,
-             0 /* minSavingsPercent */},
-            {BlockSize,
-             Max<ui32>(),
-             {} /* hugeBlobSlotSizes */,
-             0 /* hugeBlobHeaderSize */,
-             0 /* minHugeBlobPartSizeHDD */,
-             0 /* minHugeBlobPartSizeSSD */,
-             0 /* minSavingsPercent */},
-            {BlockSize,
-             ui64(Max<ui32>()) + 1,
-             {} /* hugeBlobSlotSizes */,
-             0 /* hugeBlobHeaderSize */,
-             0 /* minHugeBlobPartSizeHDD */,
-             0 /* minHugeBlobPartSizeSSD */,
-             0 /* minSavingsPercent */},
-            {BlockSize,
-             Max<ui64>(),
-             {} /* hugeBlobSlotSizes */,
-             0 /* hugeBlobHeaderSize */,
-             0 /* minHugeBlobPartSizeHDD */,
-             0 /* minHugeBlobPartSizeSSD */,
-             0 /* minSavingsPercent */}};
+        const TCompressorOptions cases[] = {
+            {.BlockSize = 0, .ChunkSize = ChunkSize},
+            {.BlockSize = BlockSize, .ChunkSize = Max<ui32>()},
+            {.BlockSize = BlockSize, .ChunkSize = ui64(Max<ui32>()) + 1},
+            {.BlockSize = BlockSize, .ChunkSize = Max<ui64>()}};
         for (const auto& config: cases) {
             NMonitoring::TDynamicCountersPtr counters =
                 new NMonitoring::TDynamicCounters();
@@ -517,63 +507,105 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 "AppCriticalEvents/InvalidBlobCompressionSettings",
                 true);
             AssertArgumentError(
-                [&]
-                {
-                    return TBlobCompressor::Create(
-                               NCloud::NProto::
-                                   COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                               config)
-                        .GetError();
-                });
+                [&] { return CreateTestCompressor(config).GetError(); });
             UNIT_ASSERT_VALUES_EQUAL(0, invalidSettings->Val());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRequireErasureAndMediaKindForEveryChannel)
+    {
+        NProto::TPartitionConfig partition;
+        partition.SetBlockSize(BlockSize);
+        partition.SetStorageMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD);
+        auto* profile = partition.AddExplicitChannelProfiles();
+        profile->SetDataKind(static_cast<ui32>(EChannelDataKind::System));
+        profile->SetPoolKind("ssd");
+        profile = partition.AddExplicitChannelProfiles();
+        profile->SetDataKind(static_cast<ui32>(EChannelDataKind::Merged));
+        profile->SetPoolKind("rot");
+        profile = partition.AddExplicitChannelProfiles();
+        profile->SetDataKind(static_cast<ui32>(EChannelDataKind::Fresh));
+        profile->SetPoolKind("custom");
+
+        NProto::TStorageServiceConfig config;
+        auto create = [&]
+        {
+            return TBlobCompressor::Create(
+                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                TStorageConfig(config, nullptr),
+                partition,
+                BlobHeaderSize);
+        };
+        AssertArgumentError([&] { return create().GetError(); });
+
+        auto* mapping = config.AddPoolKindToErasureSpeciesMapping();
+        mapping->SetPoolKind("custom");
+        mapping->SetErasureSpecies("none");
+        AssertArgumentError([&] { return create().GetError(); });
+
+        auto* media = config.AddPoolKindToMediaKindMapping();
+        media->SetPoolKind("ssd");
+        media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD);
+        media = config.AddPoolKindToMediaKindMapping();
+        media->SetPoolKind("rot");
+        media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_HDD);
+        media = config.AddPoolKindToMediaKindMapping();
+        media->SetPoolKind("custom");
+        media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_HYBRID);
+        AssertArgumentError([&] { return create().GetError(); });
+
+        media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD);
+        const auto compressor = GetResultOrFail(create());
+        const TString payload(BlockSize, 'a');
+        const auto blocks = MakeSgList(payload);
+        for (ui32 channel: {0, 1, 2}) {
+            const auto compressed = compressor->CompressBlobIfNeeded(
+                blocks,
+                channel,
+                NKikimr::TErasureType::CrcModeNone,
+                false /* calculateChecksums */);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                compressed.GetError().GetCode(),
+                channel);
         }
     }
 
     Y_UNIT_TEST(ShouldRejectUnsupportedWriteCompressionCodecs)
     {
         using namespace NCloud::NProto;
-        const TBlobCompressor::TCompressionConfig config{
-            BlockSize,
-            ChunkSize,
-            {} /* hugeBlobSlotSizes */,
-            BlobHeaderSize,
-            0 /* minHugeBlobPartSizeHDD */,
-            Max<ui32>(),
-            0 /* minSavingsPercent */};
-
         for (const auto codec:
              {COMPRESSION_CODEC_NONE,
               static_cast<ECompressionCodec>(ECompressionCodec_MAX + 1)})
         {
             AssertArgumentError(
                 [&]
-                { return TBlobCompressor::Create(codec, config).GetError(); });
+                {
+                    return CreateTestCompressor({.BlockSize = BlockSize,
+                                                 .ChunkSize = ChunkSize,
+                                                 .Codec = codec})
+                        .GetError();
+                });
         }
     }
 
     Y_UNIT_TEST(ShouldUseEffectiveVDiskHugeBlobThresholds)
     {
-        const NKikimr::TBlobStorageGroupType groupType;
         const TStorageConfig config({}, nullptr);
         for (const bool isSsd: {false, true}) {
             const ui32 minimum = (isSsd ? 64 : 512) * 1024;
             for (const int delta: {-1, 0, 1}) {
                 const ui32 blockSize = minimum + delta - BlobHeaderSize;
                 const TString payload(blockSize, 'a');
-                const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-                    NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                    TBlobCompressor::TCompressionConfig{
-                        blockSize,
-                        blockSize,
-                        {} /* hugeBlobSlotSizes */,
-                        BlobHeaderSize,
-                        config.GetMinHugeBlobPartSizeHDD(),
-                        config.GetMinHugeBlobPartSizeSSD(),
-                        0 /* minSavingsPercent */}));
+                const auto compressor = GetResultOrFail(CreateTestCompressor(
+                    {.BlockSize = blockSize,
+                     .ChunkSize = blockSize,
+                     .IsSsd = isSsd,
+                     .MinPartSizeHDD = config.GetMinHugeBlobPartSizeHDD(),
+                     .MinPartSizeSSD = config.GetMinHugeBlobPartSizeSSD()}));
                 const auto result = compressor->CompressBlobIfNeeded(
                     MakeSgList(payload, blockSize),
-                    isSsd,
-                    groupType,
+                    0 /* channel */,
                     NKikimr::TErasureType::CrcModeNone,
                     false /* calculateChecksums */);
                 // The aligned minimum is non-huge; the next byte makes it huge
@@ -805,16 +837,11 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldCompressSeparateBlockBuffers)
     {
-        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-            TBlobCompressor::TCompressionConfig{
-                BlockSize,
-                ChunkSize,
-                {BlockSize, 3 * ChunkSize},
-                BlobHeaderSize,
-                0,      // minHugeBlobPartSizeHDD
-                0,      // minHugeBlobPartSizeSSD
-                0}));   // minSavingsPercent
+        const auto compressor = GetResultOrFail(CreateTestCompressor(
+            {.BlockSize = BlockSize,
+             .ChunkSize = ChunkSize,
+             .IsSsd = true,
+             .SlotSizes = {BlockSize, 3 * ChunkSize}}));
         for (const size_t blockCount: {1, 8, 9, 17}) {
             TVector<TString> blocks;
             for (size_t i = 0; i < blockCount; ++i) {
@@ -836,8 +863,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 const auto blob =
                     GetResultOrFail(compressor->CompressBlobIfNeeded(
                         input,
-                        true,   // isSsd
-                        NKikimr::TBlobStorageGroupType(),
+                        0,   // channel
                         NKikimr::TErasureType::CrcModeNone,
                         calculateChecksums));
                 UNIT_ASSERT_VALUES_EQUAL(

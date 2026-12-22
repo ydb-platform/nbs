@@ -5,13 +5,16 @@
 #include <cloud/blockstore/config/server.pb.h>
 #include <cloud/blockstore/config/storage.pb.h>
 #include <cloud/blockstore/libs/kikimr/public.h>
+
 #include <cloud/storage/core/libs/features/features_config.h>
 #include <cloud/storage/core/protos/error.pb.h>
 #include <cloud/storage/core/protos/media.pb.h>
 
+#include <contrib/ydb/core/erasure/erasure.h>
+
 #include <util/datetime/base.h>
-#include <util/generic/string.h>
 #include <util/generic/strbuf.h>
+#include <util/generic/string.h>
 #include <util/stream/output.h>
 
 #include <memory>
@@ -36,6 +39,8 @@ struct TLinkedDiskFillBandwidth
 ////////////////////////////////////////////////////////////////////////////////
 using TPoolKindToMediaKindMapping =
     THashMap<TString, NCloud::NProto::EStorageMediaKind>;
+using TPoolKindToErasureSpeciesMapping =
+    THashMap<TString, NKikimr::TErasureType::EErasureSpecies>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1003,6 +1008,9 @@ public:
 
     [[nodiscard]] TPoolKindToMediaKindMapping
     GetPoolKindToMediaKindMapping() const;
+
+    [[nodiscard]] TPoolKindToErasureSpeciesMapping
+    GetPoolKindToErasureSpeciesMapping() const;
 
     [[nodiscard]] ui64 GetVolumeBalancerMaxInProgress() const;
 
