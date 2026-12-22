@@ -3,28 +3,10 @@
 #include <util/generic/algorithm.h>
 #include <util/generic/set.h>
 
+#include <optional>
 #include <utility>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
-
-////////////////////////////////////////////////////////////////////////////////
-
-namespace {
-
-ui32 GetLogicalBlocksCount(const TCleanupQueueItem& item, ui64 blockSize)
-{
-    if (item.LogicalBlocksCount) {
-        return *item.LogicalBlocksCount;
-    }
-
-    Y_DEBUG_ABORT_UNLESS(
-        blockSize && item.BlobId.BlobSize() % blockSize == 0,
-        "LogicalBlocksCount is required when blob size is not divisible by "
-        "block size");
-    return item.BlobId.BlobSize() / blockSize;
-}
-
-}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -53,7 +35,7 @@ struct TCleanupQueue::TImpl
         return result;
     }
 
-    std::optional<ui32> Remove(const TCleanupQueueItem& item, ui64 blockSize)
+    std::optional<ui32> Remove(const TCleanupQueueItem& item)
     {
         auto itBlob = BlobIds.find(item.BlobId);
         if (itBlob == BlobIds.end()) {
@@ -66,7 +48,7 @@ struct TCleanupQueue::TImpl
             return std::nullopt;
         }
 
-        const ui32 blocks = GetLogicalBlocksCount(*itItem, blockSize);
+        const ui32 blocks = itItem->LogicalBlocksCount;
         BlobIds.erase(itBlob);
         Items.erase(itItem);
         return blocks;
@@ -96,7 +78,7 @@ struct TCleanupQueue::TImpl
             .BlobId = fromBlobId,
             .CommitId = fromCommitId,
             .BlobMeta = {},
-            .LogicalBlocksCount = std::nullopt});
+            .LogicalBlocksCount = 0});
 
         size_t result = 0;
         for (; it != Items.end() && result < limit; ++it) {
@@ -123,7 +105,7 @@ struct TCleanupQueue::TImpl
             .BlobId = fromBlobId,
             .CommitId = fromCommitId,
             .BlobMeta = {},
-            .LogicalBlocksCount = std::nullopt});
+            .LogicalBlocksCount = 0});
 
         TVector<TCleanupQueueItem> result;
         for (; it != Items.end(); ++it) {
@@ -141,9 +123,8 @@ struct TCleanupQueue::TImpl
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCleanupQueue::TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels)
+TCleanupQueue::TCleanupQueue(TVector<ui32> mixedChannels)
     : Impl(new TImpl())
-    , BlockSize(blockSize)
     , MixedChannels(std::move(mixedChannels))
 {
     Sort(MixedChannels);
@@ -156,16 +137,15 @@ bool TCleanupQueue::Add(const TCleanupQueueItem& item)
 {
     bool result = Impl->Add(item);
     if (result) {
-        const ui32 blocks = GetLogicalBlocksCount(item, BlockSize);
         QueueBytes += item.BlobId.BlobSize();
-        QueueBlocks += blocks;
+        QueueBlocks += item.LogicalBlocksCount;
         const bool isMixed = BinarySearch(
             MixedChannels.begin(),
             MixedChannels.end(),
             item.BlobId.Channel());
         if (isMixed) {
             QueueMixedBytes += item.BlobId.BlobSize();
-            QueueMixedBlocks += blocks;
+            QueueMixedBlocks += item.LogicalBlocksCount;
         }
     }
     return result;
@@ -184,7 +164,7 @@ bool TCleanupQueue::Add(const TVector<TCleanupQueueItem>& items)
 
 bool TCleanupQueue::Remove(const TCleanupQueueItem& item)
 {
-    const auto blocks = Impl->Remove(item, BlockSize);
+    const auto blocks = Impl->Remove(item);
     if (blocks) {
         QueueBytes -= item.BlobId.BlobSize();
         QueueBlocks -= *blocks;

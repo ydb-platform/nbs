@@ -122,7 +122,6 @@ TPartitionState::TPartitionState(
     , MaxBlobsPerRange(maxBlobsPerRange)
     , CompactionRangeCountPerRun(compactionRangeCountPerRun)
     , CleanupQueue(
-          GetBlockSize(),
           GetChannelsByKind([](EChannelDataKind kind)
                             { return kind == EChannelDataKind::Mixed; }))
     , CleanupScoreHistory(cleanupScoreHistorySize)

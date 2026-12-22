@@ -161,13 +161,11 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             [&](TPartitionDatabase db)
             {
                 TVector<TCleanupQueueItem> items;
-                UNIT_ASSERT(db.ReadCleanupQueue(items));
+                UNIT_ASSERT(db.ReadCleanupQueue(DefaultBlockSize, items));
                 UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
-                UNIT_ASSERT(items[0].LogicalBlocksCount.has_value());
-                UNIT_ASSERT_VALUES_EQUAL(*items[0].LogicalBlocksCount, 10);
-                UNIT_ASSERT(items[1].LogicalBlocksCount.has_value());
-                UNIT_ASSERT_VALUES_EQUAL(*items[1].LogicalBlocksCount, 0);
-                TCleanupQueue queue(DefaultBlockSize, {});
+                UNIT_ASSERT_VALUES_EQUAL(items[0].LogicalBlocksCount, 10);
+                UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
+                TCleanupQueue queue({});
                 UNIT_ASSERT(queue.Add(items));
                 UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 10);
                 UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 1234);
@@ -177,7 +175,8 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
     Y_UNIT_TEST(ShouldReadLegacyCleanupQueueWithoutReadingBlobMeta)
     {
         TTestExecutor executor;
-        const TPartialBlobId dataBlob(1, 1, 3, 2 * DefaultBlockSize, 0, 0);
+        constexpr ui32 blockSize = 8192;
+        const TPartialBlobId dataBlob(1, 1, 3, 2 * blockSize, 0, 0);
         const TPartialBlobId deletionMarker(1, 2, 3, 0, 0, 0);
         const ui64 commitId = MakeCommitId(1, 10);
         executor.WriteTx(
@@ -197,20 +196,18 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             [&](TPartitionDatabaseWithCounters db)
             {
                 TVector<TCleanupQueueItem> items;
-                UNIT_ASSERT(db.ReadCleanupQueue(items));
+                UNIT_ASSERT(db.ReadCleanupQueue(blockSize, items));
                 for (const auto& [name, _]:
                      db.GetCounters().GetMethodCallCounts()) {
                     UNIT_ASSERT_C(!name.Contains("ReadBlobMeta"), name);
                 }
                 UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
-                UNIT_ASSERT(!items[0].LogicalBlocksCount);
-                UNIT_ASSERT(items[1].LogicalBlocksCount == 0);
-                TCleanupQueue queue(DefaultBlockSize, {});
+                UNIT_ASSERT_VALUES_EQUAL(items[0].LogicalBlocksCount, 2);
+                UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
+                TCleanupQueue queue({});
                 UNIT_ASSERT(queue.Add(items));
                 UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 2);
-                UNIT_ASSERT_VALUES_EQUAL(
-                    queue.GetQueueBytes(),
-                    2 * DefaultBlockSize);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 2 * blockSize);
                 for (const auto& item: items) {
                     UNIT_ASSERT(queue.Remove(item));
                 }

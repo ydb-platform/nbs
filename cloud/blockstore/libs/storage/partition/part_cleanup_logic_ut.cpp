@@ -719,7 +719,9 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                 UNIT_ASSERT(HasGarbageBlob(db, setup.MergedBlobId));
 
                 TVector<TCleanupQueueItem> cleanupQueueItems;
-                UNIT_ASSERT(db.ReadCleanupQueue(cleanupQueueItems));
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    state.GetBlockSize(),
+                    cleanupQueueItems));
                 UNIT_ASSERT(cleanupQueueItems.empty());
             });
     }
@@ -1094,7 +1096,7 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                 {mixedBlobIds[i],
                  tc.DeletionCommitId,
                  {},
-                 tc.BlockIndices.size()});
+                 static_cast<ui32>(tc.BlockIndices.size())});
             mixedBlocksCount += tc.BlockIndices.size();
             if (tc.ShouldBeCleanedUp) {
                 ++cleanedUpCount;
@@ -1198,7 +1200,9 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                 }
 
                 TVector<TCleanupQueueItem> cleanupQueueItems;
-                UNIT_ASSERT(db.ReadCleanupQueue(cleanupQueueItems));
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    state.GetBlockSize(),
+                    cleanupQueueItems));
                 UNIT_ASSERT_VALUES_EQUAL(
                     remainingCount,
                     cleanupQueueItems.size());

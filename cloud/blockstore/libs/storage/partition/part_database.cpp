@@ -4,8 +4,6 @@
 
 #include <util/generic/algorithm.h>
 
-#include <optional>
-
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 using namespace NKikimr;
@@ -1472,6 +1470,7 @@ void TPartitionDatabaseImpl<TCounters>::DeleteCleanupQueue(
 
 template <typename TCounters>
 bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
+    ui32 blockSize,
     TVector<TCleanupQueueItem>& items)
 {
     using TTable = TPartitionSchema::CleanupQueue;
@@ -1489,13 +1488,17 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
             it.template GetValue<TTable::CommitId>(),
             it.template GetValue<TTable::BlobId>());
 
-        std::optional<ui32> logicalBlocksCount;
         const auto additionalData =
             it.template GetValueOrDefault<TTable::AdditionalData>();
+        ui32 logicalBlocksCount;
         if (additionalData.HasLogicalBlocksCount()) {
             logicalBlocksCount = additionalData.GetLogicalBlocksCount();
-        } else if (IsDeletionMarker(blobId)) {
-            logicalBlocksCount = 0;
+        } else {
+            // Legacy rows only store the key. Deletion markers have size zero.
+            Y_DEBUG_ABORT_UNLESS(
+                blockSize && blobId.BlobSize() % blockSize == 0,
+                "Missing LogicalBlocksCount for an unaligned blob");
+            logicalBlocksCount = blobId.BlobSize() / blockSize;
         }
 
         items.push_back({blobId, commitId, {}, logicalBlocksCount});

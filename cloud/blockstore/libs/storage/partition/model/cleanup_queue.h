@@ -10,8 +10,6 @@
 
 #include <util/generic/vector.h>
 
-#include <optional>
-
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -21,8 +19,7 @@ struct TCleanupQueueItem
     TPartialBlobId BlobId;
     ui64 CommitId = 0;
     NProto::TBlobMeta BlobMeta;
-    // For legacy data blobs, the queue derives the count from the blob size.
-    std::optional<ui32> LogicalBlocksCount;
+    ui32 LogicalBlocksCount;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -34,7 +31,6 @@ private:
     struct TImpl;
     std::unique_ptr<TImpl> Impl;
 
-    const ui64 BlockSize;
     TVector<ui32> MixedChannels;
 
     ui64 QueueBytes = 0;
@@ -43,7 +39,7 @@ private:
     ui64 QueueMixedBlocks = 0;
 
 public:
-    explicit TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels);
+    explicit TCleanupQueue(TVector<ui32> mixedChannels);
     ~TCleanupQueue();
 
     //

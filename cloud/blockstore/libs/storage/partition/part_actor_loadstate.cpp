@@ -109,11 +109,15 @@ bool TPartitionActor::PrepareLoadState(
     std::initializer_list<bool> results = {
         db.ReadMeta(args.Meta),
         db.ReadFreshBlocks(args.FreshBlocks),
-        shouldLoadCompactionMapLazily ? true : db.ReadCompactionMap(args.CompactionMap),
+        shouldLoadCompactionMapLazily
+            ? true
+            : db.ReadCompactionMap(args.CompactionMap),
         db.ReadUsedBlocks(args.UsedBlocks),
-        db.ReadLogicalUsedBlocks(args.LogicalUsedBlocks, args.ReadLogicalUsedBlocks),
+        db.ReadLogicalUsedBlocks(
+            args.LogicalUsedBlocks,
+            args.ReadLogicalUsedBlocks),
         db.ReadCheckpoints(args.Checkpoints, args.CheckpointId2CommitId),
-        db.ReadCleanupQueue(args.CleanupQueue),
+        db.ReadCleanupQueue(PartitionConfig.GetBlockSize(), args.CleanupQueue),
         db.ReadGarbageBlobs(args.GarbageBlobs),
         db.ReadUnconfirmedBlobs(args.UnconfirmedBlobs),
     };
