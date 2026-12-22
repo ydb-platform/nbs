@@ -177,7 +177,7 @@ struct TWriteRequestContext
     [[maybe_unused]] const bool EnableRdmaForWrites = false;
     const std::optional<TWriteDataZeroCounters> ZeroCounters;
 
-    const TTabletClient TabletClient;
+    const TTabletClient& TabletClient;
 
     TWriteRequestContext(
         NProto::TWriteDataRequest writeRequest,
@@ -192,7 +192,7 @@ struct TWriteRequestContext
         bool externalWriteDataPayloadEnabled,
         bool enableRdmaForWrites,
         std::optional<TWriteDataZeroCounters> zeroCounters,
-        TTabletClient tabletClient)
+        const TTabletClient& tabletClient)
         : WriteRequest(std::move(writeRequest))
         , Range(range)
         , InFlightParams(std::move(inFlightParams))
@@ -205,7 +205,7 @@ struct TWriteRequestContext
         , ExternalWriteDataPayloadEnabled(externalWriteDataPayloadEnabled)
         , EnableRdmaForWrites(enableRdmaForWrites)
         , ZeroCounters(std::move(zeroCounters))
-        , TabletClient(std::move(tabletClient))
+        , TabletClient(tabletClient)
     {}
 };
 

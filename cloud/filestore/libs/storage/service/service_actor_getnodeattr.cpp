@@ -30,7 +30,7 @@ private:
     const TRequestInfoPtr RequestInfo;
     NProto::TGetNodeAttrRequest GetNodeAttrRequest;
 
-    const TTabletClient TabletClient;
+    const TTabletClient& TabletClient;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -52,7 +52,7 @@ public:
     TGetNodeAttrActor(
         TRequestInfoPtr requestInfo,
         NProto::TGetNodeAttrRequest getNodeAttrRequest,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         ITraceSerializerPtr traceSerializer,
@@ -100,7 +100,7 @@ private:
 TGetNodeAttrActor::TGetNodeAttrActor(
         TRequestInfoPtr requestInfo,
         NProto::TGetNodeAttrRequest getNodeAttrRequest,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         ITraceSerializerPtr traceSerializer,
@@ -108,7 +108,7 @@ TGetNodeAttrActor::TGetNodeAttrActor(
         TDuration shardPhaseDelay)
     : RequestInfo(std::move(requestInfo))
     , GetNodeAttrRequest(std::move(getNodeAttrRequest))
-    , TabletClient(std::move(tabletClient))
+    , TabletClient(tabletClient)
     , LogTag(GetNodeAttrRequest.GetFileSystemId())
     , RequestStats(std::move(requestStats))
     , ProfileLog(std::move(profileLog))

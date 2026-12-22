@@ -32,6 +32,7 @@ PEERDIR(
     contrib/ydb/library/actors/core
     library/cpp/deprecated/atomic
     library/cpp/lwtrace
+    library/cpp/threading/light_rw_lock
 
     contrib/ydb/core/base
     contrib/ydb/core/engine/minikql

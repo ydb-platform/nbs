@@ -31,7 +31,7 @@ private:
     const TString ShardId;
     const TString ShardNodeName;
 
-    const TTabletClient TabletClient;
+    const TTabletClient& TabletClient;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -50,7 +50,7 @@ public:
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         TString logTag,
         IProfileLogPtr profileLog);
 
@@ -96,14 +96,14 @@ TLinkActor::TLinkActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         TString logTag,
         IProfileLogPtr profileLog)
     : RequestInfo(std::move(requestInfo))
     , CreateNodeRequest(std::move(createNodeRequest))
     , ShardId(std::move(shardId))
     , ShardNodeName(CreateGuidAsString())
-    , TabletClient(std::move(tabletClient))
+    , TabletClient(tabletClient)
     , LogTag(std::move(logTag))
     , ProfileLog(std::move(profileLog))
 {}

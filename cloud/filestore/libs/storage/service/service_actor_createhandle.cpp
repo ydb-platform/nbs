@@ -24,7 +24,7 @@ private:
     const TRequestInfoPtr RequestInfo;
     NProto::TCreateHandleRequest CreateHandleRequest;
 
-    const TTabletClient TabletClient;
+    const TTabletClient& TabletClient;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -43,7 +43,7 @@ public:
     TCreateHandleActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateHandleRequest createHandleRequest,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
@@ -81,14 +81,14 @@ private:
 TCreateHandleActor::TCreateHandleActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateHandleRequest createHandleRequest,
-        TTabletClient tabletClient,
+        const TTabletClient& tabletClient,
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         TDuration shardPhaseDelay)
     : RequestInfo(std::move(requestInfo))
     , CreateHandleRequest(std::move(createHandleRequest))
-    , TabletClient(std::move(tabletClient))
+    , TabletClient(tabletClient)
     , LogTag(std::move(logTag))
     , RequestStats(std::move(requestStats))
     , ProfileLog(std::move(profileLog))

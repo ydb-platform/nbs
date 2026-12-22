@@ -89,7 +89,7 @@ struct TReadRequestContext
     // supported over direct tablet RDMA.
     const bool ExternalReadDataPayload;
 
-    const TTabletClient TabletClient;
+    const TTabletClient& TabletClient;
 
     TReadRequestContext(
         NProto::TReadDataRequest readRequest,
@@ -110,7 +110,7 @@ struct TReadRequestContext
         bool useCustomReadDataResponseParser,
         bool zeroCopyReadEnabled,
         bool externalReadDataPayload,
-        TTabletClient tabletClient)
+        const TTabletClient& tabletClient)
         : ReadRequest(std::move(readRequest))
         , LogTag(std::move(logTag))
         , BlockSize(blockSize)
@@ -129,7 +129,7 @@ struct TReadRequestContext
         , UseCustomReadDataResponseParser(useCustomReadDataResponseParser)
         , ZeroCopyReadEnabled(zeroCopyReadEnabled)
         , ExternalReadDataPayload(externalReadDataPayload)
-        , TabletClient(std::move(tabletClient))
+        , TabletClient(tabletClient)
     {}
 };
 
