@@ -126,6 +126,7 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("dataplane.TransferFromSnapshotToDisk", func() tasks.Task {
 		return &transferFromSnapshotToDiskTask{
+			scheduler:         taskScheduler,
 			config:            config,
 			performanceConfig: performanceConfig,
 			nbsFactory:        nbsFactory,
@@ -439,8 +440,19 @@ func RegisterForExecution(
 	return nil
 }
 
-func Register(ctx context.Context, taskRegistry *tasks.Registry) error {
+func Register(
+	ctx context.Context,
+	taskRegistry *tasks.Registry,
+	scheduler tasks.Scheduler,
+) error {
+
 	for taskType, newTask := range newTaskByTaskType {
+		if taskType == "dataplane.TransferFromSnapshotToDisk" {
+			newTask = func() tasks.Task {
+				return &transferFromSnapshotToDiskTask{scheduler: scheduler}
+			}
+		}
+
 		err := taskRegistry.Register(taskType, newTask)
 		if err != nil {
 			return err
