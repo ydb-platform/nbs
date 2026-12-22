@@ -1,5 +1,8 @@
 #include "device_mapper_linux.h"
 
+#include <cloud/storage/core/libs/aio/service.h>
+#include <cloud/storage/core/libs/common/aligned_buffer.h>
+#include <cloud/storage/core/libs/common/file_io_service.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/testing/gtest/gtest.h>
@@ -183,13 +186,16 @@ protected:
         }
     }
 
-    void CheckTable(ui64 size, ui64 offset = 0)
+    void CheckTable(ui64 size, ui64 offset = 0, bool inactive = false)
     {
         TTableRequest request;
         request.Header = MakeRequest();
         request.Header.data_size = sizeof(request);
         request.Header.data_start = offsetof(TTableRequest, Target);
         request.Header.flags = DM_STATUS_TABLE_FLAG;
+        if (inactive) {
+            request.Header.flags |= DM_QUERY_INACTIVE_TABLE_FLAG;
+        }
         ASSERT_TRUE(Submit(DM_TABLE_STATUS, request.Header));
         ASSERT_FALSE(request.Header.flags & DM_BUFFER_FULL_FLAG);
         ASSERT_EQ(1u, request.Header.target_count);
@@ -311,16 +317,81 @@ TEST_F(TDeviceMapperTest, ShouldResizeMappingToBackingDeviceCapacity)
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
     ASSERT_NO_FATAL_FAILURE(CheckIO(device));
 
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
+    ASSERT_NO_FATAL_FAILURE(CheckMappingFlags(
+        DM_ACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG,
+        DM_INACTIVE_PRESENT_FLAG | DM_DEFERRED_REMOVE));
+
     ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
     ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)));
+    ASSERT_NO_FATAL_FAILURE(CheckMappingFlags(
+        DM_ACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG | DM_INACTIVE_PRESENT_FLAG,
+        DM_DEFERRED_REMOVE));
+    ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
+    ASSERT_NO_FATAL_FAILURE(CheckTable(DEVICE_SIZE));
+    ASSERT_NO_FATAL_FAILURE(CheckTable(2 * DEVICE_SIZE, 0, true));
+    ASSERT_TRUE(IsSuccess(Mapper->Resume(Path, MappedPath)));
+    ASSERT_NO_FATAL_FAILURE(CheckMappingFlags());
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
     ASSERT_NO_FATAL_FAILURE(CheckIO(device, DEVICE_SIZE));
 
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
     ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)));
+    ASSERT_TRUE(IsSuccess(Mapper->Resume(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
     ASSERT_NO_FATAL_FAILURE(CheckData(device, DEVICE_SIZE));
+}
+
+TEST_F(TDeviceMapperTest, ShouldKeepIOBlockedDuringResize)
+{
+    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
+    TFileHandle mapped(
+        MappedPath,
+        OpenExisting | RdWr | DirectAligned | Sync);
+    ASSERT_TRUE(mapped.IsOpen()) << strerror(errno);
+
+    TAlignedBuffer buffer(IO_BUFFER_SIZE, IO_BUFFER_SIZE);
+    memset(buffer.Begin(), 'y', buffer.Size());
+
+    auto aio = CreateAIOService();
+    NThreading::TFuture<ui32> write;
+    aio->Start();
+    Y_DEFER
+    {
+        // Release queued I/O even if an assertion fails while suspended.
+        auto resume = MakeRequest();
+        resume.flags = DM_SKIP_LOCKFS_FLAG;
+        EXPECT_TRUE(Submit(DM_DEV_SUSPEND, resume));
+        if (write.Initialized()) {
+            EXPECT_TRUE(write.Wait(REQUEST_TIMEOUT));
+        }
+        aio->Stop();
+    };
+
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
+
+    // Submit to the kernel before resizing; direct I/O bypasses page cache.
+    write = aio->AsyncWrite(
+        mapped,
+        IO_BUFFER_SIZE,
+        {buffer.Begin(), buffer.Size()});
+    EXPECT_FALSE(write.Wait(TDuration::MilliSeconds(100)));
+    TString actual(IO_BUFFER_SIZE, '\0');
+    Backing.Pload(actual.begin(), actual.size(), IO_BUFFER_SIZE);
+    ASSERT_EQ(TString(IO_BUFFER_SIZE, '\0'), actual);
+
+    ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
+    ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)));
+    EXPECT_FALSE(write.IsReady());
+    Backing.Pload(actual.begin(), actual.size(), IO_BUFFER_SIZE);
+    ASSERT_EQ(TString(IO_BUFFER_SIZE, '\0'), actual);
+
+    ASSERT_TRUE(IsSuccess(Mapper->Resume(Path, MappedPath)));
+    ASSERT_EQ(IO_BUFFER_SIZE, write.GetValue(REQUEST_TIMEOUT));
+    Backing.Pload(actual.begin(), actual.size(), IO_BUFFER_SIZE);
+    ASSERT_EQ(TString(IO_BUFFER_SIZE, 'y'), actual);
 }
 
 TEST_F(TDeviceMapperTest, ShouldKeepBusyMappingAndRemoveItAfterClose)
@@ -417,9 +488,11 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(TDeviceMapperTest, ShouldRejectResizeCapacityMismatch)
 {
     ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
     const auto error = Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)
                            .GetValue(REQUEST_TIMEOUT);
     ASSERT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
+    ASSERT_TRUE(IsSuccess(Mapper->Resume(Path, MappedPath)));
 
     TFile device(MappedPath, OpenExisting | RdWr);
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
@@ -486,7 +559,7 @@ TEST_P(TTableRecoveryTest, ShouldRecoverTableWithoutCapacityChange)
         }
     }
 
-    ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, DEVICE_SIZE)));
+    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingFlags());
     ASSERT_NO_FATAL_FAILURE(CheckTable(DEVICE_SIZE));
     TFile device(MappedPath, OpenExisting | RdWr);
@@ -588,8 +661,10 @@ TEST_F(TDeviceMapperTest, ShouldPreserveReadOnlyState)
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(
         CheckMappingFlags(DM_ACTIVE_PRESENT_FLAG | DM_READONLY_FLAG));
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
     ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)));
+    ASSERT_TRUE(IsSuccess(Mapper->Resume(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(
         CheckMappingFlags(DM_ACTIVE_PRESENT_FLAG | DM_READONLY_FLAG));
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
