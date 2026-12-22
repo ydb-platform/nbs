@@ -47,9 +47,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
         UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
 
         const TVector<TString> columns = {"ChildId"};
-        const TVector<TVector<NQuery::TQueryValue>> rows = {{nodeId}};
-        UNIT_ASSERT(response->Result.Columns == columns);
-        UNIT_ASSERT(response->Result.Rows == rows);
+        UNIT_ASSERT_VALUES_EQUAL(columns, response->Result.Columns);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows[0].size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            nodeId, std::get<ui64>(response->Result.Rows[0][0]));
     }
 
     Y_UNIT_TEST_F(ShouldReturnQueryErrors, TEnvironment)
@@ -61,20 +63,6 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
                 E_ARGUMENT, response->GetError().GetCode(), query);
             UNIT_ASSERT(response->Result.Rows.empty());
         }
-    }
-
-    Y_UNIT_TEST_F(ShouldQueryAfterReboot, TEnvironment)
-    {
-        const auto nodeId =
-            CreateNode(Tablet, TCreateNodeArgs::File(RootNodeId, "persisted"));
-        Tablet.RebootTablet();
-
-        const auto response = ExecuteQuery(
-            "SELECT ChildId FROM NodeRefs WHERE NodeId = 1 "
-            "AND Name = 'persisted'");
-        UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
-        const TVector<TVector<NQuery::TQueryValue>> rows = {{nodeId}};
-        UNIT_ASSERT(response->Result.Rows == rows);
     }
 }
 

@@ -15,13 +15,24 @@ void TIndexTabletActor::HandleExecuteQuery(
     auto requestInfo =
         CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext);
 
-    auto query = NQuery::Parse(msg->Query);
-    if (HasError(query.GetError())) {
+    auto replyError = [&](const NProto::TError& error)
+    {
         NCloud::Reply(
             ctx,
             *requestInfo,
             std::make_unique<TEvIndexTabletPrivate::TEvExecuteQueryResponse>(
-                query.GetError()));
+                error));
+    };
+
+    auto query = NQuery::Parse(msg->Query);
+    if (HasError(query.GetError())) {
+        replyError(query.GetError());
+        return;
+    }
+
+    auto bound = NQuery::Bind(query.ExtractResult(), Executor()->Scheme());
+    if (HasError(bound.GetError())) {
+        replyError(bound.GetError());
         return;
     }
 
@@ -31,7 +42,7 @@ void TIndexTabletActor::HandleExecuteQuery(
     ExecuteTx<TExecuteQuery>(
         ctx,
         std::move(requestInfo),
-        query.ExtractResult());
+        bound.ExtractResult());
 }
 
 bool TIndexTabletActor::PrepareTx_ExecuteQuery(
@@ -41,16 +52,7 @@ bool TIndexTabletActor::PrepareTx_ExecuteQuery(
 {
     Y_UNUSED(ctx);
 
-    if (!args.BoundQuery) {
-        auto bound = NQuery::Bind(std::move(args.Query), tx.DB.GetScheme());
-        if (HasError(bound.GetError())) {
-            args.Error = bound.GetError();
-            return true;
-        }
-        args.BoundQuery = bound.ExtractResult();
-    }
-
-    auto result = NQuery::Execute(tx.DB, *args.BoundQuery);
+    auto result = NQuery::Execute(tx.DB, args.Query);
     if (result.GetError().GetCode() == E_REJECTED) {
         return false;
     }

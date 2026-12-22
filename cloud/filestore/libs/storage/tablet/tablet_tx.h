@@ -2999,11 +2999,10 @@ struct TTxIndexTablet
     struct TExecuteQuery: TTxIndexTabletBase, TErrorAware
     {
         const TRequestInfoPtr RequestInfo;
-        NQuery::TSelect Query;
-        TMaybe<NQuery::TBoundSelect> BoundQuery;
+        const NQuery::TBoundSelect Query;
         NQuery::TQueryResult Result;
 
-        TExecuteQuery(TRequestInfoPtr requestInfo, NQuery::TSelect query)
+        TExecuteQuery(TRequestInfoPtr requestInfo, NQuery::TBoundSelect query)
             : RequestInfo(std::move(requestInfo))
             , Query(std::move(query))
         {}
@@ -3011,8 +3010,6 @@ struct TTxIndexTablet
         void Clear() override
         {
             TErrorAware::Clear();
-            // Keep BoundQuery: Query has already been moved into it.
-            Result = {};
         }
     };
 
