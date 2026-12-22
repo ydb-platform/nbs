@@ -855,7 +855,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(MergedBlobsCompressionMinSavingsPercent,   ui64,      0               )\
     xxx(MinHugeBlobPartSizeSSD,                    ui32,      64_KB + 1       )\
     xxx(MinHugeBlobPartSizeHDD,                    ui32,      512_KB + 1      )\
-    xxx(StagedLocalMountOnStartupEnabled,          bool,      false           )\
+    xxx(DelayLocalMountOnStartup,                  bool,      false           )\
 
 // NOTE!
 // Mark the protobuf field for each RW parameter in

@@ -1086,7 +1086,7 @@ public:
     [[nodiscard]] ui32 GetMinHugeBlobPartSizeSSD() const;
     [[nodiscard]] ui32 GetMinHugeBlobPartSizeHDD() const;
 
-    [[nodiscard]] bool GetStagedLocalMountOnStartupEnabled() const;
+    [[nodiscard]] bool GetDelayLocalMountOnStartup() const;
 };
 
 ui64 GetAllocationUnit(

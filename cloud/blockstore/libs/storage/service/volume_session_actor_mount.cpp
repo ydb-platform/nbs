@@ -970,7 +970,7 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
             return;
         }
 
-        if (Config->GetStagedLocalMountOnStartupEnabled() &&
+        if (Config->GetDelayLocalMountOnStartup() &&
             record.GetIsHiveManaged() && !VolumeStarted && !forceRestart &&
             !record.GetVolumeClientMigrationInProgress())
         {

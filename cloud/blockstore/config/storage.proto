@@ -1919,7 +1919,7 @@ message TStorageServiceConfig
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
 
-    // Stage local startup of Hive-managed volumes. They will be pulled
+    // Delay local startup of Hive-managed volumes. They will be pulled
     // gradually using volume balancer.
-    optional bool StagedLocalMountOnStartupEnabled = 585 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional bool DelayLocalMountOnStartup = 585 [(NMarkers.AllowRuntimeUpdate) = true];
 }
