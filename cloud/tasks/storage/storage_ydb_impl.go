@@ -632,7 +632,9 @@ func (s *storageYDB) createTask(
 	created := false
 
 	if len(transitions) != 0 {
-		// The id could have been saved when scheduling was not disabled.
+		// If the task type has been disabled after the task id was reserved,
+		// but before the task was scheduled, the task creation should be interrupted.
+		// We need an atomic cutover (no tasks are scheduled for the disabled tasks after they are disabled).
 		err = s.checkSchedulingIsEnabled(ctx, state.TaskType)
 		if err != nil {
 			return "", err
