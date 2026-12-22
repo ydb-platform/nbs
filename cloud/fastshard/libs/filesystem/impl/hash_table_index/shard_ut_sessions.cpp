@@ -731,6 +731,8 @@ TEST(HashTableIndexShardSessionsTest, SessionsSurviveRestart)
 
 TEST(HashTableIndexShardSessionsTest, ReportsOutOfSpaceWhenFull)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TShardFixture fx;
     auto error = fx.Start();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);

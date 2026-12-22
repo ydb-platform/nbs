@@ -628,6 +628,8 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfLargeUnlinkedFileInBackground)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -661,6 +663,8 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfLargeUnlinkedFileInBackground)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -703,6 +707,8 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
 
 TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -730,6 +736,8 @@ TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfBigTruncatedFileInBackground)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -766,6 +774,8 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfBigTruncatedFileInBackground)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -824,6 +834,8 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -1073,6 +1085,8 @@ TEST(HashTableIndexShardErrorTest, ZeroesTailUponTruncateFromSizeCloseToMax)
 
 TEST(HashTableIndexShardErrorTest, TruncatesFileUponCreateHandle)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
@@ -1225,6 +1239,8 @@ TEST(HashTableIndexShardErrorTest, KeepsDataUponFailedCreateHandleWithTruncate)
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesInBackgroundUponCreateHandle)
 {
+    silk::Logger::setLevel(silk::LogLevel::INFO);
+
     TStorageFixture fx;
     auto shard = CreateShard(fx);
 
