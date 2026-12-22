@@ -28,6 +28,7 @@ SRCS(
     tablet_ut_nodes.cpp
     tablet_ut_nodes_filteralivenodes.cpp
     tablet_ut_nodes_internal.cpp
+    tablet_ut_query.cpp
     tablet_ut_quotas.cpp
     tablet_ut_range_layout.cpp
     tablet_ut_sessions.cpp

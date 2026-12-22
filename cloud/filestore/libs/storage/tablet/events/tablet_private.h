@@ -13,6 +13,7 @@
 #include <cloud/filestore/libs/storage/tablet/model/node_ref.h>
 #include <cloud/filestore/libs/storage/tablet/model/shard_balancer.h>
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
+#include <cloud/filestore/libs/storage/tablet/query/executor.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
@@ -62,6 +63,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(GetOpLogEntry,                          __VA_ARGS__)                   \
     xxx(ListOpLogEntries,                       __VA_ARGS__)                   \
     xxx(WriteOpLogEntry,                        __VA_ARGS__)                   \
+    xxx(ExecuteQuery,                           __VA_ARGS__)                   \
 // FILESTORE_TABLET_REQUESTS_PRIVATE
 
 #define FILESTORE_TABLET_REQUESTS_PRIVATE(xxx, ...)                            \
@@ -1245,6 +1247,24 @@ struct TEvIndexTabletPrivate
             : StartCycleCount(startCycleCount)
             , UnrecoverableBlobs(std::move(unrecoverableBlobs))
         {}
+    };
+
+    //
+    // ExecuteQuery
+    //
+
+    struct TExecuteQueryRequest
+    {
+        TString Query;
+
+        explicit TExecuteQueryRequest(TString query)
+            : Query(std::move(query))
+        {}
+    };
+
+    struct TExecuteQueryResponse
+    {
+        NQuery::TQueryResult Result;
     };
 
     //

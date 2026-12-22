@@ -43,6 +43,7 @@ SRCS(
     tablet_actor_destroyhandle.cpp
     tablet_actor_destroysession.cpp
     tablet_actor_dumprange.cpp
+    tablet_actor_execute_query.cpp
     tablet_actor_filesystem_event.cpp
     tablet_actor_filteralivenodes.cpp
     tablet_actor_flush.cpp
@@ -131,6 +132,7 @@ PEERDIR(
     cloud/filestore/libs/storage/tablet/events
     cloud/filestore/libs/storage/tablet/model
     cloud/filestore/libs/storage/tablet/protos
+    cloud/filestore/libs/storage/tablet/query
     cloud/filestore/libs/storage/tablet/resources
     cloud/filestore/private/api/protos
 
