@@ -6,6 +6,7 @@ import (
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	backup_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -84,4 +85,38 @@ func NewRecoveryBackupFactory(
 			registry,
 		)
 	}
+}
+
+func readRecoveryChunkMetadata(
+	ctx context.Context,
+	sources []recoveryBackup,
+	chunkID string,
+) (chunks.ChunkBlob, error) {
+
+	allNonRetriable := true
+	for _, source := range sources {
+		metadata, err := source.GetChunkMetadata(ctx, chunkID)
+		if err == nil {
+			return metadata, nil
+		}
+
+		if ctx.Err() != nil {
+			return chunks.ChunkBlob{}, ctx.Err()
+		}
+
+		allNonRetriable = allNonRetriable && errors.Is(
+			err, errors.NewEmptyNonRetriableError(),
+		)
+	}
+
+	if allNonRetriable {
+		return chunks.ChunkBlob{}, errors.NewNonRetriableErrorf(
+			"chunk %s metadata is absent or invalid in all backup sources",
+			chunkID,
+		)
+	}
+
+	return chunks.ChunkBlob{}, errors.NewRetriableErrorf(
+		"could not read chunk %s metadata from any backup source", chunkID,
+	)
 }

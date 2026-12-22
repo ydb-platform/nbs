@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	backup_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
@@ -24,6 +25,7 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type restoreMasterLister struct {
+	recoveryBackup
 	snapshots []*protos.RestoreSnapshotDataRequest
 	err       error
 }
@@ -263,12 +265,19 @@ func newRestoreMasterTest(
 
 	store := &restoreMasterStorage{existing: common.NewStringSet()}
 	task := &restoreSnapshotsDataplaneDataTask{
-		backup:        lister,
-		storage:       store,
+		backupFactory: func(
+			*backup_config.ReadOnlySnapshotStorageBackupConfig,
+		) (recoveryBackup, error) {
+
+			return lister, nil
+		},
+		storageFactory: func(string) (storage.SnapshotsRestoreStorage, error) {
+			return store, nil
+		},
 		inflightLimit: 2,
 		batchSize:     1,
 	}
-	require.NoError(t, task.Load(nil, nil))
+	require.NoError(t, task.Load(restoreMasterRequest(t), nil))
 	exec := &restoreMasterExecution{task: task}
 	scheduler := &restoreMasterScheduler{
 		t:        t,
@@ -295,16 +304,22 @@ func TestRestoreMasterFiltersAndLimitsChildren(t *testing.T) {
 	require.NoError(t, task.Run(ctx, exec))
 	require.Len(t, scheduler.children, 3)
 	require.Equal(t, 2, scheduler.peak)
-	require.Equal(t, 1, store.finalized)
+	require.Zero(t, store.finalized)
 	require.Empty(t, task.state.InflightSnapshots)
 }
 
 func TestRestoreMasterContinuesAfterChildFailure(t *testing.T) {
-	task, exec, scheduler, store := newRestoreMasterTest(t, "bad", "good")
-	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
+	task, exec, scheduler, store := newRestoreMasterTest(t, "bad", "one", "two", "three", "four")
+	require.Error(t, task.Run(restoreMasterTestContext(), exec))
 	require.Equal(t, 1, scheduler.cleanupWaits)
-	require.Equal(t, 1, store.finalized)
-	require.Len(t, scheduler.children, 2)
+	require.Zero(t, store.finalized)
+	require.Len(t, scheduler.children, 5)
+	for _, child := range scheduler.children {
+		require.True(t, child.ended)
+		require.Equal(t, "recovery", child.request.RecoveryId)
+	}
+
+	require.Equal(t, []string{"bad"}, task.state.FailedSnapshotIds)
 }
 
 func TestRestoreMasterRestartsAfterSchedulingFailure(t *testing.T) {
@@ -314,10 +329,10 @@ func TestRestoreMasterRestartsAfterSchedulingFailure(t *testing.T) {
 	require.Len(t, task.state.InflightSnapshots, 1)
 	require.Empty(t, scheduler.children)
 
-	require.NoError(t, task.Load(nil, exec.saved))
+	require.NoError(t, task.Load(restoreMasterRequest(t), exec.saved))
 	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
 	require.Len(t, scheduler.children, 2)
-	require.Equal(t, 1, store.finalized)
+	require.Zero(t, store.finalized)
 }
 
 func TestRestoreMasterRestartsWithReadyInflightSnapshot(t *testing.T) {
@@ -330,11 +345,11 @@ func TestRestoreMasterRestartsWithReadyInflightSnapshot(t *testing.T) {
 		child.ended = true
 	}
 
-	require.NoError(t, task.Load(nil, exec.saved))
+	require.NoError(t, task.Load(restoreMasterRequest(t), exec.saved))
 	scheduler.waitErr = nil
 	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
 	require.Len(t, scheduler.children, 1)
-	require.Equal(t, 1, store.finalized)
+	require.Zero(t, store.finalized)
 }
 
 func TestRestoreMasterPropagatesInfrastructureErrors(t *testing.T) {
@@ -354,17 +369,17 @@ func TestRestoreMasterDoesNotScheduleUnsavedIntent(t *testing.T) {
 	require.Zero(t, store.finalized)
 }
 
-func TestRestoreMasterFinalizationRetry(t *testing.T) {
+func TestRestoreMasterDoesNotFinalizeReferences(t *testing.T) {
 	task, exec, scheduler, store := newRestoreMasterTest(t, "one")
 	store.finalize = func() error { return fmt.Errorf("finalization failed") }
-	require.Error(t, task.Run(restoreMasterTestContext(), exec))
+	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
 	require.Empty(t, task.state.InflightSnapshots)
 	store.existing.Add("one")
 	store.finalize = nil
-	require.NoError(t, task.Load(nil, exec.saved))
+	require.NoError(t, task.Load(restoreMasterRequest(t), exec.saved))
 	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
 	require.Len(t, scheduler.children, 1)
-	require.Equal(t, 2, store.finalized)
+	require.Zero(t, store.finalized)
 }
 
 func TestRestoreMasterCancelWaitsForChildren(t *testing.T) {
@@ -379,7 +394,7 @@ func TestRestoreMasterCancelWaitsForChildren(t *testing.T) {
 func TestRestoreMasterEmptyAndInvalidLimits(t *testing.T) {
 	task, exec, _, store := newRestoreMasterTest(t)
 	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
-	require.Equal(t, 1, store.finalized)
+	require.Zero(t, store.finalized)
 	task.inflightLimit = 0
 	require.Error(t, task.Run(restoreMasterTestContext(), exec))
 }
@@ -419,11 +434,11 @@ func TestRestoreMasterRestartsAfterRemovingFailedChild(t *testing.T) {
 	}
 	require.Error(t, task.Run(restoreMasterTestContext(), exec))
 	require.Zero(t, store.finalized)
-	require.NoError(t, task.Load(nil, exec.saved))
-	require.NoError(t, task.Run(restoreMasterTestContext(), exec))
+	require.NoError(t, task.Load(restoreMasterRequest(t), exec.saved))
+	require.Error(t, task.Run(restoreMasterTestContext(), exec))
 	require.Len(t, scheduler.children, 2)
 	require.Equal(t, 1, scheduler.cleanupWaits)
-	require.Equal(t, 1, store.finalized)
+	require.Zero(t, store.finalized)
 }
 
 func (l *restoreMasterLister) GetChunkMetadata(
@@ -431,4 +446,45 @@ func (l *restoreMasterLister) GetChunkMetadata(
 ) (chunks.ChunkBlob, error) {
 
 	return chunks.ChunkBlob{Checksum: 123, Compression: "lz4"}, nil
+}
+
+func restoreMasterRequest(t *testing.T) []byte {
+	request, err := proto.Marshal(
+		&protos.RestoreSnapshotsDataplaneDataRequest{
+			RecoveryId: "recovery", BackupSource: restoreTestBackupConfig(),
+		},
+	)
+	require.NoError(t, err)
+	return request
+}
+
+func TestRestoreMasterRequiresRecoveryID(t *testing.T) {
+	task, exec, scheduler, _ := newRestoreMasterTest(t, "one")
+	task.request.RecoveryId = ""
+	require.Error(t, task.Run(restoreMasterTestContext(), exec))
+	require.Empty(t, scheduler.children)
+	require.NoError(t, task.Load(nil, nil))
+	require.Error(t, task.Run(newContext(), exec))
+}
+
+func TestRestoreMasterBoundsFailedSnapshotIDs(t *testing.T) {
+	task, exec, scheduler, _ := newRestoreMasterTest(t)
+	children := make(map[string]*protos.RestoreSnapshotDataRequest)
+	for index := 0; index < maxFailedSnapshotIDs+20; index++ {
+		id := fmt.Sprintf("failed-%d", index)
+		snapshot := &protos.RestoreSnapshotDataRequest{SnapshotId: id}
+		children[id] = snapshot
+		scheduler.children[id] = &restoreMasterChild{
+			request: snapshot, failed: true, ended: true,
+		}
+	}
+
+	ended, err := task.waitChildren(restoreMasterTestContext(), children)
+	require.NoError(t, err)
+	require.Len(t, ended, maxFailedSnapshotIDs+20)
+	require.Len(t, task.state.FailedSnapshotIds, maxFailedSnapshotIDs)
+	require.NoError(t, exec.SaveState(context.Background()))
+	require.NoError(t, task.Load(restoreMasterRequest(t), exec.saved))
+	// Truncating diagnostics must not turn a failed restore into success.
+	require.Error(t, task.Run(restoreMasterTestContext(), exec))
 }

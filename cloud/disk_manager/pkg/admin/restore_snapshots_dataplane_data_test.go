@@ -53,6 +53,7 @@ func TestRestoreMasterAdminAsyncAndSync(t *testing.T) {
 			result: &operation.Operation{Done: true},
 		}
 		c := &scheduleRestoreSnapshotsDataplaneDataCmd{
+			recoveryID: "recovery", backupSource: syncAdminSourceConfig(),
 			commandWithScheduler: commandWithScheduler{
 				ctx: context.Background(), scheduler: scheduler,
 			},
@@ -79,6 +80,7 @@ func TestRestoreMasterAdminSyncReportsFailure(t *testing.T) {
 		},
 	}
 	c := &scheduleRestoreSnapshotsDataplaneDataCmd{
+		recoveryID: "recovery", backupSource: syncAdminSourceConfig(),
 		commandWithScheduler: commandWithScheduler{
 			ctx: context.Background(), scheduler: scheduler,
 		},

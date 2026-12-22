@@ -297,13 +297,42 @@ func TestSnapshotServiceRestoreIncrementalSnapshotsFromBackup(t *testing.T) {
 		require.NoError(t, <-errors)
 	}
 
-	// Restore the child first to prove recovery does not depend on its old base.
+	recovery := newSnapshotRecovery(t, ctx, db, s3, config)
+	restoreTaskIDs := make(map[string]string)
+
+	// Restore the child first while its old base is absent, including from
+	// temporary tables. Each backup supplies a complete independent chunk map.
 	for _, snapshotID := range []string{incrementalSnapshotID, baseSnapshotID} {
-		restoreTaskID := scheduleAndWait("dataplane.RestoreSnapshotDataTask", snapshotID, &dataplane_protos.RestoreSnapshotDataRequest{
-			DiskId:     sourceDiskID,
-			SnapshotId: snapshotID,
-			Kind:       dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
-		})
+		restoreTaskIDs[snapshotID] = scheduleAndWait(
+			"dataplane.RestoreSnapshotDataTask",
+			snapshotID,
+			&dataplane_protos.RestoreSnapshotDataRequest{
+				RecoveryId:   recovery.id,
+				BackupSource: recovery.source,
+				DiskId:       sourceDiskID,
+				SnapshotId:   snapshotID,
+				Kind:         dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+			},
+		)
+		_, err = recovery.temporary.CheckSnapshotReady(ctx, snapshotID)
+		require.NoError(t, err)
+		missing, err := storage.GetSnapshotMeta(ctx, snapshotID)
+		require.NoError(t, err)
+		require.Nil(t, missing)
+		if snapshotID == incrementalSnapshotID {
+			missingBase, err := recovery.temporary.GetSnapshotMeta(
+				ctx,
+				baseSnapshotID,
+			)
+			require.NoError(t, err)
+			require.Nil(t, missingBase)
+		}
+	}
+
+	// Finalize and publish both snapshots only after metadata restoration ends.
+	recovery.finish(t, ctx, backupS3)
+	for _, snapshotID := range snapshotIDs {
+		restoreTaskID := restoreTaskIDs[snapshotID]
 		restored, err := storage.CheckSnapshotReady(ctx, snapshotID)
 		require.NoError(t, err)
 
@@ -346,11 +375,6 @@ func TestSnapshotServiceRestoreIncrementalSnapshotsFromBackup(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, controlplaneBefore[snapshotID], controlplaneAfter)
 
-		if snapshotID == incrementalSnapshotID {
-			missingBase, err := storage.GetSnapshotMeta(ctx, baseSnapshotID)
-			require.NoError(t, err)
-			require.Nil(t, missingBase)
-		}
 	}
 
 	expectedContents := map[string]nbs.DiskContentInfo{
