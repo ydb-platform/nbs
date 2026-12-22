@@ -42,6 +42,21 @@ func (s *StorageMock) GetDiskMeta(
 	return args.Get(0).(*resources.DiskMeta), args.Error(1)
 }
 
+func (s *StorageMock) GetExistingDiskIDs(
+	ctx context.Context,
+	ids []string,
+) ([]string, error) {
+
+	args := s.Called(ctx, ids)
+
+	var existingIDs []string
+	if value := args.Get(0); value != nil {
+		existingIDs = value.([]string)
+	}
+
+	return existingIDs, args.Error(1)
+}
+
 func (s *StorageMock) DeleteDisk(
 	ctx context.Context,
 	diskID string,
