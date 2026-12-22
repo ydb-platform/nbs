@@ -9,6 +9,8 @@
 
 namespace NCloud {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Test-only lifetime guard for process-wide critical-event reporting.
 // Construction and destruction reset reporting to startup defaults.
 // Create the guard before configuring reporting or reporting any events.

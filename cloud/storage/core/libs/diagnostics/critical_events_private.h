@@ -4,6 +4,8 @@
 
 namespace NCloud::NPrivate {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Set a non-null clock before attaching the counter root.
 void SetCriticalEventsTimer(ITimerPtr timer);
 

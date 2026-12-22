@@ -4,6 +4,8 @@
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Test-only lifetime guard for Blockstore process and volume critical events.
 // Construction and destruction reset reporting to startup defaults.
 // Create the guard before configuring reporting or reporting any events.
