@@ -54,6 +54,27 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
             nodeId, std::get<ui64>(response->Result.Rows[0][0]));
     }
 
+    Y_UNIT_TEST_F(ShouldQueryFrozenTablet, TEnvironment)
+    {
+        const auto nodeId =
+            CreateNode(Tablet, TCreateNodeArgs::File(RootNodeId, "alpha"));
+
+        NProtoPrivate::TUnsafeChangeTabletStateRequest request;
+        request.SetFrozen(true);
+        Tablet.UnsafeChangeTabletState(std::move(request));
+
+        const auto rejected = Tablet.AssertCreateNodeFailed(
+            TCreateNodeArgs::File(RootNodeId, "blocked"));
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, rejected->GetStatus());
+
+        const auto response = ExecuteQuery("SELECT ChildId FROM NodeRefs");
+        UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows[0].size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            nodeId, std::get<ui64>(response->Result.Rows[0][0]));
+    }
+
     Y_UNIT_TEST_F(ShouldReturnQueryErrors, TEnvironment)
     {
         for (const TString query: {"SELECT FROM", "SELECT * FROM MissingTable"})
