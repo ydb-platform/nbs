@@ -10,7 +10,6 @@ SRCS(
     caching_allocator.cpp
     device_path.cpp
     iovector.cpp
-    latency_sli.cpp
     printable_params.cpp
     request_checksum_helpers.cpp
     safe_debug_print.cpp
@@ -20,7 +19,6 @@ SRCS(
 )
 
 PEERDIR(
-    cloud/blockstore/config
     cloud/blockstore/public/api/protos
 
     cloud/storage/core/libs/common
