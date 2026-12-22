@@ -2202,7 +2202,7 @@ func (s *storageYDB) checkSchedulingIsEnabled(
 	taskType string,
 ) error {
 
-	if !common.Find(s.tasksWithDisabledScheduling, taskType) {
+	if !common.Find(s.taskTypesWithDisabledScheduling, taskType) {
 		return nil
 	}
 

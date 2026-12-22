@@ -528,7 +528,7 @@ func NewStorage(
 			stallingHangingTaskTimeout:        stallingHangingTaskTimeout,
 			missedEstimatesUntilTaskIsHanging: config.GetMissedEstimatesUntilTaskIsHanging(),
 
-			tasksWithDisabledScheduling: config.GetTasksWithDisabledScheduling(),
+			taskTypesWithDisabledScheduling: config.GetTaskTypesWithDisabledScheduling(),
 		}
 	}
 

@@ -5533,7 +5533,7 @@ func newStoragesForDisabledSchedulingTest(
 		ctx,
 		db,
 		&tasks_config.TasksConfig{
-			TasksWithDisabledScheduling: []string{taskType},
+			TaskTypesWithDisabledScheduling: []string{taskType},
 		},
 		empty.NewRegistry(),
 	)

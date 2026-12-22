@@ -27,7 +27,7 @@ type storageYDB struct {
 	stallingHangingTaskTimeout        time.Duration
 	missedEstimatesUntilTaskIsHanging uint64
 
-	tasksWithDisabledScheduling []string
+	taskTypesWithDisabledScheduling []string
 }
 
 func (s *storageYDB) CreateTask(

@@ -2438,7 +2438,7 @@ func createServicesWithDisabledScheduling(
 	runnersCount := uint64(2)
 	config.RunnersCount = &runnersCount
 	config.StalkingRunnersCount = &runnersCount
-	config.TasksWithDisabledScheduling = []string{taskType}
+	config.TaskTypesWithDisabledScheduling = []string{taskType}
 
 	return createServicesWithConfig(
 		t,
