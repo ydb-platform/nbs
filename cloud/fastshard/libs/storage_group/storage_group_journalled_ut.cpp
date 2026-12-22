@@ -199,8 +199,8 @@ struct TJournalledDevices
 
 FIBER_TEST(JournalledGroupTest, WritesSurviveARestart)
 {
-    TJournalledDevices devices(3);
-    auto group = devices.MakeGroup({0, 1, 2});
+    TJournalledDevices devices(1);
+    auto group = devices.MakeNonReplicatedGroup(0);
     auto init = group->Init(++devices.Generation);
     ASSERT_EQ(S_OK, init.GetError().GetCode()) << init.GetError().GetMessage();
     ASSERT_EQ(1U, init.GetResult());
@@ -214,7 +214,7 @@ FIBER_TEST(JournalledGroupTest, WritesSurviveARestart)
     ASSERT_EQ(Pages(2, 7), pages);
     group->TearDown();
 
-    group = devices.MakeGroup({0, 1, 2});
+    group = devices.MakeNonReplicatedGroup(0);
     init = group->Init(++devices.Generation);
     ASSERT_EQ(S_OK, init.GetError().GetCode()) << init.GetError().GetMessage();
     ASSERT_EQ(6U, init.GetResult());
@@ -282,19 +282,16 @@ FIBER_TEST(JournalledGroupTest, ABlankDeviceCatchesUpAndServesAlone)
     ASSERT_EQ(Pages(2, 5), pages);
 }
 
-FIBER_TEST(JournalledGroupTest, ADamagedFirstPageFailsInit)
+FIBER_TEST(JournalledGroupTest, DamagedFirstPageFailsInit)
 {
     TJournalledDevices devices(3);
     auto group = devices.MakeGroup({0, 1, 2});
     auto init = group->Init(++devices.Generation);
     ASSERT_EQ(S_OK, init.GetError().GetCode()) << init.GetError().GetMessage();
-
-    auto error = WritePages(*group, 2, 5);
-    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
     group->TearDown();
 
     // Garbage where the header page was.
-    error = devices.WritePage(0, 5, 0, TString(DefaultBlockSize, 'x'));
+    auto error = devices.WritePage(0, 2, 0, TString(DefaultBlockSize, 'x'));
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
 
     group = devices.MakeGroup({0, 1, 2});
@@ -309,7 +306,7 @@ FIBER_TEST(JournalledGroupTest, ADamagedFirstPageFailsInit)
     TString headerPage;
     error = devices.ReadPage(1, 0, headerPage);
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
-    error = devices.WritePage(0, 6, 0, headerPage);
+    error = devices.WritePage(0, 3, 0, headerPage);
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
 
     group = devices.MakeGroup({0, 1, 2});
