@@ -1205,10 +1205,14 @@ private:
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
+
+        const auto rdmaConnection =
+            state.RequestContext.TabletClient.FindRdmaConnection(
+                request->Record.GetFileSystemId());
+
         if (state.RequestContext.ExternalWriteDataPayloadEnabled &&
             !request->Record.GetIovecs().empty() &&
-            state.RequestContext.TabletClient.HasRdmaConnection(
-                request->Record.GetFileSystemId()))
+            rdmaConnection.Endpoint)
         {
             MoveIovecsToPayload(*request);
         } else {
@@ -1226,7 +1230,12 @@ private:
             *trace,
             state.MainInFlightRequest->CallContext->LWOrbit);
 
-        SendToTablet<TEvService::TWriteDataMethod>(ctx, std::move(request));
+        TTabletClient::Send<TEvService::TWriteDataMethod>(
+            ctx,
+            rdmaConnection,
+            std::move(request),
+            RequestGeneration,
+            MaxRdmaResponseBytes);
     }
 
     void HandleWriteDataResponse(

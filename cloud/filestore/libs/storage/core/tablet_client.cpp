@@ -35,17 +35,6 @@ void TTabletClient::UpdateRdmaConnection(
     }
 }
 
-bool TTabletClient::HasRdmaConnection(const TString& fileSystemId) const
-{
-    if (!RdmaConnectionCount.load(std::memory_order_relaxed)) {
-        return false;
-    }
-
-    const auto& shard = Shards[GetShardIndex(fileSystemId)];
-    TLightReadGuard guard(shard.Lock);
-    return shard.RdmaConnections.contains(fileSystemId);
-}
-
 size_t TTabletClient::GetShardIndex(const TString& fileSystemId)
 {
     return THash<TString>()(fileSystemId) % ShardCount;

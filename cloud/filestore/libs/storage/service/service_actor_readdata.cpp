@@ -1045,6 +1045,7 @@ void TReadDataActor::ReadData(
     const ui64 length = request->Record.GetLength();
     state.RequestContext.ReadRequest.SetLength(length);
 
+    // ExternalReadDataPayload is currently not supported with direct RDMA
     if (state.RequestContext.ExternalReadDataPayload) {
         ctx.Send(
             MakeIndexTabletProxyServiceId(),
