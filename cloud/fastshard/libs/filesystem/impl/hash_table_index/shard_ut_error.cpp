@@ -911,7 +911,7 @@ TEST(HashTableIndexShardErrorTest, PunchesLargeHoleWithSeveralLogRecords)
     CreateFile(*shard, "file2", fileSize);
     ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
 
-    shard->TearDown();
+    shard->TearDown().Wait();
     shard.reset();
 
     //
@@ -922,7 +922,7 @@ TEST(HashTableIndexShardErrorTest, PunchesLargeHoleWithSeveralLogRecords)
     ASSERT_EQ(pageCount, CollectStats(*shard).UsedPageCount);
     ASSERT_EQ(fileSize, GetNodeAttr(*shard, "file1").GetSize());
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
@@ -946,7 +946,7 @@ TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
     ASSERT_EQ(Max<ui64>(), GetNodeAttr(*shard, "file1").GetSize());
     ASSERT_EQ(TString(fileSize, 0), ReadData(*shard, handle, 0, fileSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
@@ -998,7 +998,7 @@ TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
         TString(PageSize, 0),
         ReadData(*shard, handle, PageClusterSize, PageSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)
