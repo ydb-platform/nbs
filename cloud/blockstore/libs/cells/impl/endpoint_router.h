@@ -15,7 +15,8 @@ struct ITransportTarget
 {
     virtual ~ITransportTarget() = default;
 
-    virtual void SetTarget(IBlockStorePtr target) = 0;
+    // Returns false when the target no longer accepts updates from its owner.
+    virtual bool SetTarget(IBlockStorePtr target) = 0;
 };
 
 using ITransportTargetPtr = std::shared_ptr<ITransportTarget>;

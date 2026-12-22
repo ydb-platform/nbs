@@ -25,8 +25,11 @@ NProto::TError TRequestTracker::TReservation::ReserveBytes(ui64 bytes)
     return {};
 }
 
-TRequestTracker::TRequestTracker(TDataConfig config)
+TRequestTracker::TRequestTracker(
+    TDataConfig config,
+    TRequestTrackerCounters counters)
     : Config(config)
+    , Counters(std::move(counters))
 {}
 
 TResultOrError<std::shared_ptr<TRequestTracker::TReservation>>
@@ -38,6 +41,7 @@ TRequestTracker::Acquire(ui64 bytes)
             return MakeError(E_REJECTED, "IC V2 data owner is stopping");
         }
         if (state.Requests >= Config.MaxInflightRequests) {
+            Counters.AdmissionLimitReached->Inc();
             return MakeError(E_REJECTED, "IC V2 data admission limit reached");
         }
         auto next = state;
@@ -47,6 +51,7 @@ TRequestTracker::Acquire(ui64 bytes)
         }
     }
 
+    Counters.InflightRequests->Inc();
     if (auto error = ReserveBytes(bytes); HasError(error)) {
         Release(0);
         return error;
@@ -62,9 +67,11 @@ NProto::TError TRequestTracker::ReserveBytes(ui64 bytes)
     auto current = Bytes.load();
     for (;;) {
         if (bytes > Config.MaxInflightBytes - current) {
+            Counters.ByteBudgetExceeded->Inc();
             return MakeError(E_REJECTED, "IC V2 data byte budget exceeded");
         }
         if (Bytes.compare_exchange_weak(current, current + bytes)) {
+            Counters.InflightBytes->Add(static_cast<i64>(bytes));
             return {};
         }
     }
@@ -74,6 +81,8 @@ void TRequestTracker::Release(ui64 bytes)
 {
     const auto previousBytes = Bytes.fetch_sub(bytes);
     Y_DEBUG_ABORT_UNLESS(previousBytes >= bytes);
+    Counters.InflightBytes->Add(-static_cast<i64>(bytes));
+    Counters.InflightRequests->Dec();
 
     auto state = State.load();
     for (;;) {

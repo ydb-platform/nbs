@@ -45,21 +45,25 @@ class TOutputQueueBudget final: public TAtomicRefCount<TOutputQueueBudget>
 {
 private:
     const ui64 Limit;
+    const ITransportMetricsPtr Metrics;
     std::atomic<ui64> Bytes = 0;
 
 public:
-    explicit TOutputQueueBudget(ui64 limit)
+    TOutputQueueBudget(ui64 limit, ITransportMetricsPtr metrics)
         : Limit(limit)
+        , Metrics(std::move(metrics))
     {}
 
     bool TryAcquire(ui64 size)
     {
         if (size > Limit) {
+            Metrics->OnOutputQueueLimitReached();
             return false;
         }
         ui64 current = Bytes.load(std::memory_order_relaxed);
         for (;;) {
             if (current > Limit - size) {
+                Metrics->OnOutputQueueLimitReached();
                 return false;
             }
             if (Bytes.compare_exchange_weak(
@@ -67,6 +71,7 @@ public:
                     current + size,
                     std::memory_order_relaxed))
             {
+                Metrics->OnOutputQueueBytesChanged(static_cast<i64>(size));
                 return true;
             }
         }
@@ -76,6 +81,7 @@ public:
     {
         const ui64 previous = Bytes.fetch_sub(size, std::memory_order_relaxed);
         Y_DEBUG_ABORT_UNLESS(previous >= size);
+        Metrics->OnOutputQueueBytesChanged(-static_cast<i64>(size));
     }
 };
 
@@ -375,9 +381,12 @@ struct TTransportState
 
     TTransportState(
         ui64 maxOutputQueueBytes,
-        std::shared_ptr<NActors::IEventDestructor> eventDestructor)
+        std::shared_ptr<NActors::IEventDestructor> eventDestructor,
+        ITransportMetricsPtr metrics)
         : OutputQueueBudget(
-              MakeIntrusive<TOutputQueueBudget>(maxOutputQueueBytes))
+              MakeIntrusive<TOutputQueueBudget>(
+                  maxOutputQueueBytes,
+                  std::move(metrics)))
         , Client(std::make_shared<TEngineClient>(std::move(eventDestructor)))
     {}
 
@@ -731,11 +740,13 @@ public:
     TTransport(
         NActors::TUringEnginePtr engine,
         ui64 maxOutputQueueBytes,
-        std::shared_ptr<NActors::IEventDestructor> eventDestructor)
+        std::shared_ptr<NActors::IEventDestructor> eventDestructor,
+        ITransportMetricsPtr metrics)
         : State(
               std::make_shared<TTransportState>(
                   maxOutputQueueBytes,
-                  std::move(eventDestructor)))
+                  std::move(eventDestructor),
+                  std::move(metrics)))
     {
         State->Engine = std::move(engine);
         State->Engine->SetClient(State->Client);
@@ -814,6 +825,18 @@ private:
     }
 };
 
+class TTransportMetricsStub final: public ITransportMetrics
+{
+public:
+    void OnOutputQueueBytesChanged(i64 delta) override
+    {
+        Y_UNUSED(delta);
+    }
+
+    void OnOutputQueueLimitReached() override
+    {}
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -821,13 +844,21 @@ private:
 ITransportPtr CreateTransport(
     NActors::TUringEnginePtr engine,
     ui64 maxOutputQueueBytes,
-    std::shared_ptr<NActors::IEventDestructor> eventDestructor)
+    std::shared_ptr<NActors::IEventDestructor> eventDestructor,
+    ITransportMetricsPtr metrics)
 {
-    return engine && maxOutputQueueBytes ? std::make_shared<TTransport>(
-                                               std::move(engine),
-                                               maxOutputQueueBytes,
-                                               std::move(eventDestructor))
-                                         : nullptr;
+    return engine && maxOutputQueueBytes && metrics
+               ? std::make_shared<TTransport>(
+                     std::move(engine),
+                     maxOutputQueueBytes,
+                     std::move(eventDestructor),
+                     std::move(metrics))
+               : nullptr;
+}
+
+ITransportMetricsPtr CreateTransportMetricsStub()
+{
+    return std::make_shared<TTransportMetricsStub>();
 }
 
 }   // namespace NCloud::NIcV2

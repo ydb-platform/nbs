@@ -6,6 +6,7 @@
 #include <cloud/storage/core/libs/common/scheduler_test.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/diagnostics/monitoring.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -1013,6 +1014,28 @@ Y_UNIT_TEST_SUITE(TCellHostPoolTest)
 
         env.AdvanceTime(TDuration::Seconds(1));
         UNIT_ASSERT_VALUES_EQUAL(2, service.Pings);
+    }
+
+    Y_UNIT_TEST(ShouldRegisterTransportSwitchingCounters)
+    {
+        auto monitoring = CreateMonitoringServiceStub();
+        TCellHostPool pool(
+            MakeCellConfig(),
+            TBootstrap{.Monitoring = monitoring});
+        const auto& switching = pool.GetCounters().TransportSwitching;
+        const auto cell = monitoring->GetCounters()
+                              ->GetSubgroup("counters", "blockstore")
+                              ->GetSubgroup("component", "cells")
+                              ->GetSubgroup("cell", "cell-1");
+        UNIT_ASSERT(
+            switching.PreferredActivations ==
+            cell->GetCounter("PreferredTransportActivations", true));
+        UNIT_ASSERT(
+            switching.FallbackActivations ==
+            cell->GetCounter("FallbackActivations", true));
+        UNIT_ASSERT(
+            switching.SetupFailures ==
+            cell->GetCounter("PreferredTransportSetupFailures", true));
     }
 
     Y_UNIT_TEST(ShouldCountHostsFoundDead)

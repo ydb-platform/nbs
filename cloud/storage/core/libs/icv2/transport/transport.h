@@ -46,14 +46,32 @@ struct ITransport
 
 using ITransportPtr = std::shared_ptr<ITransport>;
 
+// Informational callbacks: must not throw or block.
+struct ITransportMetrics
+{
+    virtual ~ITransportMetrics() = default;
+
+    // Signed delta of the queued outgoing bytes.
+    virtual void OnOutputQueueBytesChanged(i64 delta) = 0;
+
+    virtual void OnOutputQueueLimitReached() = 0;
+};
+
+using ITransportMetricsPtr = std::shared_ptr<ITransportMetrics>;
+
+// Returns metrics that ignore all notifications.
+ITransportMetricsPtr CreateTransportMetricsStub();
+
 // Pass an unused engine and do not use it elsewhere.
 // maxOutputQueueBytes limits total outgoing data, including data retained
 // after closure. Optional eventDestructor defers releasing outgoing payloads;
 // Stop() does not wait for it.
-// Returns null if engine is null or maxOutputQueueBytes is zero.
+// Returns null if engine is null, maxOutputQueueBytes is zero or metrics is
+// null.
 ITransportPtr CreateTransport(
     NActors::TUringEnginePtr engine,
     ui64 maxOutputQueueBytes,
-    std::shared_ptr<NActors::IEventDestructor> eventDestructor);
+    std::shared_ptr<NActors::IEventDestructor> eventDestructor,
+    ITransportMetricsPtr metrics);
 
 }   // namespace NCloud::NIcV2

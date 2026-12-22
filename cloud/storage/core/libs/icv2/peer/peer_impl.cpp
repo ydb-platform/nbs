@@ -11,6 +11,7 @@
 
 #include <exception>
 #include <new>
+#include <optional>
 
 namespace NCloud::NIcV2 {
 
@@ -45,10 +46,30 @@ NProto::TError MakeExceptionError(const std::exception& error)
 void CloseChannel(IRequestChannelPtr channel) noexcept
 {
     try {
-        channel->Close();
+        channel->Close({});
     } catch (const std::exception& error) {
         TerminateOnOutOfMemory(error);
         // Shutdown still waits for WhenClosed(), even if Close() throws.
+    }
+}
+
+EPeerFailureReason ClassifyChannelClose(const NProto::TError& error)
+{
+    if (!HasError(error)) {
+        return EPeerFailureReason::Local;
+    }
+    switch (error.GetCode()) {
+        case E_TRANSPORT_ERROR:
+            return EPeerFailureReason::TransportError;
+        case E_REJECTED:
+            return EPeerFailureReason::PeerClosed;
+        case E_BADMSG:
+        case E_ABORTED:
+            return EPeerFailureReason::ProtocolError;
+        case E_FAIL:
+            return EPeerFailureReason::HandlerFailed;
+        default:
+            return EPeerFailureReason::ProtocolError;
     }
 }
 
@@ -104,6 +125,7 @@ struct TPeer::TConnectionAttempt
         NewPromise<TRequestChannelResult>();
     EConnectState ConnectState = EConnectState::Idle;
     NProto::TError RetryError;
+    std::optional<EPeerFailureReason> FailureReason;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -127,10 +149,12 @@ TPeer::TPeer(
     TPeerDependencies dependencies,
     TString host,
     ui16 port,
-    IClientConnectionHandlerPtr handler)
+    IClientConnectionHandlerPtr handler,
+    IPeerMetricsPtr metrics)
     : Dependencies(std::move(dependencies))
     , Host(std::move(host))
     , Port(port)
+    , Metrics(std::move(metrics))
     , Activity(std::make_shared<TActivity>(std::move(registry), id))
     , Handler(std::move(handler))
 {}
@@ -148,6 +172,7 @@ TRequestChannelFuture TPeer::GetRequestChannel()
     const auto keepAlive = shared_from_this();
     std::shared_ptr<TConnectionAttempt> attempt;
     IRequestChannelPtr retired;
+    TFuture<NProto::TError> retiredClosed;
     TNotificationContext disconnected;
     {
         TGuard<TAdaptiveLock> guard(Lock);
@@ -165,6 +190,9 @@ TRequestChannelFuture TPeer::GetRequestChannel()
                 MakeError(E_UNAVAILABLE, "IC V2 peer is waiting to reconnect"));
         }
         if (Channel) {
+            // A channel without an attempt has passed FinishAttempt, which
+            // stored it together with its close future.
+            retiredClosed = ReadyChannel.AtomicLoad()->Closed;
             retired = TakeChannel();
             disconnected = QueueNotification(EPeerEvent::Disconnected);
         }
@@ -174,6 +202,13 @@ TRequestChannelFuture TPeer::GetRequestChannel()
             Generation,
             Dependencies.Timer->Now() + Dependencies.ConnectTimeout);
         Attempt = attempt;
+        Metrics->OnStateChanged(EPeerState::Connecting);
+    }
+    if (retired) {
+        // WhenClosed() is ready before its callbacks run: the channel may be
+        // taken before OnClosed().
+        Metrics->OnChannelClosed(
+            ClassifyChannelClose(retiredClosed.GetValue()));
     }
     DispatchNotifications(std::move(disconnected));
     const auto future = attempt->Promise.GetFuture();
@@ -184,18 +219,8 @@ TRequestChannelFuture TPeer::GetRequestChannel()
 TPeerStatus TPeer::GetStatus()
 {
     TGuard<TAdaptiveLock> guard(Lock);
-    EPeerState state = EPeerState::Disconnected;
-    if (!HasError(CloseError)) {
-        if (Attempt) {
-            state = EPeerState::Connecting;
-        } else if (GetReadyChannel()) {
-            state = EPeerState::Connected;
-        } else if (!Generation) {
-            state = EPeerState::Idle;
-        }
-    }
     return {
-        .State = state,
+        .State = ComputeStateLocked(),
         .ConnectionAttempts = Generation,
         .ConnectionFailures = ConnectionFailures,
     };
@@ -213,6 +238,7 @@ void TPeer::Close(NProto::TError error)
     IRequestChannelPtr channel;
     std::shared_ptr<TConnectionAttempt> attempt;
     IClientConnectionHandlerPtr handler;
+    auto closeReason = EPeerFailureReason::Local;
     {
         TGuard<TAdaptiveLock> guard(Lock);
         if (HasError(CloseError)) {
@@ -220,11 +246,22 @@ void TPeer::Close(NProto::TError error)
         }
         CloseError = std::move(error);
         activity = std::move(Activity);
+        // WhenClosed() may be ready while OnClosed() still waits for the lock.
+        if (const auto ready = ReadyChannel.AtomicLoad();
+            ready && ready->Closed.HasValue())
+        {
+            closeReason = ClassifyChannelClose(ready->Closed.GetValue());
+        }
         channel = TakeChannel();
         attempt = std::move(Attempt);
         handler = std::move(Handler);
+        Metrics->OnStateChanged(EPeerState::Disconnected);
     }
     if (channel) {
+        // A channel still being activated was never established.
+        if (!attempt) {
+            Metrics->OnChannelClosed(closeReason);
+        }
         CloseChannel(std::move(channel));
     }
     if (attempt) {
@@ -233,6 +270,20 @@ void TPeer::Close(NProto::TError error)
             MakeError(E_REJECTED, "IC V2 peer is closed"),
             activity);
     }
+}
+
+EPeerState TPeer::ComputeStateLocked() const
+{
+    if (HasError(CloseError)) {
+        return EPeerState::Disconnected;
+    }
+    if (Attempt) {
+        return EPeerState::Connecting;
+    }
+    if (GetReadyChannel()) {
+        return EPeerState::Connected;
+    }
+    return Generation ? EPeerState::Disconnected : EPeerState::Idle;
 }
 
 IRequestChannelPtr TPeer::GetReadyChannel() const
@@ -336,6 +387,7 @@ void TPeer::HandleConnectionResult(
     try {
         HandleConnectionResult(attempt, future.GetValue());
     } catch (const std::exception& error) {
+        attempt->FailureReason = EPeerFailureReason::InternalError;
         FinishAttempt(std::move(attempt), MakeExceptionError(error));
     }
 }
@@ -367,6 +419,7 @@ void TPeer::ResolveHost(std::shared_ptr<TConnectionAttempt> attempt)
                     }
                 });
     } catch (const std::exception& error) {
+        attempt->FailureReason = EPeerFailureReason::InternalError;
         FinishAttempt(std::move(attempt), MakeExceptionError(error));
     }
 }
@@ -376,6 +429,10 @@ void TPeer::HandleConnectionResult(
     const TResolveResult& result)
 {
     if (HasError(result.GetError())) {
+        attempt->FailureReason =
+            result.GetError().GetCode() == E_TIMEOUT
+                ? EPeerFailureReason::DnsTimeout
+                : EPeerFailureReason::DnsError;
         FinishAttempt(std::move(attempt), result.GetError());
     } else {
         attempt->Addresses = result.GetResult();
@@ -441,6 +498,7 @@ void TPeer::ConnectNextAddress(
     if (!remaining) {
         if (!HasError(error)) {
             error = MakeError(E_UNAVAILABLE, "IC V2 host has no addresses");
+            attempt->FailureReason = EPeerFailureReason::DnsError;
         }
         FinishAttempt(std::move(attempt), std::move(error));
         return;
@@ -471,6 +529,13 @@ void TPeer::HandleConnectionResult(
         remaining = attempt->Deadline - Dependencies.Timer->Now();
     }
     if (!remaining || HasError(result.GetError())) {
+        // No error: the attempt timed out after a successful connect; drop the
+        // previous address reason.
+        attempt->FailureReason =
+            !HasError(result.GetError()) ||
+                    result.GetError().GetCode() == E_TIMEOUT
+                ? EPeerFailureReason::ConnectTimeout
+                : EPeerFailureReason::ConnectError;
         ConnectNext(std::move(attempt), result.GetError());
         return;
     }
@@ -499,12 +564,17 @@ void TPeer::HandleConnectionResult(
         activity = Activity;
     }
     if (HasError(result.GetError())) {
+        attempt->FailureReason =
+            result.GetError().GetCode() == E_TIMEOUT
+                ? EPeerFailureReason::HandshakeTimeout
+                : EPeerFailureReason::HandshakeError;
         ConnectNext(std::move(attempt), result.GetError());
         return;
     }
     auto [channel, error] =
         Dependencies.ChannelFactory->CreateRequestChannel(result.GetResult());
     if (HasError(error)) {
+        attempt->FailureReason = EPeerFailureReason::ChannelSetupError;
         FinishAttempt(std::move(attempt), std::move(error));
         return;
     }
@@ -520,10 +590,10 @@ void TPeer::HandleConnectionResult(
         [activity = std::move(activity),
          weak = weak_from_this(),
          generation = attempt->Generation]   //
-        (const auto&)
+        (const TFuture<NProto::TError>& future)
         {
             if (auto self = weak.lock()) {
-                self->OnClosed(generation);
+                self->OnClosed(generation, future.GetValue());
             }
         });
     if (!accepted) {
@@ -531,6 +601,7 @@ void TPeer::HandleConnectionResult(
         return;
     }
     if (!channel->Activate()) {
+        attempt->FailureReason = EPeerFailureReason::ChannelSetupError;
         FinishAttempt(
             std::move(attempt),
             MakeError(E_TRANSPORT_ERROR, "IC V2 channel activation failed"));
@@ -568,6 +639,14 @@ void TPeer::FinishAttempt(
         notifications = QueueNotification(
             HasError(result.GetError()) ? EPeerEvent::Unavailable
                                         : EPeerEvent::Connected);
+        // The channel may already be closed; the connection still happened.
+        Metrics->OnStateChanged(
+            ready ? EPeerState::Connected : EPeerState::Disconnected);
+    }
+    if (!ready) {
+        Metrics->OnConnectionFailed(
+            attempt->FailureReason.value_or(
+                EPeerFailureReason::ConnectTimeout));
     }
     if (channel) {
         CloseChannel(std::move(channel));
@@ -582,8 +661,9 @@ void TPeer::FinishAttempt(
         std::move(activity));
 }
 
-void TPeer::OnClosed(ui64 generation)
+void TPeer::OnClosed(ui64 generation, NProto::TError error)
 {
+    const auto reason = ClassifyChannelClose(error);
     std::shared_ptr<TActivity> activity;
     std::weak_ptr<TActivity> retryActivity;
     std::shared_ptr<TConnectionAttempt> attempt;
@@ -604,15 +684,19 @@ void TPeer::OnClosed(ui64 generation)
             retryActivity = Activity;
             disconnected = QueueNotification(
                 attempt ? EPeerEvent::Unavailable : EPeerEvent::Disconnected);
+            Metrics->OnStateChanged(EPeerState::Disconnected);
         }
     }
     if (attempt) {
+        Metrics->OnConnectionFailed(reason);
         DeliverAttemptResult(
             std::move(attempt),
             MakeError(
                 E_TRANSPORT_ERROR,
                 "IC V2 channel closed during activation"),
             std::move(activity));
+    } else if (retired) {
+        Metrics->OnChannelClosed(reason);
     }
     DispatchNotifications(std::move(disconnected));
     if (retryAt) {

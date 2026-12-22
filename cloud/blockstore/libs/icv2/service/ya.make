@@ -2,6 +2,7 @@ LIBRARY()
 
 SRCS(
     host_endpoint.cpp
+    metrics.cpp
     peer_request_sender.cpp
     service.cpp
 )
@@ -18,6 +19,8 @@ PEERDIR(
     cloud/storage/core/libs/icv2/peer
     cloud/storage/core/libs/icv2/request_channel
     cloud/storage/core/libs/icv2/tcp
+    cloud/storage/core/libs/icv2/transport
+    library/cpp/monlib/dynamic_counters
 )
 
 END()

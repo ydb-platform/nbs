@@ -99,9 +99,10 @@ public:
         return Target.AtomicLoad()->Endpoint->AllocateBuffer(bytesCount);
     }
 
-    void SetTarget(IBlockStorePtr target) override
+    bool SetTarget(IBlockStorePtr target) override
     {
         Target.AtomicStore(MakeIntrusive<TTarget>(std::move(target)));
+        return true;
     }
 
     TTargetSnapshot GetTargetSnapshot() const override

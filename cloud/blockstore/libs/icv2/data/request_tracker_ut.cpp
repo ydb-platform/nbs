@@ -1,5 +1,7 @@
 #include "request_tracker.h"
 
+#include "counters.h"
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/vector.h>
@@ -8,6 +10,17 @@
 #include <thread>
 
 namespace NCloud::NBlockStore::NIcV2 {
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+TRequestTrackerCounters MakeCounters()
+{
+    return CreateDataCountersStub().Tracker;
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -18,7 +31,8 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
         TDataConfig config;
         config.MaxInflightRequests = 1;
         config.MaxInflightBytes = 16;
-        auto tracker = std::make_shared<TRequestTracker>(config);
+        auto tracker =
+            std::make_shared<TRequestTracker>(config, MakeCounters());
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             tracker->Acquire(17).GetError().GetCode());
@@ -38,7 +52,8 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
         TDataConfig config;
         config.MaxInflightRequests = 4;
         config.MaxInflightBytes = 4;
-        auto tracker = std::make_shared<TRequestTracker>(config);
+        auto tracker =
+            std::make_shared<TRequestTracker>(config, MakeCounters());
         std::atomic<unsigned> active = 0;
         std::atomic<bool> failed = false;
         TVector<std::thread> threads;
@@ -76,7 +91,9 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
     Y_UNIT_TEST(ConcurrentAdmissionAndStop)
     {
         for (unsigned i = 0; i < 100; ++i) {
-            auto tracker = std::make_shared<TRequestTracker>(TDataConfig{});
+            auto tracker = std::make_shared<TRequestTracker>(
+                TDataConfig{},
+                MakeCounters());
             std::atomic<bool> start = false;
             std::atomic<bool> failed = false;
             TVector<std::thread> workers;
@@ -113,7 +130,9 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
     Y_UNIT_TEST(ConcurrentStopAndLastRelease)
     {
         for (unsigned i = 0; i < 100; ++i) {
-            auto tracker = std::make_shared<TRequestTracker>(TDataConfig{});
+            auto tracker = std::make_shared<TRequestTracker>(
+                TDataConfig{},
+                MakeCounters());
             auto reservation = tracker->Acquire(1).ExtractResult();
             std::atomic<bool> start = false;
             std::thread stopping(
@@ -138,6 +157,49 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
                 E_REJECTED,
                 tracker->Acquire(0).GetError().GetCode());
         }
+    }
+
+    Y_UNIT_TEST(ReportsTrackerCounters)
+    {
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        TDataConfig config;
+        config.MaxInflightRequests = 1;
+        config.MaxInflightBytes = 32;
+        auto tracker = std::make_shared<TRequestTracker>(
+            config,
+            MakeOutgoingDataCounters(counters).Tracker);
+        const auto inflightRequests =
+            counters->GetCounter("OutgoingInflightRequests", false);
+        const auto inflightBytes =
+            counters->GetCounter("OutgoingInflightBytes", false);
+        const auto admissionLimit =
+            counters->GetCounter("OutgoingAdmissionLimitReached", true);
+        const auto byteBudget =
+            counters->GetCounter("OutgoingByteBudgetExceeded", true);
+
+        auto rejected = tracker->Acquire(33);
+        UNIT_ASSERT(HasError(rejected.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(1, byteBudget->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, inflightRequests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, inflightBytes->Val());
+
+        auto acquired = tracker->Acquire(16);
+        UNIT_ASSERT(!HasError(acquired.GetError()));
+        auto reservation = acquired.ExtractResult();
+        UNIT_ASSERT_VALUES_EQUAL(1, inflightRequests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(16, inflightBytes->Val());
+
+        auto extra = tracker->Acquire(0);
+        UNIT_ASSERT(HasError(extra.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(1, admissionLimit->Val());
+
+        UNIT_ASSERT(!HasError(reservation->ReserveBytes(8)));
+        UNIT_ASSERT_VALUES_EQUAL(24, inflightBytes->Val());
+
+        reservation.reset();
+        UNIT_ASSERT_VALUES_EQUAL(0, inflightRequests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, inflightBytes->Val());
+        tracker->Stop();
     }
 }
 

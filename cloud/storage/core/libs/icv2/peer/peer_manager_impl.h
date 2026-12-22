@@ -58,7 +58,8 @@ public:
     TResultOrError<IPeerPtr> CreatePeer(
         TString host,
         ui16 port,
-        IClientConnectionHandlerPtr handler) override;
+        IClientConnectionHandlerPtr handler,
+        IPeerMetricsPtr metrics) override;
 
     void RequestStop() override;
 

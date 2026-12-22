@@ -4,6 +4,7 @@
 #include <cloud/blockstore/libs/client/durable.h>
 #include <cloud/blockstore/libs/diagnostics/request_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
+#include <cloud/blockstore/libs/icv2/data/counters.h>
 #include <cloud/blockstore/libs/icv2/data/protocol.h>
 #include <cloud/blockstore/libs/icv2/data/target.h>
 #include <cloud/blockstore/libs/service/context.h>
@@ -39,6 +40,7 @@ using namespace NThreading;
 using NCloud::NIcV2::CreateHandshakeProvider;
 using NCloud::NIcV2::CreatePeerManager;
 using NCloud::NIcV2::CreateTransport;
+using NCloud::NIcV2::CreateTransportMetricsStub;
 using NCloud::NIcV2::EPeerState;
 using NCloud::NIcV2::IAddressResolver;
 using NCloud::NIcV2::IHandshakeProviderPtr;
@@ -78,7 +80,8 @@ ITransportPtr CreateTestTransport()
     return CreateTransport(
         NActors::CreateUringEngine(std::move(common)),
         MaxOutputQueueBytes,
-        {});
+        {},
+        CreateTransportMetricsStub());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -195,7 +198,11 @@ struct TNetworkFixture
         : EnableXdc(enableXdc)
     {
         UNIT_ASSERT(Transport);
-        auto [target, targetError] = CreateDataTarget(Service, Completions, {});
+        auto [target, targetError] = CreateDataTarget(
+            Service,
+            Completions,
+            {},
+            CreateDataCountersStub());
         UNIT_ASSERT_C(!HasError(targetError), FormatError(targetError));
         Target = std::move(target);
 
@@ -262,7 +269,7 @@ struct TNetworkFixture
             stopped.GetValue();
         }
         for (const auto& channel: ServerChannels) {
-            channel->Close();
+            channel->Close({});
         }
         Peers->Stop();
         ServerHandshake->Stop();
@@ -286,7 +293,9 @@ struct TNetworkFixture
             Listener.Listener->GetAddress().GetPort(),
             {},
             Peers,
-            {});
+            {},
+            NCloud::NIcV2::CreatePeerMetricsStub(),
+            CreateDataCountersStub());
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         Host = std::move(host);
     }

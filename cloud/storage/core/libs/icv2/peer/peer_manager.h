@@ -6,6 +6,7 @@
 
 #include <cloud/storage/core/libs/common/connection_handler.h>
 #include <cloud/storage/core/libs/icv2/handshake/handshake.h>
+#include <cloud/storage/core/libs/icv2/peer/iface/metrics.h>
 #include <cloud/storage/core/libs/icv2/request_channel/request_channel.h>
 #include <cloud/storage/core/libs/icv2/tcp/address_resolver.h>
 #include <cloud/storage/core/libs/icv2/tcp/connector.h>
@@ -48,7 +49,8 @@ struct IPeerManager: public IStartable
     virtual TResultOrError<IPeerPtr> CreatePeer(
         TString host,
         ui16 port,
-        IClientConnectionHandlerPtr handler) = 0;
+        IClientConnectionHandlerPtr handler,
+        IPeerMetricsPtr metrics) = 0;
 
     // Rejects new peers and channel requests without waiting. Safe in
     // callbacks; call Stop() outside callbacks to finish shutdown.

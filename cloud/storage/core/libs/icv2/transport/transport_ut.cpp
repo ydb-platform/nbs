@@ -81,6 +81,22 @@ struct THandler final: IConnectionHandler
     }
 };
 
+struct TTestTransportMetrics final: ITransportMetrics
+{
+    std::atomic<i64> Bytes = 0;
+    std::atomic<size_t> LimitReached = 0;
+
+    void OnOutputQueueBytesChanged(i64 delta) override
+    {
+        Bytes.fetch_add(delta);
+    }
+
+    void OnOutputQueueLimitReached() override
+    {
+        ++LimitReached;
+    }
+};
+
 struct TTestEngine final: IUringEngine
 {
     TMutex Mutex;
@@ -280,6 +296,8 @@ std::unique_ptr<IEventHandle> MakeEvent()
 struct TFixture
 {
     TIntrusivePtr<TTestEngine> Engine = MakeIntrusive<TTestEngine>();
+    const std::shared_ptr<TTestTransportMetrics> Metrics =
+        std::make_shared<TTestTransportMetrics>();
     ITransportPtr Transport;
     std::shared_ptr<THandler> Handler = std::make_shared<THandler>();
     TSockets Sockets = MakeSockets();
@@ -292,7 +310,8 @@ struct TFixture
         : Transport(CreateTransport(
               TUringEnginePtr(Engine),
               maxOutputQueueBytes,
-              std::move(eventDestructor)))
+              std::move(eventDestructor),
+              Metrics))
     {}
 
     ~TFixture()
@@ -334,7 +353,8 @@ ITransportPtr MakeTransport()
     return CreateTransport(
         CreateUringEngine(std::move(common)),
         64 * 1024 * 1024,
-        {});
+        {},
+        CreateTransportMetricsStub());
 }
 
 struct TTestEventDestructor final: IEventDestructor
@@ -600,8 +620,9 @@ Y_UNIT_TEST_SUITE(TIcV2TransportTest)
 
     Y_UNIT_TEST(RejectsNullEngine)
     {
-        UNIT_ASSERT(!CreateTransport({}, 0, {}));
-        UNIT_ASSERT(!CreateTransport({}, 1024, {}));
+        const auto metrics = CreateTransportMetricsStub();
+        UNIT_ASSERT(!CreateTransport({}, 0, {}, metrics));
+        UNIT_ASSERT(!CreateTransport({}, 1024, {}, metrics));
     }
 
     Y_UNIT_TEST(DelegatesEventDestruction)
@@ -620,7 +641,11 @@ Y_UNIT_TEST_SUITE(TIcV2TransportTest)
         auto destructor = std::make_shared<TTestEventDestructor>();
         const std::weak_ptr<IEventDestructor> weak = destructor;
         auto transport =
-            CreateTransport(TUringEnginePtr(engine), 512_MB, destructor);
+            CreateTransport(
+                TUringEnginePtr(engine),
+                512_MB,
+                destructor,
+                CreateTransportMetricsStub());
         destructor.reset();
         UNIT_ASSERT(!weak.expired());
         engine->Client->DestroyEvent(std::make_unique<TEvTest>(), {});
@@ -634,7 +659,55 @@ Y_UNIT_TEST_SUITE(TIcV2TransportTest)
     Y_UNIT_TEST(RejectsZeroTransportQueueLimit)
     {
         auto engine = MakeIntrusive<TTestEngine>();
-        UNIT_ASSERT(!CreateTransport(TUringEnginePtr(engine), 0, {}));
+        UNIT_ASSERT(!CreateTransport(
+            TUringEnginePtr(engine),
+            0,
+            {},
+            CreateTransportMetricsStub()));
+    }
+
+    Y_UNIT_TEST(RejectsNullMetrics)
+    {
+        auto engine = MakeIntrusive<TTestEngine>();
+        UNIT_ASSERT(!CreateTransport(TUringEnginePtr(engine), 1024, {}, {}));
+    }
+
+    Y_UNIT_TEST(ReportsOutputQueueBytesAndLimit)
+    {
+        const ui64 eventSize = MakeEvent(100)->GetSize();
+        auto engine = MakeIntrusive<TTestEngine>();
+        engine->HoldEvents = true;
+        auto metrics = std::make_shared<TTestTransportMetrics>();
+        auto transport = CreateTransport(
+            TUringEnginePtr(engine),
+            eventSize * 2,
+            {},
+            metrics);
+        auto connection = transport->CreateConnection(
+            MakeSockets()[0],
+            {},
+            std::make_shared<THandler>(),
+            false);
+        UNIT_ASSERT(connection->Activate());
+
+        UNIT_ASSERT(connection->Send(MakeEvent(100)) == ESendResult::Accepted);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<i64>(eventSize),
+            metrics->Bytes.load());
+        UNIT_ASSERT(connection->Send(MakeEvent(100)) == ESendResult::Accepted);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<i64>(eventSize * 2),
+            metrics->Bytes.load());
+        UNIT_ASSERT(connection->Send(MakeEvent(100)) == ESendResult::QueueFull);
+        UNIT_ASSERT_VALUES_EQUAL(1, metrics->LimitReached.load());
+
+        engine->CompletePendingEvent(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<i64>(eventSize),
+            metrics->Bytes.load());
+
+        transport->Stop();
+        UNIT_ASSERT_VALUES_EQUAL(0, metrics->Bytes.load());
     }
 
     Y_UNIT_TEST(EngineDropReleasesOutputQueueReservation)

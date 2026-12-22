@@ -48,8 +48,12 @@ void TPeerManager::Start()
 TResultOrError<IPeerPtr> TPeerManager::CreatePeer(
     TString host,
     ui16 port,
-    IClientConnectionHandlerPtr handler)
+    IClientConnectionHandlerPtr handler,
+    IPeerMetricsPtr metrics)
 {
+    if (!metrics) {
+        return MakeError(E_ARGUMENT, "invalid IC V2 peer metrics");
+    }
     std::shared_ptr<TPeer> peer;
     {
         TGuard<TAdaptiveLock> guard(Registry->Lock);
@@ -68,7 +72,8 @@ TResultOrError<IPeerPtr> TPeerManager::CreatePeer(
             Dependencies,
             std::move(host),
             port,
-            std::move(handler));
+            std::move(handler),
+            std::move(metrics));
         Registry->Peers.emplace(id, peer);
     }
     peer->GetRequestChannel();

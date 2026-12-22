@@ -48,6 +48,7 @@ TCellCounters MakeCellCounters(
         .Migrations = group->GetCounter("Migrations", true),
         .MigrationFailures = group->GetCounter("MigrationFailures", true),
         .NoMigrationTarget = group->GetCounter("NoMigrationTarget", true),
+        .TransportSwitching = MakeTransportSwitcherCounters(group),
     };
 }
 

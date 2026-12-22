@@ -185,7 +185,8 @@ TString DescribeDataEndpoint(const TCellHostConfig& hostConfig)
 
 TResultOrError<ITransportSwitcherPtr> PrepareBindingTransportSwitching(
     const TBootstrap& bootstrap,
-    const THostBinding& binding)
+    const THostBinding& binding,
+    const TTransportSwitcherCounters& counters)
 {
     const auto& hostConfig = binding.HostConfig;
     return PrepareTransportSwitching(
@@ -202,6 +203,7 @@ TResultOrError<ITransportSwitcherPtr> PrepareBindingTransportSwitching(
         bootstrap.Scheduler,
         bootstrap.Logging,
         DescribeDataEndpoint(hostConfig),
+        counters,
         TTransportSwitcherConfig{
             .SettleTime = hostConfig.GetEndpointSettleTime(),
         });
@@ -779,7 +781,10 @@ private:
     NProto::TError PrepareSwitcher(THostBinding& binding)
     {
         binding.Sink = CreateDetachableTarget(DataRouter);
-        auto prepared = PrepareBindingTransportSwitching(Bootstrap, binding);
+        auto prepared = PrepareBindingTransportSwitching(
+            Bootstrap,
+            binding,
+            Pool->GetCounters().TransportSwitching);
         if (HasError(prepared)) {
             return prepared.GetError();
         }
