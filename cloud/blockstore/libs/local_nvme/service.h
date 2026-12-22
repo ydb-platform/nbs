@@ -32,6 +32,11 @@ struct ILocalNVMeService: public IStartable
         const TString& serialNumber,
         const TString& idempotenceId)
         -> NThreading::TFuture<NProto::TError> = 0;
+
+    // Devices that may still hold client data: acquired ones (including those
+    // whose sanitize failed) and ones with an Acquire or Release in progress.
+    [[nodiscard]] virtual auto ListDirtyNVMeDevices() -> NThreading::TFuture<
+        TResultOrError<TVector<NProto::TNVMeDevice>>> = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
