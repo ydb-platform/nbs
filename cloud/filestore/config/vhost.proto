@@ -114,14 +114,14 @@ message TVhostServiceConfig
     optional uint32 WriteBackCacheMaxQueuedFlushBatchesPerNode = 25;
 
     // Limit of the total size (in bytes) of the HandleOpsQueue state files of
-    // all sessions under PersistentStateDirectoryPath. Once it is reached, a session
-    // which has no state file yet is started without HandleOpsQueue.
+    // all sessions under PersistentStateDirectoryPath. Once it is reached, a
+    // session which has no state file yet is started without HandleOpsQueue.
     // 0 disables the limiting.
     optional uint64 HandleOpsQueueTotalSizeLimit = 26;
 
     // Limit of the total size (in bytes) of the WriteBackCache state files of
-    // all sessions under PersistentStateDirectoryPath. Once it is reached, a session
-    // which has no state file yet is started without WriteBackCache.
+    // all sessions under PersistentStateDirectoryPath. Once it is reached, a
+    // session which has no state file yet is started without WriteBackCache.
     // A nonzero limit below WriteBackCacheMinStateFileSize prevents new files
     // from being created; existing files can still be restored.
     // 0 disables the limiting.
