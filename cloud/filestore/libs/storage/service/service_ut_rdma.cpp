@@ -44,6 +44,8 @@ struct TRdmaEnv
     ui32 ProxyReadRequests = 0;
     // all the events that IndexTabletProxy gets
     THashMap<ui32, ui32> EventTypeToProxyEventCount;
+    // the events that came to the other actors from the id of IndexTabletProxy
+    THashMap<ui32, ui32> EventTypeToEventFromProxyIdCount;
 
     explicit TRdmaEnv(const NProto::TStorageConfig& storageConfig = {})
         : Env({}, storageConfig)
@@ -73,6 +75,10 @@ struct TRdmaEnv
             [&] (auto& runtime, auto& event) {
                 Y_UNUSED(runtime);
                 if (event->Recipient != MakeIndexTabletProxyServiceId()) {
+                    if (event->Sender == MakeIndexTabletProxyServiceId()) {
+                        ++EventTypeToEventFromProxyIdCount[
+                            event->GetTypeRewrite()];
+                    }
                     return false;
                 }
 
@@ -919,18 +925,35 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.Endpoint->Throttling = true;
         env.UpdateRdmaConnection(env.Endpoint);
 
-        env.Service.SendWriteDataRequest(
-            env.Headers,
-            env.FileSystemId,
-            env.NodeId,
-            env.Handle,
-            0,
-            GenerateValidateData(DefaultBlockSize));
-
+        const auto data = GenerateValidateData(DefaultBlockSize);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_FS_THROTTLED),
-            env.Service.RecvWriteDataResponse()->GetError().GetCode());
+            env.GetWriteDataError(0, data));
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        // it comes as a transport error: from the id of the proxy
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EventTypeToEventFromProxyIdCount
+                [TEvService::EvWriteDataResponse]);
+    }
+
+    Y_UNIT_TEST(ShouldPassThrottlingOfTabletToClient)
+    {
+        TRdmaEnv env;
+        NProto::TWriteDataResponse response;
+        *response.MutableError() = MakeError(E_FS_THROTTLED, "Throttled");
+        env.Endpoint->SetResponse<TEvService::TWriteDataMethod>(response);
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_FS_THROTTLED),
+            env.GetWriteDataError(0, data));
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.EventTypeToEventFromProxyIdCount
+                [TEvService::EvWriteDataResponse]);
     }
 
     Y_UNIT_TEST(ShouldRejectThreeStageWriteIfGenerateBlobIdsFailsOverRdma)

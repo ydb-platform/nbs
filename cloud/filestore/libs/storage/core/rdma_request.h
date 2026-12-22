@@ -81,8 +81,10 @@ void DeepCopyIovecsToPayload(TRequest& request)
 //
 // The sender gets the response of the tablet or one of the errors:
 // E_FS_THROTTLED - the RDMA server has throttled the request;
-// E_REJECTED - any other failure of the request. It comes as the one that
-// IndexTabletProxy sends when the pipe breaks: from the id of the proxy.
+// E_REJECTED - any other failure of the request.
+// Both come as an error that IndexTabletProxy sends when the pipe breaks: from
+// the id of the proxy. The response of the tablet, its own E_FS_THROTTLED
+// included, comes from an empty id.
 template <typename TMethod>
 class TRdmaTabletRequestHandler final
     : public NCloud::NStorage::NRdma::IClientRequestHandler
@@ -112,11 +114,16 @@ public:
                 TStringBuilder() << "unexpected response " << methodId);
         }
 
-        if (!HasError(error) || error.GetCode() == E_FS_THROTTLED) {
-            if (HasError(error)) {
-                response = std::make_unique<TResponse>(error);
-            }
+        if (!HasError(error)) {
             Reply(context, NActors::TActorId(), std::move(response));
+            return;
+        }
+
+        if (error.GetCode() == E_FS_THROTTLED) {
+            Reply(
+                context,
+                MakeIndexTabletProxyServiceId(),
+                std::make_unique<TResponse>(error));
             return;
         }
 
