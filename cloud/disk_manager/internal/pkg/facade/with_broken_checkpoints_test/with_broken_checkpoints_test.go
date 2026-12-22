@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,7 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 
 	// Disabling device of the shadow disk to enforce checkpoint status ERROR.
 	var disabledDeviceUUID string
+	var checkpointID string
 	for {
 		diskRegistryStateBackup, err := nbsClient.BackupDiskRegistryState(ctx)
 		require.NoError(t, err)
@@ -223,6 +225,8 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 		deviceUUIDs := shadowDisk.DeviceUUIDs
 		require.Equal(t, 1, len(deviceUUIDs))
 		disabledDeviceUUID = deviceUUIDs[0]
+		checkpointID = shadowDisk.Checkpoint.CheckpointID
+		require.NotEmpty(t, checkpointID)
 		agentID := diskRegistryStateBackup.GetAgentIDByDeviceUUID(disabledDeviceUUID)
 		require.NotEmpty(t, agentID)
 
@@ -250,9 +254,18 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 			return
 		}
 
+		message := grpc_status.Convert(err).Message()
+		// The shadow disk actor can reject a read before the volume records
+		// the device failure.
+		if message == fmt.Sprintf(
+			"E_IO Can't read from checkpoint %q because the shadow disk is broken.",
+			checkpointID,
+		) {
+			return
+		}
+
 		// A read after the checkpoint enters ERROR can prefix the device failure
 		// with the checkpoint ID.
-		message := grpc_status.Convert(err).Message()
 		if strings.HasPrefix(message, "E_IO ") &&
 			strings.HasSuffix(message, "Devices ["+disabledDeviceUUID+"] are unavailable") {
 			return
