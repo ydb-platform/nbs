@@ -1695,6 +1695,13 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
             TEvIndexTablet)
 
         //
+        // Read-only queries are needed to diagnose a broken filesystem
+        // before repairing it with unsafe ops.
+        //
+
+        FILESTORE_HANDLE_REQUEST(ExecuteQuery, TEvIndexTabletPrivate)
+
+        //
         // Without WaitReady and CreateSession we won't even be able to connect
         // to the filesystem properly so they're also required.
         //

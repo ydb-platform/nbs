@@ -150,6 +150,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(WriteCompactionMap,                 __VA_ARGS__)                       \
     xxx(DeleteGarbage,                      __VA_ARGS__)                       \
     xxx(DumpCompactionRange,                __VA_ARGS__)                       \
+    xxx(ExecuteQuery,                       __VA_ARGS__)                       \
     xxx(FlushBytes,                         __VA_ARGS__)                       \
     xxx(TrimBytes,                          __VA_ARGS__)                       \
     xxx(ZeroRange,                          __VA_ARGS__)                       \
@@ -2988,6 +2989,27 @@ struct TTxIndexTablet
         void Clear() override
         {
             Blobs.clear();
+        }
+    };
+
+    //
+    // ExecuteQuery
+    //
+
+    struct TExecuteQuery: TTxIndexTabletBase, TErrorAware
+    {
+        const TRequestInfoPtr RequestInfo;
+        const NQuery::TBoundSelect Query;
+        NQuery::TQueryResult Result;
+
+        TExecuteQuery(TRequestInfoPtr requestInfo, NQuery::TBoundSelect query)
+            : RequestInfo(std::move(requestInfo))
+            , Query(std::move(query))
+        {}
+
+        void Clear() override
+        {
+            TErrorAware::Clear();
         }
     };
 
