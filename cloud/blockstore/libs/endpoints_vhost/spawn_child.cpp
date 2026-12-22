@@ -1,9 +1,10 @@
 #include "spawn_child.h"
 
-#include <util/folder/path.h>
+#include <util/generic/strbuf.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
-#include <util/string/cast.h>
+#include <util/string/split.h>
+#include <util/system/sigset.h>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -60,6 +61,83 @@ void WriteAll(int fd, const char* data, size_t size) noexcept
     }
 }
 
+void WriteDecimal(int fd, int value) noexcept
+{
+    char buf[16] {};
+    size_t pos = sizeof(buf);
+
+    unsigned v = static_cast<unsigned>(value);
+    do {
+        buf[--pos] = static_cast<char>('0' + v % 10);
+        v /= 10;
+    } while (v);
+
+    WriteAll(fd, buf + pos, sizeof(buf) - pos);
+}
+
+void ReportExecError(int err) noexcept
+{
+    // The parent logs stderr lines as JSON.
+    constexpr char prefix[] =
+        R"({"priority":3,"message":"Process was not created: errno=)";
+    constexpr char suffix[] = "\"}\n";
+
+    WriteAll(STDERR_FILENO, prefix, sizeof(prefix) - 1);
+    WriteDecimal(STDERR_FILENO, err);
+    WriteAll(STDERR_FILENO, suffix, sizeof(suffix) - 1);
+}
+
+void ResetCaughtSignalHandlers() noexcept
+{
+    struct sigaction sa;
+
+    for (int sig = 1; sig < NSIG; ++sig) {
+        if (::sigaction(sig, nullptr, &sa) != 0) {
+            continue;
+        }
+
+        // Keep ignored signals ignored: vhost-server needs SIGUSR1 ignored.
+        if (sa.sa_handler == SIG_IGN || sa.sa_handler == SIG_DFL) {
+            continue;
+        }
+
+        sa.sa_handler = SIG_DFL;
+        sa.sa_flags = 0;
+        SigEmptySet(&sa.sa_mask);
+
+        ::sigaction(sig, &sa, nullptr);
+    }
+}
+
+TString ResolveBinaryPath(const TString& path)
+{
+    if (path.find('/') != TString::npos) {
+        return path;
+    }
+
+    // execv() does not search PATH; doing it in the child is not
+    // async-signal-safe.
+    TString pathEnv;
+    if (const char* env = ::getenv("PATH")) {
+        pathEnv = env;
+    } else {
+        char buf[128] {};
+        const size_t len = ::confstr(_CS_PATH, buf, sizeof(buf));
+        pathEnv = TString(buf, len > 0 ? len - 1 : 0);
+    }
+
+    for (TStringBuf dir: StringSplitter(pathEnv).Split(':')) {
+        const TString candidate =
+            dir.empty() ? path : TString(dir) + "/" + path;
+
+        if (::access(candidate.c_str(), X_OK) == 0) {
+            return candidate;
+        }
+    }
+
+    return path;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 }   // namespace
@@ -101,8 +179,13 @@ void TChild::Kill() const noexcept
 NProto::TError TChild::Wait() const
 {
     int status = 0;
+    pid_t result = 0;
 
-    if (::waitpid(Pid, &status, 0) == -1) {
+    do {
+        result = ::waitpid(Pid, &status, 0);
+    } while (result == -1 && errno == EINTR);
+
+    if (result == -1) {
         int err = errno;
         return MakeError(
             MAKE_SYSTEM_ERROR(err),
@@ -125,72 +208,77 @@ NProto::TError TChild::Wait() const
 
 TChild SpawnChild(
     const TString& binaryPath,
-    TVector<TString> args)
+    const TVector<TString>& args)
 {
-    args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
-
-    // Resolve the path before the fork: execvp() searches PATH for relative
-    // names, which is not async-signal-safe, so use execv() with an absolute
-    // path. VhostServerPath is a filesystem path (see PrefetchBinaryToCache).
-    TFsPath binary = TFsPath{binaryPath};
-    if (binary.IsRelative()) {
-        binary = TFsPath::Cwd() / binary;
-    }
+    const TString binary = ResolveBinaryPath(binaryPath);
 
     TPipe stdOut;
     TPipe stdErr;
 
-    // Make allocations before the fork() call. In rare cases, the tcmalloc can
-    // deadlock on allocation because other threads have locked mutexes that
-    // would never be unlocked since the threads that placed the locks are not
-    // duplicated in the child.
+    // Allocate before the fork: the child inherits the allocator state and can
+    // deadlock on malloc.
     TVector<char*> qargs;
     qargs.reserve(args.size() + 2);
 
     // Following "const_cast"s are safe:
     // http://pubs.opengroup.org/onlinepubs/9699919799/functions/exec.html
     qargs.push_back(const_cast<char*>(binaryPath.data()));
-    for (auto& arg: args) {
+    for (const auto& arg: args) {
         qargs.push_back(const_cast<char*>(arg.data()));
     }
     qargs.emplace_back();
 
-    pid_t childPid = ::fork();
+    // Block all signals so inherited handlers cannot run in the child before
+    // exec().
+    sigset_t allSignals;
+    SigFillSet(&allSignals);
 
-    // WARNING: Don't make heap allocations here!
-    {
-        if (childPid == -1) {
-            int err = errno;
-            char buf[64]{};
-            STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-                << "fork error: " << ::strerror_r(err, buf, sizeof(buf));
-        }
+    sigset_t oldSignals;
+    const int maskError = SigProcMask(SIG_SETMASK, &allSignals, &oldSignals);
+    if (maskError != 0) {
+        char buf[64]{};
+        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(maskError))
+            << "pthread_sigmask error: "
+            << ::strerror_r(maskError, buf, sizeof(buf));
+    }
 
-        if (childPid) {
-            // Parent process.
-            return TChild{childPid, std::move(stdOut.R), std::move(stdErr.R)};
-        }
+    const pid_t childPid = ::fork();
 
-        // child process
+    if (childPid == -1) {
+        SigProcMask(SIG_SETMASK, &oldSignals, nullptr);
+
+        int err = errno;
+        char buf[64]{};
+        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
+            << "fork error: " << ::strerror_r(err, buf, sizeof(buf));
+    }
+
+    if (childPid == 0) {
+        // Only async-signal-safe operations are allowed here.
+
+        // Reset the inherited handlers while the signals are still blocked.
+        ResetCaughtSignalHandlers();
 
         stdOut.LinkTo(STDOUT_FILENO);
         stdErr.LinkTo(STDERR_FILENO);
 
+        const int childMaskError =
+            SigProcMask(SIG_SETMASK, &oldSignals, nullptr);
+        if (childMaskError != 0) {
+            ReportExecError(childMaskError);
+            ::_exit(127);
+        }
+
         ::execv(binary.c_str(), qargs.data());
+
+        // Y_ABORT is not safe here: Panic() allocates and locks a mutex.
+        ReportExecError(errno);
+        ::_exit(127);
     }
 
-    // exec failed. Y_ABORT is not safe here: Panic() allocates memory and
-    // locks a mutex, which can deadlock in the forked child. Report the error
-    // with async-signal-safe calls and terminate the child.
-    int err = errno;
-    char buf[64] {};
-    const char* message = ::strerror_r(err, buf, sizeof(buf));
+    SigProcMask(SIG_SETMASK, &oldSignals, nullptr);
 
-    constexpr char prefix[] = "Process was not created: ";
-    WriteAll(STDERR_FILENO, prefix, sizeof(prefix) - 1);
-    WriteAll(STDERR_FILENO, message, ::strlen(message));
-    WriteAll(STDERR_FILENO, "\n", 1);
-    ::_exit(127);
+    return TChild{childPid, std::move(stdOut.R), std::move(stdErr.R)};
 }
 
 }   // namespace NCloud::NBlockStore::NServer

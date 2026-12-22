@@ -42,9 +42,7 @@
 #include <util/system/mutex.h>
 #include <util/system/thread.h>
 
-#include <sys/syscall.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <thread>
@@ -510,7 +508,10 @@ private:
 
     TIntrusivePtr<TEndpointProcess> StartProcess()
     {
-        auto process = SpawnChild(BinaryPath, Args);
+        auto args = Args;
+        args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
+
+        auto process = SpawnChild(BinaryPath, args);
 
         STORAGE_INFO(
             LogPrefix << "Endpoint process has been started, PID:"

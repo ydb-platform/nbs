@@ -3,10 +3,8 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/string.h>
-#include <util/string/cast.h>
+#include <util/stream/file.h>
 #include <util/system/file.h>
-
-#include <unistd.h>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -16,19 +14,7 @@ namespace {
 
 TString ReadAll(TFileHandle& handle)
 {
-    TString result;
-    char buf[4096] {};
-
-    for (;;) {
-        const i32 r = handle.Read(buf, sizeof(buf));
-        if (r <= 0) {
-            break;
-        }
-
-        result.append(buf, r);
-    }
-
-    return result;
+    return TUnbufferedFileInput(TFile(handle.Release())).ReadAll();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -43,10 +29,17 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
 
-        const TString expected =
-            "arg1 arg2 --blockstore-service-pid=" + ToString(::getpid()) + "\n";
-        UNIT_ASSERT_VALUES_EQUAL(expected, ReadAll(child.StdOut));
+        UNIT_ASSERT_VALUES_EQUAL("arg1 arg2\n", ReadAll(child.StdOut));
         UNIT_ASSERT_VALUES_EQUAL(TString {}, ReadAll(child.StdErr));
+    }
+
+    Y_UNIT_TEST(ShouldResolveBinaryPathThroughPath)
+    {
+        auto child = SpawnChild("echo", {"arg1"});
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL("arg1\n", ReadAll(child.StdOut));
     }
 
     Y_UNIT_TEST(ShouldExitWith127WhenExecFails)
@@ -57,9 +50,9 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
             MAKE_SYSTEM_ERROR(127),
             child.Wait().GetCode());
 
-        UNIT_ASSERT_STRING_CONTAINS(
-            ReadAll(child.StdErr),
-            "Process was not created: ");
+        const TString err = ReadAll(child.StdErr);
+        UNIT_ASSERT_STRING_CONTAINS(err, "\"priority\":3");
+        UNIT_ASSERT_STRING_CONTAINS(err, "Process was not created: errno=");
     }
 }
 

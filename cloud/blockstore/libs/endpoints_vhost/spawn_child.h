@@ -43,10 +43,9 @@ struct TChild
     NProto::TError Wait() const;
 };
 
-// Spawns the binary with the given args. Appends
-// "--blockstore-service-pid=<pid>" to args and resolves a relative path
-// against the current directory before the fork. On exec failure the child
-// writes "Process was not created: ..." to stderr and exits with code 127.
-TChild SpawnChild(const TString& binaryPath, TVector<TString> args);
+// Spawns the binary with the given args, resolving a relative path before the
+// fork. On exec failure the child writes an error to stderr and exits with
+// code 127.
+TChild SpawnChild(const TString& binaryPath, const TVector<TString>& args);
 
 }   // namespace NCloud::NBlockStore::NServer
