@@ -1,0 +1,38 @@
+diff --git a/contrib/ydb/apps/ydbd/ubsan.supp b/contrib/ydb/apps/ydbd/ubsan.supp
+new file mode 100644
+index 0000000000..d740e9edf6
+--- /dev/null
++++ b/contrib/ydb/apps/ydbd/ubsan.supp
+@@ -0,0 +1,6 @@
++function:contrib/ydb/core/blobstorage/pdisk/blobstorage_pdisk_impl_log.cpp
++alignment:ProcessChunk0
++function:yql/essentials/parser/pg_wrapper/postgresql/src/backend/utils/hash/dynahash.c
++function:contrib/restricted/aws/aws-c-common/source/hash_table.c
++function:contrib/restricted/aws/s2n/tls/s2n_cipher_suites.c
++function:contrib/restricted/aws/aws-c-common/source/ref_count.c
+diff --git a/contrib/ydb/apps/ydbd/ya.make b/contrib/ydb/apps/ydbd/ya.make
+index e88657eca7..c80f0a928c 100644
+--- a/contrib/ydb/apps/ydbd/ya.make
++++ b/contrib/ydb/apps/ydbd/ya.make
+@@ -8,6 +8,12 @@ IF (OS_LINUX)
+     ALLOCATOR(TCMALLOC_256K)
+ ENDIF()
+ 
++IF (SANITIZER_TYPE == "undefined")
++    SUPPRESSIONS(
++        ubsan.supp
++    )
++ENDIF()
++
+ IF (OS_DARWIN)
+     STRIP()
+     NO_SPLIT_DWARF()
+@@ -71,7 +77,7 @@ PEERDIR(
+     yql/essentials/udfs/common/url_base
+     yql/essentials/udfs/common/yson2
+     yql/essentials/udfs/logs/dsv
+-    contrib/ydb/library/breakpad 
++    contrib/ydb/library/breakpad
+     contrib/ydb/public/sdk/cpp/client/ydb_persqueue_public/codecs
+ )
+ 
