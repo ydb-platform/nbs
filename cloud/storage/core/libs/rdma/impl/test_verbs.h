@@ -56,6 +56,8 @@ struct TTestContext: TAtomicRefCount<TTestContext>
     std::function<void(ibv_pd* pd, void* addr, size_t length, int flags)>
         RegisterMemoryRegion;
     std::function<void(ibv_mw* mw)> DestroyMemoryWindow;
+    std::function<void(rdma_cm_id* id)> DestroyConnection;
+    std::function<void()> DestroyEventChannel;
 
     // If set, called when TTestVerbs resolves address/route.
     std::function<void(
