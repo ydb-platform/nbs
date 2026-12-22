@@ -441,6 +441,7 @@ enum EPreemptionSource
     SOURCE_INITIAL_MOUNT = 1;
     SOURCE_MANUAL = 2;
     SOURCE_NONE = 3;
+    SOURCE_INITIAL_MOUNT_WAITING_PULL = 4;
 };
 
 message TVolumeBalancerDiskStats

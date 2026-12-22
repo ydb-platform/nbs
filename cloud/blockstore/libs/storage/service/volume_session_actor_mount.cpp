@@ -399,6 +399,7 @@ struct TMountRequestParams
     bool RejectOnAddClientTimeout = false;
 
     ui64 KnownTabletId = 0;
+    bool CanDelayLocalMount = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -951,36 +952,34 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
     const auto& error = msg->GetError();
 
     Error = error;
-    const auto& record = msg->Record;
-
-    Volume = record.GetVolume();
-    TabletHost = record.GetTabletHost();
+    Volume = msg->Record.GetVolume();
+    TabletHost = msg->Record.GetTabletHost();
 
     if (SUCCEEDED(error.GetCode())) {
         AddClientRequestCompleted = true;
 
-        if (record.GetVolumeClientMigrationInProgress()) {
+        if (msg->Record.GetVolumeClientMigrationInProgress()) {
             MountMode = NProto::VOLUME_MOUNT_REMOTE;
         }
 
-        const bool forceRestart = record.GetForceTabletRestart();
-        if (forceRestart && MountMode == NProto::VOLUME_MOUNT_LOCAL) {
+        if (msg->Record.GetForceTabletRestart() &&
+            MountMode == NProto::VOLUME_MOUNT_LOCAL)
+        {
             IsVolumeRestarting = true;
             RequestVolumeStop(ctx);
             return;
         }
 
-        if (Config->GetDelayLocalMountOnStartup() &&
-            record.GetIsHiveManaged() && !VolumeStarted && !forceRestart &&
-            !record.GetVolumeClientMigrationInProgress())
-        {
-            Params.BindingType = NProto::BINDING_REMOTE;
-            NotifyAndDie(ctx);
-            return;
-        }
-
         if (!VolumeStarted && MountMode == NProto::VOLUME_MOUNT_LOCAL) {
-            if (Params.UseGentlePreemption) {
+            if (Config->GetDelayLocalMountOnStartup() &&
+                msg->Record.GetIsHiveManaged() && Params.CanDelayLocalMount)
+            {
+                Params.BindingType = NProto::BINDING_REMOTE;
+                Params.PreemptionSource =
+                    NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL;
+
+                WaitForVolume(ctx, Config->GetLocalStartAddClientTimeout());
+            } else if (Params.UseGentlePreemption) {
                 GentlyPullVolume(ctx);
             } else {
                 RequestVolumeStart(ctx);
@@ -1518,6 +1517,9 @@ void TVolumeSessionActor::HandleInternalMountVolume(
     if (!timeout) {
         timeout = Config->GetInitialAddClientTimeout();
     }
+    const bool canDelayLocalMount = VolumeInfo->CanDelayLocalMountOnStartup(
+        bindingType,
+        msg->PreemptionSource);
 
     TMountRequestParams params {
         .MountStartTick = tick,
@@ -1532,7 +1534,8 @@ void TVolumeSessionActor::HandleInternalMountVolume(
             clientInfo->VolumeMountMode == NProto::VOLUME_MOUNT_LOCAL,
         .KeepsVolumeLocal = clientInfo && clientInfo->KeepsVolumeLocal(),
         .RejectOnAddClientTimeout = Config->GetRejectMountOnAddClientTimeout(),
-        .KnownTabletId = TabletId};
+        .KnownTabletId = TabletId,
+        .CanDelayLocalMount = canDelayLocalMount};
 
     MountRequestActor = NCloud::Register<TMountRequestActor>(
         ctx,

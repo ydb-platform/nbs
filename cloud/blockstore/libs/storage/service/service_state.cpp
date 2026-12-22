@@ -28,7 +28,8 @@ bool ShouldChangePreemptionType(
         case NProto::SOURCE_MANUAL: {
             return false;
         }
-        case NProto::SOURCE_BALANCER: {
+        case NProto::SOURCE_BALANCER:
+        case NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
             return candidate != NProto::SOURCE_NONE;
         }
         case NProto::SOURCE_NONE: {
@@ -51,7 +52,8 @@ bool ShouldTryNewBinding(
         case NProto::SOURCE_MANUAL: {
             return candidate == NProto::SOURCE_MANUAL;
         }
-        case NProto::SOURCE_BALANCER: {
+        case NProto::SOURCE_BALANCER:
+        case NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
             return candidate != NProto::SOURCE_NONE;
         }
         case NProto::SOURCE_NONE: {
@@ -356,10 +358,11 @@ NProto::EVolumeBinding TVolumeInfo::CalcVolumeBinding(
         }
     }
 
-    // if volume is preempted then generic mount
+    // if volume is preempted or waiting to be pulled then generic mount
     // should not change binding
     if (PreemptionSource == NProto::SOURCE_MANUAL ||
-        PreemptionSource == NProto::SOURCE_BALANCER)
+        PreemptionSource == NProto::SOURCE_BALANCER ||
+        PreemptionSource == NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL)
     {
         return BindingType;
     }
@@ -374,6 +377,16 @@ NProto::EVolumeBinding TVolumeInfo::CalcVolumeBinding(
     }
 
     return NProto::BINDING_LOCAL;
+}
+
+bool TVolumeInfo::CanDelayLocalMountOnStartup(
+    NProto::EVolumeBinding requestedBinding,
+    NProto::EPreemptionSource requestedSource) const
+{
+    return PreemptionSource == NProto::SOURCE_NONE &&
+           requestedSource == NProto::SOURCE_NONE &&
+           BindingType == NProto::BINDING_REMOTE &&
+           requestedBinding == NProto::BINDING_LOCAL;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
