@@ -1097,6 +1097,79 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             UNIT_ASSERT_VALUES_EQUAL("local", env.GetVolumeToPush());
         }
     }
+
+    static TVolumeBalancerStateTestEnv CreateWaitingVolumeTestEnv(
+        bool delayLocalMountOnStartup,
+        bool volumeBalancerEnabled,
+        IVolumeBalancerSwitchPtr volumeBalancerSwitch = CreateSwitch(true))
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetDelayLocalMountOnStartup(delayLocalMountOnStartup);
+
+        return {
+            CreateStorageConfig(
+                NProto::PREEMPTION_NONE,
+                volumeBalancerEnabled,
+                DefaultCpuThreshold,
+                nullptr,
+                InitialPullDelay,
+                std::move(config)),
+            CreateDiagnosticsConfig(),
+            {
+                {.DiskId = "waiting",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL},
+                {.DiskId = "over-limit",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_INITIAL_MOUNT},
+            },
+            std::move(volumeBalancerSwitch)};
+    }
+
+    Y_UNIT_TEST(ShouldPullWaitingVolumeAfterDelayWithBalancingDisabled)
+    {
+        auto env = CreateWaitingVolumeTestEnv(
+            /*delayLocalMountOnStartup=*/true,
+            /*volumeBalancerEnabled=*/false);
+
+        env.Simulate(
+            WholeCyclesOver(InitialPullDelay) - UpdateCountersInterval,
+            CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("", env.GetVolumeToPull());
+
+        env.Simulate(UpdateCountersInterval, CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("waiting", env.GetVolumeToPull());
+
+        env.SetVolumeInProgress("waiting");
+        env.Simulate(UpdateCountersInterval, CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("", env.GetVolumeToPull());
+    }
+
+    Y_UNIT_TEST(ShouldPullWaitingVolumeOnlyAfterBalancerActivation)
+    {
+        auto volumeBalancerSwitch = CreateSwitch(false);
+        auto env = CreateWaitingVolumeTestEnv(
+            /*delayLocalMountOnStartup=*/true,
+            /*volumeBalancerEnabled=*/true,
+            volumeBalancerSwitch);
+
+        env.Simulate(WholeCyclesOver(InitialPullDelay), CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("", env.GetVolumeToPull());
+
+        volumeBalancerSwitch->EnableVolumeBalancer();
+        env.Simulate(UpdateCountersInterval, CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("waiting", env.GetVolumeToPull());
+    }
+
+    Y_UNIT_TEST(ShouldSkipWaitingVolumeWhenDelayLocalMountOnStartupIsDisabled)
+    {
+        auto env = CreateWaitingVolumeTestEnv(
+            /*delayLocalMountOnStartup=*/false,
+            /*volumeBalancerEnabled=*/true);
+        env.Simulate(WholeCyclesOver(InitialPullDelay), CpuUnderload);
+        UNIT_ASSERT_VALUES_EQUAL("", env.GetVolumeToPull());
+    }
+
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
