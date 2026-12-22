@@ -173,6 +173,44 @@ Y_UNIT_TEST_SUITE(TServiceStateTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldAllowDelayingOnlyInitialLocalMount)
+    {
+        auto volume = CreateVolumeInfo("vol0");
+
+        UNIT_ASSERT(volume->CanDelayLocalMountOnStartup(
+            NProto::BINDING_LOCAL,
+            NProto::SOURCE_NONE));
+        UNIT_ASSERT(!volume->CanDelayLocalMountOnStartup(
+            NProto::BINDING_REMOTE,
+            NProto::SOURCE_NONE));
+        UNIT_ASSERT(!volume->CanDelayLocalMountOnStartup(
+            NProto::BINDING_LOCAL,
+            NProto::SOURCE_BALANCER));
+        UNIT_ASSERT(!volume->CanDelayLocalMountOnStartup(
+            NProto::BINDING_LOCAL,
+            NProto::SOURCE_MANUAL));
+
+        volume->BindingType = NProto::BINDING_LOCAL;
+        UNIT_ASSERT(!volume->CanDelayLocalMountOnStartup(
+            NProto::BINDING_LOCAL,
+            NProto::SOURCE_NONE));
+
+        volume->BindingType = NProto::BINDING_REMOTE;
+        for (auto source:
+             {NProto::SOURCE_INITIAL_MOUNT,
+              NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL,
+              NProto::SOURCE_BALANCER,
+              NProto::SOURCE_MANUAL})
+        {
+            volume->PreemptionSource = source;
+            UNIT_ASSERT_C(
+                !volume->CanDelayLocalMountOnStartup(
+                    NProto::BINDING_LOCAL,
+                    NProto::SOURCE_NONE),
+                NProto::EPreemptionSource_Name(source));
+        }
+    }
+
     Y_UNIT_TEST(ShouldNotIncreaseLocalVolumeCountIfRemoteMount)
     {
         auto sharedCounters = CreateSharedCounters(CreateStorageConfig(1));
