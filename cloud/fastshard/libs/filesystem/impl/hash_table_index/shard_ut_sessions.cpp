@@ -50,7 +50,7 @@ struct TShardFixture
     ~TShardFixture()
     {
         if (Shard) {
-            Shard->TearDown();
+            Shard->TearDown().Wait();
         }
     }
 
@@ -72,7 +72,7 @@ struct TShardFixture
 
     NCloud::NProto::TError Restart()
     {
-        Shard->TearDown();
+        Shard->TearDown().Wait();
         Shard.reset();
 
         if (!Group->WriteLinks.empty()) {

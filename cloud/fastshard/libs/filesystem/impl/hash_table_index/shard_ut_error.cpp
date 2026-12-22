@@ -387,6 +387,8 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
         EXPECT_EQ(S_OK, response.GetError().GetCode())
             << FormatError(response.GetError());
     }
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
@@ -423,6 +425,8 @@ TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
     ASSERT_FALSE(links.empty());
     EXPECT_EQ(42U, links.front().Lsn);
     EXPECT_EQ(41U, links.front().PrevLsn);
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
@@ -476,6 +480,8 @@ TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
     EXPECT_EQ(links[1].Lsn, links[0].Lsn + 1);
     EXPECT_EQ(links[2].Lsn, links[1].Lsn + 1);
     EXPECT_GT(links[3].Lsn, links[2].Lsn + 1);
+
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
@@ -503,7 +509,7 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
         }
 
         shard->DumpLayoutJson(json);
-        shard->TearDown();
+        shard->TearDown().Wait();
     }
 
     NJson::TJsonValue parsed;
@@ -616,7 +622,7 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
                 << FormatError(response.GetError());
         }
 
-        shard->TearDown();
+        shard->TearDown().Wait();
     }
 }
 
@@ -650,7 +656,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfLargeUnlinkedFileInBackground)
     ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
@@ -680,7 +686,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
     ASSERT_GT(pageCount, stats.UsedPageCount);
     ASSERT_EQ(0U, stats.UsedPageCount % (PageClusterSize / PageSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
     shard.reset();
 
     //
@@ -692,7 +698,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
     shard = CreateShard(fx);
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
@@ -718,7 +724,7 @@ TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
     // storage can cancel the write and release the devices.
     //
 
-    shard->TearDown();
+    shard->TearDown().Wait();
     ASSERT_TRUE(WaitUntil([&] { return fx.Group->TornDown.isSet(); }));
 }
 
@@ -755,7 +761,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfBigTruncatedFileInBackground)
     ASSERT_EQ(TString(PageSize, 0), ReadData(*shard, handle, 1_MB, PageSize));
 
     ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
@@ -798,7 +804,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
     ASSERT_EQ(E_REJECTED, Truncate(*shard, nodeId, 2 * PageClusterSize));
     ASSERT_EQ(E_IO, Truncate(*shard, nodeId, PageClusterSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
     shard.reset();
 
     //
@@ -813,7 +819,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
 
     ASSERT_EQ(S_OK, Truncate(*shard, nodeId, 2 * PageClusterSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
@@ -840,7 +846,7 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
     ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, PunchesLargeHoleWithSeveralLogRecords)
@@ -1029,7 +1035,7 @@ TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)
     ASSERT_EQ(writeCount + 4, fx.Group->WriteLinks.size());
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, ZeroesTailUponTruncateFromSizeCloseToMax)
@@ -1062,7 +1068,7 @@ TEST(HashTableIndexShardErrorTest, ZeroesTailUponTruncateFromSizeCloseToMax)
         TString(PageClusterSize - newSize, 0),
         ReadData(*shard, handle, newSize, PageClusterSize - newSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, TruncatesFileUponCreateHandle)
@@ -1144,7 +1150,7 @@ TEST(HashTableIndexShardErrorTest, TruncatesFileUponCreateHandle)
         "bbb" + TString(PageSize - 3, 0),
         ReadData(*shard, handle, 0, PageSize));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, KeepsDataUponFailedCreateHandleWithTruncate)
@@ -1214,7 +1220,7 @@ TEST(HashTableIndexShardErrorTest, KeepsDataUponFailedCreateHandleWithTruncate)
     ASSERT_NO_FATAL_FAILURE(check());
     fx.Group->WriteError.Set({}, 0);
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }
 
 TEST(HashTableIndexShardErrorTest, ReleasesPagesInBackgroundUponCreateHandle)
@@ -1238,5 +1244,5 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesInBackgroundUponCreateHandle)
     ASSERT_EQ(0u, GetNodeAttr(*shard, "file1").GetSize());
     ASSERT_TRUE(WaitForUsage(*shard, 1, 0));
 
-    shard->TearDown();
+    shard->TearDown().Wait();
 }

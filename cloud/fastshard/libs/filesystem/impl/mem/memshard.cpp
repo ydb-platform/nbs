@@ -628,8 +628,10 @@ public:
         return MakeFuture(NCloud::NProto::TError{});
     }
 
-    void TearDown() override
-    {}
+    TFuture<NCloud::NProto::TError> TearDown() override
+    {
+        return MakeFuture(MakeError(S_OK));
+    }
 
     [[nodiscard]] TFuture<NCloud::NProto::TError> CollectStats(
         TFileSystemShardStats* stats) const override

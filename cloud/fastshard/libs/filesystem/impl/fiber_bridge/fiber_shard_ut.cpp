@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <memory>
-#include <thread>
 
 using namespace NCloud;
 using namespace NCloud::NFastShard;
@@ -130,7 +129,9 @@ TEST(FiberShardTest, RejectsRequestsAfterTearDown)
     auto error = shard.Init().GetValueSync();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
-    shard.TearDown();
+    error = shard.TearDown().GetValueSync();
+    EXPECT_EQ(S_OK, error.GetCode());
+
     EXPECT_EQ(1U, impl->TearDownCount.load());
     EXPECT_TRUE(impl->CleanupExited.load());
 
@@ -154,25 +155,16 @@ TEST(FiberShardTest, TearsDownOnce)
 
     {
         TTestShard shard(impl);
-        shard.TearDown();
-        shard.TearDown();
+        auto teardown1 = shard.TearDown();
+        auto teardown2 = shard.TearDown();
+
+        auto error = teardown1.GetValueSync();
+        EXPECT_EQ(S_OK, error.GetCode());
+        error = teardown2.GetValueSync();
+        EXPECT_EQ(S_OK, error.GetCode());
     }
 
     EXPECT_EQ(1U, impl->TearDownCount.load());
-}
-
-TEST(FiberShardTest, TearsDownUponDestruction)
-{
-    auto impl = std::make_shared<TTestShardImpl>();
-
-    {
-        TTestShard shard(impl);
-        auto error = shard.Init().GetValueSync();
-        ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
-    }
-
-    EXPECT_EQ(1U, impl->TearDownCount.load());
-    EXPECT_TRUE(impl->CleanupExited.load());
 }
 
 TEST(FiberShardTest, TearDownWaitsForInflightRequests)
@@ -189,11 +181,7 @@ TEST(FiberShardTest, TearDownWaitsForInflightRequests)
     // one waits for the first one.
     //
 
-    std::atomic<ui32> tearDownsDone = 0;
-    std::thread first([&] {
-        shard.TearDown();
-        ++tearDownsDone;
-    });
+    auto teardown1 = shard.TearDown();
 
     //
     // TearDown stops the cleanup right after it starts draining.
@@ -201,20 +189,21 @@ TEST(FiberShardTest, TearDownWaitsForInflightRequests)
 
     impl->CleanupStopped.wait();
 
-    std::thread second([&] {
-        shard.TearDown();
-        ++tearDownsDone;
-    });
+    auto teardown2 = shard.TearDown();
 
+    future.Wait(TDuration::Seconds(1));
     EXPECT_FALSE(future.HasValue());
-    EXPECT_EQ(0U, tearDownsDone.load());
+    EXPECT_FALSE(teardown1.HasValue());
+    EXPECT_FALSE(teardown2.HasValue());
 
     impl->ReleaseRequests.set();
-    first.join();
-    second.join();
 
-    ASSERT_TRUE(future.HasValue());
+    future.Wait(TDuration::Seconds(1));
+    EXPECT_TRUE(future.HasValue());
     EXPECT_EQ(S_OK, future.GetValue().GetError().GetCode());
-    EXPECT_EQ(2U, tearDownsDone.load());
+    auto error = teardown1.GetValueSync();
+    EXPECT_EQ(S_OK, error.GetCode());
+    error = teardown2.GetValueSync();
+    EXPECT_EQ(S_OK, error.GetCode());
     EXPECT_EQ(1U, impl->TearDownCount.load());
 }

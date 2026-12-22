@@ -385,13 +385,13 @@ void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
 
     if (FastShard) {
         //
-        // Blocking teardown on actor thread.
-        //
-        // TODO(#6958): make TearDown() return a future, do not wait for its
-        // completion here.
+        // Non-blocking tear-down. Not waiting for the returned future in order
+        // not to block actor system thread. Blocking tear-down should be done
+        // at daemon level. Capturing the shard to guarantee that it lives at
+        // least until tear-down completion.
         //
 
-        FastShard->TearDown();
+        FastShard->TearDown().Subscribe([s = FastShard] (auto) {});
     }
 }
 
