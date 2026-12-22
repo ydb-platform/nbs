@@ -13,6 +13,7 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type storageYDB struct {
+	chunkBlobsTableName      string
 	backupEnabled            bool
 	db                       *persistence.YDBClient
 	tablesPath               string

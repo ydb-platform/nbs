@@ -2,6 +2,7 @@ syntax = "proto2";
 
 package dataplane;
 
+import "cloud/disk_manager/internal/pkg/dataplane/backup/config/config.proto";
 import "cloud/disk_manager/internal/pkg/dataplane/filesystem/config/config.proto";
 import "cloud/disk_manager/internal/pkg/dataplane/snapshot/config/config.proto";
 
@@ -82,4 +83,6 @@ message DataplaneConfig {
     // Make NBS read the source disk's blobs from BlobStorage with the LowRead
     // handle class when creating a snapshot or an image from a disk.
     optional bool UseLowPriorityBlobStorageReadsForSnapshots = 31 [default = false];
+    optional backup.SnapshotStorageBackupConfig RestoreBackupConfig = 33;
+    optional uint32 RestoreSnapshotDataBatchSize = 34 [default = 1000];
 }
