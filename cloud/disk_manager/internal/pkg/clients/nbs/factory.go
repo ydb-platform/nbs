@@ -24,6 +24,7 @@ type factory struct {
 	config                 *nbs_config.ClientConfig
 	credentials            auth.Credentials
 	tlsProvider            TlsConfigProvider
+	grpcDialOptions        []grpc.DialOption
 	sessionMetricsRegistry metrics.Registry
 	metrics                client_metrics.Metrics
 	clients                map[string]client
@@ -143,6 +144,7 @@ func (f *factory) initClients(
 				Credentials:        clientCreds,
 				Timeout:            &grpcClientTimeout,
 				DialContext:        dialer,
+				DialOptions:        f.grpcDialOptions,
 				UseGZIPCompression: f.config.GetUseGZIPCompression(),
 			},
 			&nbs_client.DurableClientOpts{
@@ -305,6 +307,7 @@ func newFactoryWithCreds(
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
+	grpcDialOptions ...grpc.DialOption,
 ) (*factory, error) {
 
 	if config.GetDisableAuthentication() {
@@ -315,6 +318,7 @@ func newFactoryWithCreds(
 		config:                 config,
 		credentials:            creds,
 		tlsProvider:            tlsProvider,
+		grpcDialOptions:        grpcDialOptions,
 		sessionMetricsRegistry: sessionMetricsRegistry,
 		metrics:                client_metrics.NewClientMetrics(clientMetricsRegistry),
 	}

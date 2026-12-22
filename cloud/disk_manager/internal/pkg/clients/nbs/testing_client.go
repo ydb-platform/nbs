@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
@@ -17,12 +20,41 @@ import (
 	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// ListVolumes returns all volume IDs in one response, without pagination.
+// Override the Go SDK's 8 MiB receive limit with the server's default
+// MaxMessageSize (64 MiB): cloud/blockstore/libs/server/config.cpp.
+// TServer::Start applies this value to the gRPC send/receive limits.
+const listVolumesMaxResponseSize = 64 * 1024 * 1024
+
 type testingClient struct {
 	client
+	ownedClients []*nbs_client.DiscoveryClient
+	closeOnce    sync.Once
+	closeErr     error
+}
+
+func limitListVolumesResponseSize(
+	ctx context.Context,
+	method string,
+	req, reply interface{},
+	conn *grpc.ClientConn,
+	invoker grpc.UnaryInvoker,
+	opts ...grpc.CallOption,
+) error {
+
+	if _, isListVolumes := req.(*protos.TListVolumesRequest); isListVolumes {
+		opts = append(
+			slices.Clone(opts),
+			grpc.MaxCallRecvMsgSize(listVolumesMaxResponseSize),
+		)
+	}
+
+	return invoker(ctx, method, req, reply, conn, opts...)
 }
 
 func newFactory(
@@ -37,6 +69,7 @@ func newFactory(
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
+		grpc.WithChainUnaryInterceptor(limitListVolumesResponseSize),
 	)
 }
 
@@ -51,12 +84,26 @@ func NewTestingClient(
 		return nil, err
 	}
 
+	testing := &testingClient{}
+	for _, zoneClient := range factory.clients {
+		testing.ownedClients = append(testing.ownedClients, zoneClient.nbs)
+	}
 	c, err := factory.getClient(ctx, zoneID)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, testing.Close())
 	}
 
-	return &testingClient{client: *c}, nil
+	testing.client = *c
+	return testing, nil
+}
+
+func (c *testingClient) Close() error {
+	c.closeOnce.Do(func() {
+		for _, sdkClient := range c.ownedClients {
+			c.closeErr = errors.Join(c.closeErr, sdkClient.Close())
+		}
+	})
+	return c.closeErr
 }
 
 ////////////////////////////////////////////////////////////////////////////////

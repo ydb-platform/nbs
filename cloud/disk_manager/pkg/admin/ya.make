@@ -2,6 +2,7 @@ GO_LIBRARY()
 
 SRCS(
     common.go
+    disk_consistency_check.go
     disks.go
     export.go
     export_s3.go
@@ -21,6 +22,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    disk_consistency_check_test.go
     export_task_test.go
     images_export_test.go
     snapshots_export_s3_test.go

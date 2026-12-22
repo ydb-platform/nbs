@@ -431,6 +431,31 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
+func (s *storageYDB) GetExistingBaseDiskIDs(
+	ctx context.Context,
+	ids []string,
+) ([]string, error) {
+
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	var existingIDs []string
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			existingIDs, err = s.getExistingBaseDiskIDs(ctx, session, ids)
+			return err
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return existingIDs, nil
+}
+
 func (s *storageYDB) LockPool(
 	ctx context.Context,
 	imageID string,
