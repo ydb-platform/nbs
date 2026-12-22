@@ -247,7 +247,7 @@ struct TTxPartition
         const bool ShouldReportBlobIdsOnFailure;
         const NKikimrBlobStorage::EGetHandleClass BlobReadHandleClass;
         const bool IsBackgroundRequest;
-        bool ChecksumsEnabled = false;
+        ui64 ChecksumBoundary = 0;
         bool Interrupted = false;
 
         // One positive filter result per read request. A request spanning
@@ -286,7 +286,7 @@ struct TTxPartition
         void Clear()
         {
             ReadHandler->Clear();
-            ChecksumsEnabled = false;
+            ChecksumBoundary = 0;
             MixedBlocksFilterResult.reset();
             std::fill(BlockMarks.begin(), BlockMarks.end(), NBlobMarkers::TEmptyMark());
             std::fill(BlockMarkCommitIds.begin(), BlockMarkCommitIds.end(), 0);

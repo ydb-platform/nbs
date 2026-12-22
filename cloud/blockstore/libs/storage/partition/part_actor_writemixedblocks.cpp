@@ -505,6 +505,8 @@ bool TPartitionActor::WriteMixedBlocks(
     State->AccessCommitQueue()->AcquireBarrier(commitId);
     State->GetGarbageQueue().AcquireBarrier(commitId);
 
+    const ui64 checksumBoundary =
+        Config->GetBlockChecksumWritePrefixLength() / State->GetBlockSize();
     bool checksumsEnabled = false;
 
     for (const auto& group: groups) {
@@ -526,9 +528,6 @@ bool TPartitionActor::WriteMixedBlocks(
                 commitId,
                 DescribeRange(request->Data.Range).c_str());
 
-            const ui32 checksumBoundary =
-                Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs()
-                / State->GetBlockSize();
             if (request->Data.Range.Start < checksumBoundary) {
                 checksumsEnabled = true;
             }

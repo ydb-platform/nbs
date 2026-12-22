@@ -815,6 +815,9 @@ public:
     bool GetUseShadowDisksForNonreplDiskCheckpoints() const;
 
     ui64 GetDiskPrefixLengthWithBlockChecksumsInBlobs() const;
+    ui64 GetDiskPrefixLengthWithWriteOnlyBlockChecksumsInBlobs() const;
+    ui64 GetBlockChecksumWritePrefixLength() const;
+    ui64 GetFirstWriteOnlyChecksumBlock(ui32 blockSize) const;
     bool GetCheckBlockChecksumsInBlobsUponRead() const;
 
     bool GetConfigsDispatcherServiceEnabled() const;

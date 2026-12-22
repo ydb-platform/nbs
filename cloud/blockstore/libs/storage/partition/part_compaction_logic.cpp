@@ -468,8 +468,7 @@ void FillBlobsInfoToRead(
         }
     }
 
-    // blob metas are needed for checksums validation, so we will read
-    // them only for blobs with live data
+    // Preserve the original checksums even when compaction skips verification.
     if (args.ChecksumsEnabled) {
         for (const auto& mark: args.BlockMarks) {
             if (mark.CommitId && !mark.BlockContent &&
@@ -900,9 +899,8 @@ void PrepareRangeCompaction(
             skippedBlobs);
     }
 
-    const ui32 checksumBoundary =
-        config.GetDiskPrefixLengthWithBlockChecksumsInBlobs() /
-        state.GetBlockSize();
+    const ui64 checksumBoundary =
+        config.GetBlockChecksumWritePrefixLength() / state.GetBlockSize();
     args.ChecksumsEnabled = args.BlockRange.Start < checksumBoundary;
 
     FillBlobsInfoToRead(

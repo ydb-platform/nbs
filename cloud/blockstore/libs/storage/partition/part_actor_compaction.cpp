@@ -150,6 +150,7 @@ private:
     const TActorId Tablet;
     const ui32 BlockSize;
     const std::optional<ui32> RepairBlockChecksum;
+    const ui64 ChecksumVerificationBoundary;
     const ui32 MaxAffectedBlocksPerCompaction;
     const bool ForceChecksumsCalculation;
     const IBlockDigestGeneratorPtr BlockDigestGenerator;
@@ -212,6 +213,7 @@ public:
         const TActorId& tablet,
         ui32 blockSize,
         EStorageAccessMode storageAccessMode,
+        ui64 checksumVerificationBoundary,
         ui32 maxAffectedBlocksPerCompaction,
         bool forceChecksumsCalculation,
         IBlockDigestGeneratorPtr blockDigestGenerator,
@@ -295,6 +297,7 @@ TCompactionActor::TCompactionActor(
     const TActorId& tablet,
     ui32 blockSize,
     EStorageAccessMode storageAccessMode,
+    ui64 checksumVerificationBoundary,
     ui32 maxAffectedBlocksPerCompaction,
     bool forceChecksumsCalculation,
     IBlockDigestGeneratorPtr blockDigestGenerator,
@@ -319,6 +322,7 @@ TCompactionActor::TCompactionActor(
     , Tablet(tablet)
     , BlockSize(blockSize)
     , RepairBlockChecksum(GetRepairBlockChecksum(storageAccessMode, blockSize))
+    , ChecksumVerificationBoundary(checksumVerificationBoundary)
     , MaxAffectedBlocksPerCompaction(maxAffectedBlocksPerCompaction)
     , ForceChecksumsCalculation(forceChecksumsCalculation)
     , BlockDigestGenerator(std::move(blockDigestGenerator))
@@ -401,6 +405,9 @@ NProto::TError TCompactionActor::VerifyBlockChecksums()
                     batch.BlockChecksums[i];
                 continue;
             }
+            if (r->BlockIndex >= ChecksumVerificationBoundary) {
+                continue;
+            }
             if (!rc.BlockChecksums[r->IndexInBlobContent]) {
                 ReportBlockChecksumAbsent(
                     "block checksum is absent",
@@ -434,7 +441,7 @@ void TCompactionActor::ReadBlobFinished(const TActorContext& ctx)
     bool needToWaitToVerifyChecksums = false;
 
     for (const auto& batch: BatchRequests) {
-        if (batch.RangeCompactionInfo->ChecksumFixups) {
+        if (batch.BlockChecksums) {
             needToWaitToVerifyChecksums = true;
             break;
         }
@@ -649,9 +656,11 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                 .Get()
                 .GetBlocks();
 
+        bool verifyChecksums = false;
         TSgList subset(Reserve(batch.Requests.size()));
         for (const auto* r: batch.Requests) {
             subset.push_back(srcSglist[r->IndexInBlobContent]);
+            verifyChecksums |= r->BlockIndex < ChecksumVerificationBoundary;
         }
 
         // TODO: initialize checksums at UnchangedBlobOffsets - right now we
@@ -662,6 +671,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                              .CreateGuardedSgList(std::move(subset));
 
         const bool shouldCalculateChecksums =
+            (verifyChecksums || RepairBlockChecksum) &&
             !batch.RangeCompactionInfo->BlockChecksums.empty();
         auto request =
             std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobRequest>(
@@ -2613,6 +2623,7 @@ void TPartitionActor::CompleteCompaction(
         SelfId(),
         State->GetBlockSize(),
         StorageAccessMode,
+        Config->GetFirstWriteOnlyChecksumBlock(State->GetBlockSize()),
         Config->GetMaxAffectedBlocksPerCompaction(),
         Config->GetComputeDigestForEveryBlockOnCompaction(),
         BlockDigestGenerator,

@@ -179,11 +179,15 @@ These fields are filled for ydb-based disks with partition v1 only. Other disks 
     * errors are checked and the received checksums are calculated and set in response processing (TCheckRangeActor::HandleReadBlocksResponse)
     * TPartitionCheckRangeActor::OnReadBlocksResponse, called before the reply, sets the counters and adds a CHECK_RANGE_STAGE_READ entry to FailedBlobs for each failed blob of the read response. The group id comes from the describe, so base disk blobs get none. The base TCheckRangeActor hook does nothing.
   * the read request has the IsBackgroundRequest header. In partition v1 this header:
-    * enables the verification of block checksums stored in blobs even when CheckBlockChecksumsInBlobsUponRead is off, for reads that start within the first DiskPrefixLengthWithBlockChecksumsInBlobs bytes of the disk. A mismatch fails the blob read with E_REJECTED "block digest mismatch" and adds the blob to FailedBlobs.
+    * enables verification of stored block checksums for reads starting within either checksum prefix, even when `CheckBlockChecksumsInBlobsUponRead` is off. A mismatch fails the blob read with E_REJECTED "block digest mismatch" and adds the blob to FailedBlobs.
     * makes blob reads use the AsyncRead handle class;
     * keeps blob read errors out of the MaxReadBlobErrorsBeforeSuicide count, so check range doesn't restart the tablet.
 
     Other background reads of partition v1, such as linked-disk migration reads from a YDB-based leader, behave the same way.
+
+To store checksums for background verification only, set `DiskPrefixLengthWithWriteOnlyBlockChecksumsInBlobs` to the number of bytes to cover and leave `DiskPrefixLengthWithBlockChecksumsInBlobs` at zero. Ordinary reads skip stored checksums. Compaction copies them without verification so CheckRange can still detect earlier corruption.
+
+If both prefixes are set, writes and background reads use the larger one. Within `DiskPrefixLengthWithBlockChecksumsInBlobs`, compaction verifies stored checksums and `CheckBlockChecksumsInBlobsUponRead` controls verification on ordinary reads.
 
 ## Unit tests
 ### Volume

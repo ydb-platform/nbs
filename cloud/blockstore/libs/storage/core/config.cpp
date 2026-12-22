@@ -677,6 +677,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
                                                                                \
     xxx(DiskPrefixLengthWithBlockChecksumsInBlobs, ui64,      0               )\
     xxx(CheckBlockChecksumsInBlobsUponRead,        bool,      false           )\
+    xxx(DiskPrefixLengthWithWriteOnlyBlockChecksumsInBlobs, ui64, 0           )\
     xxx(CachedAcquireRequestLifetime,              TDuration, Seconds(40)     )\
                                                                                \
     xxx(UnconfirmedBlobCountHardLimit,             ui32,      1000            )\
@@ -1675,6 +1676,25 @@ TStorageConfigPtr TStorageConfig::Merge(
         std::move(patchedConfigProto),
         config->Impl->FeaturesConfig,
         config->Impl->Controls);
+}
+
+ui64 TStorageConfig::GetBlockChecksumWritePrefixLength() const
+{
+    return Max(
+        GetDiskPrefixLengthWithBlockChecksumsInBlobs(),
+        GetDiskPrefixLengthWithWriteOnlyBlockChecksumsInBlobs());
+}
+
+ui64 TStorageConfig::GetFirstWriteOnlyChecksumBlock(ui32 blockSize) const
+{
+    const ui64 regular =
+        GetDiskPrefixLengthWithBlockChecksumsInBlobs() / blockSize;
+    const ui64 writeOnly =
+        GetDiskPrefixLengthWithWriteOnlyBlockChecksumsInBlobs() / blockSize;
+
+    // Without a write-only extension, keep checking whole requests and
+    // compaction ranges that start inside the regular prefix.
+    return writeOnly > regular ? regular : Max<ui64>();
 }
 
 ui64 GetAllocationUnit(

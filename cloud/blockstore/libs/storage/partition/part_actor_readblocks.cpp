@@ -1222,15 +1222,25 @@ bool TPartitionActor::PrepareReadBlocks(
         State->GetMaxBlocksInBlob(),
         commitId);
 
-    const ui32 checksumBoundary =
-        Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs() /
-        State->GetBlockSize();
-    args.ChecksumsEnabled = args.ReadRange.Start < checksumBoundary &&
-                            (args.IsBackgroundRequest ||
-                             Config->GetCheckBlockChecksumsInBlobsUponRead());
-
-    if (args.ChecksumsEnabled) {
-        for (auto& mark: args.BlockMarks) {
+    const ui32 blockSize = State->GetBlockSize();
+    const ui64 checksumPrefix =
+        args.IsBackgroundRequest
+            ? Config->GetBlockChecksumWritePrefixLength()
+            : Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs();
+    if (args.ReadRange.Start < checksumPrefix / blockSize &&
+        (args.IsBackgroundRequest ||
+         Config->GetCheckBlockChecksumsInBlobsUponRead()))
+    {
+        args.ChecksumBoundary = ui64(args.ReadRange.End) + 1;
+        if (!args.IsBackgroundRequest &&
+            args.ChecksumBoundary > checksumPrefix / blockSize)
+        {
+            args.ChecksumBoundary =
+                Min(args.ChecksumBoundary,
+                    Config->GetFirstWriteOnlyChecksumBlock(blockSize));
+        }
+        for (ui64 i = args.ReadRange.Start; i < args.ChecksumBoundary; ++i) {
+            const auto& mark = args.GetBlockMark(i);
             if (!std::holds_alternative<TBlobMark>(mark)) {
                 continue;
             }
@@ -1328,7 +1338,7 @@ void TPartitionActor::CompleteReadBlocks(
 
             ui32 checksum = 0;
 
-            if (args.ChecksumsEnabled) {
+            if (blockIndex < args.ChecksumBoundary) {
                 const auto* meta =
                     args.BlobId2Meta.FindPtr(MakePartialBlobId(value.BlobId));
                 Y_DEBUG_ABORT_UNLESS(meta);
@@ -1378,7 +1388,7 @@ void TPartitionActor::CompleteReadBlocks(
             args.ReadHandler,
             args.ReadRange,
             args.ReplyLocal,
-            args.ChecksumsEnabled,
+            args.ReadRange.Start < args.ChecksumBoundary,
             args.ShouldReportBlobIdsOnFailure,
             args.BlobReadHandleClass,
             args.IsBackgroundRequest,

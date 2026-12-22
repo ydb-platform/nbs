@@ -646,7 +646,7 @@ void TPartitionActor::HandleResumeFlush(
             flushBlobSizeThreshold,
             Config->GetMaxBlobRangeSize(),
             State->GetMaxBlocksInBlob(),
-            Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs(),
+            Config->GetBlockChecksumWritePrefixLength(),
             State->GetCompactionMap(),
             IsReadBlockMaskOnCompactionOptimizationEnabled(),
             Config->GetSplitByCompactionRangeMaxBlobCount(),
