@@ -56,21 +56,14 @@ struct TPipe
 
 }   // namespace
 
-TChild::TChild(TChild&& rhs) noexcept
-    : Pid(std::exchange(rhs.Pid, 0))
-    , StdOut(std::move(rhs.StdOut))
-    , StdErr(std::move(rhs.StdErr))
-{}
-
 int TChild::SendSignal(int sig) noexcept
 {
-    TGuard<TMutex> guard(Mutex);
-
-    if (Pid <= 0) {
+    if (!State) {
         return 0;
     }
 
-    return ::kill(Pid, sig);
+    TGuard<TMutex> guard(State->Mutex);
+    return State->Pid > 0 ? ::kill(State->Pid, sig) : 0;
 }
 
 void TChild::Terminate() noexcept
@@ -85,7 +78,7 @@ void TChild::Kill() noexcept
 
 NProto::TError TChild::Wait()
 {
-    const pid_t pid = Pid;
+    const pid_t pid = GetPid();
     if (pid <= 0) {
         return MakeError(E_INVALID_STATE, "no process to wait for");
     }
@@ -100,8 +93,8 @@ NProto::TError TChild::Wait()
 
     const int waitError = result == -1 ? errno : 0;
     if (waitError == 0 || waitError == ECHILD) {
-        TGuard<TMutex> guard(Mutex);
-        Pid = 0;
+        TGuard<TMutex> guard(State->Mutex);
+        State->Pid = 0;
     }
 
     if (waitError) {
@@ -168,19 +161,25 @@ TChild SpawnChild(
         "posix_spawn_file_actions_adddup2 stderr",
         ::posix_spawn_file_actions_adddup2(&actions, stdErr.W, STDERR_FILENO));
 
-    pid_t pid = 0;
-    // No code of ours runs in the child process.
-    CheckSystemError(
-        "posix_spawnp",
-        ::posix_spawnp(
-            &pid,
-            binaryPath.c_str(),
-            &actions,
-            nullptr,  // attrp
-            qargs.data(),
-            ::environ));
+    TChild child;
+    child.StdOut = std::move(stdOut.R);
+    child.StdErr = std::move(stdErr.R);
 
-    return TChild{pid, std::move(stdOut.R), std::move(stdErr.R)};
+    // No code of ours runs in the child process.
+    const int err = ::posix_spawnp(
+        &child.State->Pid,
+        binaryPath.c_str(),
+        &actions,
+        nullptr,   // attrp
+        qargs.data(),
+        ::environ);
+    if (err) {
+        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
+            << FormatSystemError("posix_spawnp", err)
+            << ", binary: " << binaryPath.Quote();
+    }
+
+    return child;
 }
 
 }   // namespace NCloud::NBlockStore::NServer

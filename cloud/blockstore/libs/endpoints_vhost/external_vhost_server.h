@@ -1,5 +1,7 @@
 #pragma once
 
+#include "public.h"
+
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/endpoints/public.h>
 #include <cloud/blockstore/libs/server/public.h>
@@ -19,7 +21,6 @@ struct IExternalEndpoint
     virtual ~IExternalEndpoint() = default;
     virtual void PrepareToStart() = 0;
     virtual void Start() = 0;
-    [[nodiscard]] virtual bool IsStopped() const = 0;
     virtual NThreading::TFuture<NProto::TError> Stop() = 0;
 };
 

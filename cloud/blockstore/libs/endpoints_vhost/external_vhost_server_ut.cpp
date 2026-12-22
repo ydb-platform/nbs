@@ -10,12 +10,15 @@
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <library/cpp/logger/backend.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/folder/tempdir.h>
 #include <util/stream/file.h>
 #include <util/string/cast.h>
 #include <util/string/vector.h>
+#include <util/system/event.h>
+#include <util/system/thread.h>
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -91,6 +94,8 @@ struct TTestEndpointListener
     THistory& History;
 
     NProto::TError StartError;
+    TThread::TId StartThread = TThread::ImpossibleThreadId();
+    TFuture<NProto::TError> StopResult = MakeFuture<NProto::TError>();
 
     explicit TTestEndpointListener(THistory& history)
         : History {history}
@@ -103,6 +108,7 @@ struct TTestEndpointListener
     {
         Y_UNUSED(session);
 
+        StartThread = TThread::CurrentThreadId();
         History.push_back(TStartEndpoint {request, volume});
 
         return MakeFuture(StartError);
@@ -125,7 +131,7 @@ struct TTestEndpointListener
     {
         History.push_back(TStopEndpoint {socketPath});
 
-        return MakeFuture<NProto::TError>();
+        return StopResult;
     }
 
     NProto::TError RefreshEndpoint(
@@ -156,7 +162,6 @@ struct TTestExternalEndpoint
 {
     THistory& History;
 
-    bool Stopped = false;
     bool FailStart = false;
 
     explicit TTestExternalEndpoint(THistory& history)
@@ -176,17 +181,37 @@ struct TTestExternalEndpoint
         }
     }
 
-    [[nodiscard]] bool IsStopped() const override
-    {
-        return Stopped;
-    }
-
     TFuture<NProto::TError> Stop() override
     {
         History.push_back(TStopExternalEndpoint{});
 
         return MakeFuture<NProto::TError>();
     }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TRestartLog final: public TLogBackend
+{
+    TManualEvent Failed;
+    TManualEvent Recovered;
+
+    void WriteData(const TLogRecord& record) override
+    {
+        const auto message = TStringBuf(record.Data, record.Len);
+        if (message.Contains("Can't restart external endpoint")) {
+            Failed.Signal();
+        } else if (
+            message.Contains("Endpoint process has been started") &&
+            Failed.WaitT(TDuration::Zero()))
+        {
+            Failed.Reset();
+            Recovered.Signal();
+        }
+    }
+
+    void ReopenLog() override
+    {}
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -281,7 +306,6 @@ struct TFixture
     THistory History;
     const std::shared_ptr<TTestEndpointListener> Fallback =
         std::make_shared<TTestEndpointListener>(History);
-    std::shared_ptr<TTestExternalEndpoint> External;
     bool FailExternalStart = false;
 
     IEndpointListenerPtr Listener =
@@ -312,13 +336,15 @@ public:
             CreateExternalEndpointFactory());
     }
 
-    IEndpointListenerPtr CreateProcessListener(const TString& binaryPath)
+    IEndpointListenerPtr CreateProcessListener(
+        const TString& binaryPath,
+        ILoggingServicePtr logging)
     {
         NProto::TServerAppConfig config;
         config.MutableServerConfig()->SetVhostServerPath(binaryPath);
         return CreateExternalVhostEndpointListener(
             std::make_shared<TServerAppConfig>(config),
-            Logging,
+            std::move(logging),
             ServerStats,
             Executor,
             LocalAgentId,
@@ -351,9 +377,9 @@ private:
         return [this] (auto ... args) {
             History.push_back(TCreateExternalEndpoint {args...});
 
-            External = std::make_shared<TTestExternalEndpoint>(History);
-            External->FailStart = FailExternalStart;
-            return External;
+            auto external = std::make_shared<TTestExternalEndpoint>(History);
+            external->FailStart = FailExternalStart;
+            return external;
         };
     }
 };
@@ -446,34 +472,59 @@ TVector<TString> GetArgN(const TVector<TString>& args, TStringBuf name)
 
 Y_UNIT_TEST_SUITE(TExternalEndpointTest)
 {
-    Y_UNIT_TEST_F(ShouldRecoverAfterExternalRestartFailure, TFixture)
+    Y_UNIT_TEST_F(ShouldResumeSwitchOnExecutorAfterAsyncStop, TFixture)
+    {
+        const auto timeout = TDuration::Seconds(5);
+        const auto request = CreateDefaultStartEndpointRequest();
+        FailExternalStart = true;
+        auto stop = NewPromise<NProto::TError>();
+        Fallback->StopResult = stop.GetFuture();
+        Executor->Start();
+
+        auto started = Executor->Execute(
+            [&] { return Listener->StartEndpoint(request, Volume, Session); });
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, started.GetValue(timeout).GetCode());
+        const auto executorThread = Fallback->StartThread;
+
+        auto switched = Executor->Execute(
+            [&] { return Listener->SwitchEndpoint(request, Volume, Session); });
+        // Wait until the switch has yielded on the pending stop.
+        auto barrier = Executor->Execute([] {});
+        UNIT_ASSERT(barrier.Wait(timeout));
+        UNIT_ASSERT(!switched.IsReady());
+
+        stop.SetValue(NProto::TError{});
+        const auto& error = switched.GetValue(timeout);
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT_VALUES_EQUAL(executorThread, Fallback->StartThread);
+        UNIT_ASSERT_VALUES_EQUAL(9, History.size());
+    }
+
+    Y_UNIT_TEST_F(ShouldRetryFailedSwitchDuringMigration, TFixture)
     {
         const auto request = CreateDefaultStartEndpointRequest();
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = Listener->StartEndpoint(request, FastPathVolume, Session)
+                         .GetValueSync();
         UNIT_ASSERT_C(!HasError(error), error);
 
-        auto first = External;
-        first->Stopped = true;
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
-            Listener->RefreshEndpoint(SocketPath, Volume).GetCode());
+        auto migrating = FastPathVolume;
+        migrating.AddMigrations();
+        Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
+        error = Listener->SwitchEndpoint(request, migrating, Session)
+                    .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
 
-        error =
-            Listener->SwitchEndpoint(request, Volume, Session).GetValueSync();
+        Fallback->StartError.Clear();
+        error = Listener->SwitchEndpoint(request, migrating, Session)
+                    .GetValueSync();
         UNIT_ASSERT_C(!HasError(error), error);
-        UNIT_ASSERT(External != first);
+        UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
+        UNIT_ASSERT_VALUES_EQUAL(6, History.size());
 
-        auto second = External;
-        second->Stopped = true;
-        error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
-        UNIT_ASSERT_C(!HasError(error), error);
-        UNIT_ASSERT(External != second);
-
-        error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
-        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+        Listener->StopEndpoint(SocketPath).GetValueSync();
+        error = Listener->SwitchEndpoint(request, migrating, Session)
+                    .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
     }
 
     Y_UNIT_TEST_F(ShouldRetryAfterBothServersFailToStart, TFixture)
@@ -494,46 +545,59 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             std::holds_alternative<TStartExternalEndpoint>(History.back()));
     }
 
-    Y_UNIT_TEST_F(ShouldReportRestartErrorAfterCleanExit, TFixture)
+    Y_UNIT_TEST_F(ShouldRestartWhenBinaryReappears, TFixture)
     {
         auto dir = TTempDir::NewTempDir(".");
         const auto script = dir.Path() / "vhost-wrapper";
         {
             TUnbufferedFileOutput out(script);
-            out << "#!/bin/sh\nexec /bin/rm -- \"$0\"\n";
+            out << "#!/bin/sh\n"
+                   "trap '' USR1\n"
+                   "exec /bin/mv -- \"$0\" \"$0.off\"\n";
         }
         UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.c_str(), 0700));
 
-        Listener = CreateProcessListener(script.GetPath());
+        auto log = std::make_shared<TRestartLog>();
+        Listener =
+            CreateProcessListener(script.GetPath(), CreateLoggingService(log));
         auto request = CreateDefaultStartEndpointRequest();
         request.ClearClientCGroups();
 
         Executor->Start();
-        const auto deadline = TInstant::Now() + TDuration::Seconds(5);
+        const auto timeout = TDuration::Seconds(5);
         auto started = Executor->Execute(
             [&]
             {
                 auto result = Listener->StartEndpoint(request, Volume, Session);
-                // Let the wrapper unlink itself before the first stats signal.
-                while (script.Exists() && TInstant::Now() < deadline) {
-                    Sleep(TDuration::MilliSeconds(1));
-                }
+                // Defer stats signals until the wrapper has exited.
+                log->Failed.WaitT(timeout);
                 return result;
             });
-        const auto& error = started.GetValueSync();
+        const auto& error = started.GetValue(timeout * 2);
         UNIT_ASSERT_C(!HasError(error), error);
 
-        while (!HasError(Listener->RefreshEndpoint(SocketPath, Volume)) &&
-               TInstant::Now() < deadline)
-        {
-            Sleep(TDuration::MilliSeconds(1));
-        }
-
-        const auto stopped = Listener->StopEndpoint(SocketPath).GetValueSync();
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            MAKE_SYSTEM_ERROR(ENOENT),
-            stopped.GetCode(),
-            stopped);
+        // Defer stats signals on the second launch too. The wrapper must
+        // move itself away again before we switch during restart backoff.
+        auto recovered = Executor->Execute(
+            [&]
+            {
+                if (!log->Failed.WaitT(TDuration::Zero())) {
+                    return false;
+                }
+                (dir.Path() / "vhost-wrapper.off").RenameTo(script);
+                return log->Recovered.WaitT(timeout) &&
+                       log->Failed.WaitT(timeout);
+            });
+        const auto restarted = recovered.GetValue(timeout * 3);
+        auto switched = Executor->Execute(
+            [&]
+            {
+                return Listener->SwitchEndpoint(request, RemoteVolume, Session);
+            });
+        const auto& switchError = switched.GetValue(timeout);
+        UNIT_ASSERT_C(!HasError(switchError), switchError);
+        UNIT_ASSERT(restarted);
+        UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
 
     Y_UNIT_TEST_F(ShouldReapChildOnCgroupError, TFixture)
@@ -542,7 +606,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         const auto procs = cgroup.Path() / "cgroup.procs";
         procs.Touch();
 
-        Listener = CreateProcessListener("/bin/true");
+        Listener = CreateProcessListener("/bin/true", Logging);
 
         auto request = CreateDefaultStartEndpointRequest();
         request.ClearClientCGroups();
@@ -556,7 +620,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
 
         const auto pid = FromString<pid_t>(TFileInput(procs).ReadLine());
         const auto waited = ::waitpid(pid, nullptr, WNOHANG);
-        const int waitError = errno;
+        const auto waitError = errno;
         UNIT_ASSERT_VALUES_EQUAL(-1, waited);
         UNIT_ASSERT_VALUES_EQUAL(ECHILD, waitError);
     }

@@ -9,6 +9,8 @@
 
 #include <sys/types.h>
 
+#include <memory>
+
 namespace NCloud::NBlockStore::NServer {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -16,32 +18,29 @@ namespace NCloud::NBlockStore::NServer {
 struct TChild
 {
 private:
-    TMutex Mutex;
-    pid_t Pid = 0;
+    struct TState
+    {
+        TMutex Mutex;
+        pid_t Pid = 0;
+    };
+
+    std::unique_ptr<TState> State = std::make_unique<TState>();
+
+    friend TChild SpawnChild(
+        const TString& binaryPath,
+        const TVector<TString>& args);
+    TChild() = default;
 
 public:
     TFileHandle StdOut;
     TFileHandle StdErr;
 
-    explicit TChild(pid_t pid)
-        : Pid{pid}
-    {}
-
-    TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr)
-        : Pid{pid}
-        , StdOut{std::move(stdOut)}
-        , StdErr{std::move(stdErr)}
-    {}
-
-    TChild(const TChild&) = delete;
-    TChild& operator=(const TChild&) = delete;
-
-    TChild(TChild&& rhs) noexcept;
+    TChild(TChild&&) noexcept = default;
 
     // Call only before Wait() starts or after it returns.
     [[nodiscard]] pid_t GetPid() const noexcept
     {
-        return Pid;
+        return State ? State->Pid : 0;
     }
 
     int SendSignal(int sig) noexcept;
@@ -54,7 +53,9 @@ public:
 };
 
 // Spawns the binary with the given args; a name without a slash is searched in
-// PATH. Executable scripts need a shebang. Throws TServiceError on failure.
+// PATH. Executable scripts need a shebang. Errors reported by posix_spawnp
+// throw TServiceError. On Linux, reporting exec errors this way requires
+// glibc 2.24 or newer. Older glibc may return a child that exits with 127.
 TChild SpawnChild(const TString& binaryPath, const TVector<TString>& args);
 
 }   // namespace NCloud::NBlockStore::NServer

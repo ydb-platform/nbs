@@ -18,6 +18,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <thread>
+#include <utility>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -98,13 +99,17 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
         UNIT_ASSERT_EXCEPTION_SATISFIES(
             SpawnChild("/nonexistent/binary", {}),
             TServiceError,
-            IsNotFound);
+            [](const TServiceError& error)
+            {
+                return IsNotFound(error) &&
+                       error.GetMessage().Contains("/nonexistent/binary");
+            });
     }
 
     Y_UNIT_TEST(ShouldClearPidIfChildWasAlreadyReaped)
     {
         auto child = SpawnChild("/bin/true", {});
-        const pid_t pid = child.GetPid();
+        const auto pid = child.GetPid();
         pid_t waited = 0;
         do {
             waited = ::waitpid(pid, nullptr, 0);
@@ -116,6 +121,16 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
             child.Wait().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(0, child.GetPid());
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, child.Wait().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreSignalsAfterMoveAndWait)
+    {
+        auto child = SpawnChild("/bin/true", {});
+        auto owner = std::move(child);
+        UNIT_ASSERT_VALUES_EQUAL(0, child.GetPid());
+        UNIT_ASSERT_VALUES_EQUAL(0, child.SendSignal(-1));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, owner.Wait().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, owner.SendSignal(-1));
     }
 
     Y_UNIT_TEST(ShouldKillChildWhileWaiting)
