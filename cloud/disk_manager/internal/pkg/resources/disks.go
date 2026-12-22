@@ -50,6 +50,26 @@ func diskStatusToString(status diskStatus) string {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func (p FinishDiskTransferParams) validate() error {
+	if p.DiskID == "" || p.CreateTaskID == "" || p.TaskID == "" ||
+		p.SourceCellID == "" || p.TargetCellID == "" {
+
+		return errors.NewNonRetriableErrorf(
+			"disk transfer identity must be specified: DiskID=%q, "+
+				"SourceCellID=%q, TargetCellID=%q, CreateTaskID=%q, TaskID=%q",
+			p.DiskID,
+			p.SourceCellID,
+			p.TargetCellID,
+			p.CreateTaskID,
+			p.TaskID,
+		)
+	}
+
+	return nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // This is mapped into a DB row. If you change this struct, make sure to update
 // the mapping code.
 type diskState struct {
@@ -154,6 +174,34 @@ func (s *diskState) structValue() persistence.Value {
 			persistence.UTF8Value(s.lockTaskID),
 		),
 	)
+}
+
+func (s *diskState) validateTransfer(params FinishDiskTransferParams) error {
+	// A retry after a successful commit also finds the lock released.
+	// The target cell alone cannot prove which task completed the transfer.
+	if s.lockTaskID != params.TaskID {
+		return errors.NewInterruptExecutionError()
+	}
+
+	if s.status != diskStatusReady ||
+		s.createTaskID != params.CreateTaskID ||
+		s.zoneID != params.SourceCellID {
+
+		return errors.NewNonRetriableErrorf(
+			"cannot finish transfer of disk %q: "+
+				"expected Status=%q, CreateTaskID=%q, CellID=%q; "+
+				"got Status=%q, CreateTaskID=%q, CellID=%q",
+			params.DiskID,
+			diskStatusToString(diskStatusReady),
+			params.CreateTaskID,
+			params.SourceCellID,
+			diskStatusToString(s.status),
+			s.createTaskID,
+			s.zoneID,
+		)
+	}
+
+	return nil
 }
 
 func scanDiskState(res persistence.Result) (state diskState, err error) {
@@ -1178,6 +1226,38 @@ func (s *storageYDB) DiskRelocated(
 	state.zoneID = dstZoneID
 
 	return s.updateDiskState(ctx, tx, state)
+}
+
+func (s *storageYDB) FinishDiskTransfer(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	params FinishDiskTransferParams,
+) error {
+
+	if err := params.validate(); err != nil {
+		return err
+	}
+
+	state, err := s.findDiskState(ctx, tx, params.DiskID)
+	if err != nil {
+		return err
+	}
+
+	if state == nil {
+		return errors.NewNonRetriableErrorf(
+			"cannot finish transfer of disk %q: disk not found",
+			params.DiskID,
+		)
+	}
+
+	if err := state.validateTransfer(params); err != nil {
+		return err
+	}
+
+	state.zoneID = params.TargetCellID
+	state.lockTaskID = ""
+
+	return s.updateDiskState(ctx, tx, *state)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
