@@ -1221,19 +1221,25 @@ NProto::TStopEndpointResponse TEndpointManager::StopEndpointImpl(
         return TErrorResponse(E_REJECTED, "endpoint changed while stopping");
     }
 
-    Endpoints.erase(it);
-    if (auto c =
-            ServerStats->GetEndpointCounter(endpoint->Request->GetIpcType()))
-    {
-        c->Dec();
-    }
-
     if (endpoint->Device) { // could have been already stopped by an error handler
         auto stopFuture = endpoint->Device->Stop(true);
         const auto& stopError = Executor->WaitFor(stopFuture);
         if (HasError(stopError)) {
             return TErrorResponse(stopError);
         }
+    }
+
+    // stopping a busy device will fail. keep the endpoint so the operation can
+    // be retried without leaking resources
+    it = Endpoints.find(socketPath);
+    if (it == Endpoints.end() || it->second != endpoint) {
+        return TErrorResponse(E_REJECTED, "endpoint changed while stopping");
+    }
+    Endpoints.erase(it);
+    if (auto c =
+            ServerStats->GetEndpointCounter(endpoint->Request->GetIpcType()))
+    {
+        c->Dec();
     }
     NbdErrorHandlerMap->Erase(socketPath);
     ReleaseNbdDevice(endpoint->Request->GetNbdDeviceFile(), false);

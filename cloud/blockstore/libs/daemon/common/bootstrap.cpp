@@ -46,6 +46,7 @@
 #include <cloud/blockstore/libs/local_nvme/service.h>
 #include <cloud/blockstore/libs/local_nvme/service_proxy.h>
 #include <cloud/blockstore/libs/nbd/device.h>
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
 #include <cloud/blockstore/libs/nbd/error_handler.h>
 #include <cloud/blockstore/libs/nbd/netlink_device.h>
 #include <cloud/blockstore/libs/nbd/server.h>
@@ -239,6 +240,11 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
         config.RdmaConfig && config.CellsConfig && config.SpdkEnvConfig &&
         config.DiscoveryConfig,
         "Bootstrap configuration is incomplete");
+
+    Y_ENSURE(
+        !config.ServerConfig->GetNbdDeviceMapperEnabled() ||
+            config.ServerConfig->GetAutomaticNbdDeviceManagement(),
+        "NbdDeviceMapperEnabled requires AutomaticNbdDeviceManagement");
 
     // Retain the selected wrappers and values for the bootstrap lifetime.
     BootstrapConfig =
@@ -712,6 +718,17 @@ void TBootstrapBase::Init()
             BootstrapConfig->ServerConfig
                 ->GetNbdConnectionTimeout());  // timeout
     }
+
+    nbdDeviceFactory = NBD::CreateMappedDeviceFactory(
+        Logging->CreateLog("BLOCKSTORE_NBD"),
+        Executor,
+        NDeviceMapper::CreateDeviceMapper(
+            Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+            BootstrapConfig->ServerConfig->GetDeviceMapperControl()),
+        std::move(nbdDeviceFactory),
+        BootstrapConfig->ServerConfig->GetNbdDevicePrefix(),
+        BootstrapConfig->ServerConfig->GetNbdDeviceMapperPrefix(),
+        BootstrapConfig->ServerConfig->GetNbdDeviceMapperEnabled());
 
     EndpointManager = CreateEndpointManager(
         Timer,

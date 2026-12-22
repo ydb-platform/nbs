@@ -14,7 +14,9 @@ PEERDIR(
     cloud/blockstore/config
     cloud/blockstore/libs/common
     cloud/blockstore/libs/diagnostics
+    cloud/blockstore/libs/nbd
     cloud/blockstore/libs/service
+    cloud/storage/core/libs/device_mapper
     cloud/storage/core/libs/grpc
     cloud/storage/core/libs/uds
 

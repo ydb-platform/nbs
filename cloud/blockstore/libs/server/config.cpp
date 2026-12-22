@@ -1,6 +1,9 @@
 #include "config.h"
 
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
+
 #include <cloud/storage/core/libs/common/proto_helpers.h>
+#include <cloud/storage/core/libs/device_mapper/device_mapper_linux.h>
 
 #include <library/cpp/monlib/service/pages/templates.h>
 
@@ -98,6 +101,13 @@ constexpr TDuration Seconds(int s)
     xxx(NbdDevicePrefix,             TString,               "/dev/nbd"        )\
     xxx(SocketAccessMode,            ui32,                  MODE0660          )\
     xxx(NbdNetlink,                  bool,                  false             )\
+    xxx(NbdDeviceMapperEnabled,      bool,                  false             )\
+    xxx(NbdDeviceMapperPrefix,                                                 \
+        TString,                                                               \
+        TString(NBD::DEVICE_MAPPER_PREFIX)                                    )\
+    xxx(DeviceMapperControl,                                                   \
+        TString,                                                               \
+        TString(NDeviceMapper::DEVICE_MAPPER_CONTROL)                         )\
     xxx(NbdRequestTimeout,           TDuration,             Seconds(600)      )\
     xxx(NbdConnectionTimeout,        TDuration,             Seconds(86400)    )\
     xxx(AllowAllRequestsViaUDS,      bool,                  false             )\
