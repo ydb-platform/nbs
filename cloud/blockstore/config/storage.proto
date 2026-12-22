@@ -1925,7 +1925,7 @@ message TStorageServiceConfig
     // previous mount is released. Zero (the default) disables silencing.
     optional uint32 MountConflictSilenceDurationSeconds = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 
-    // Stage local startup of Hive-managed volumes. They will be pulled
+    // Delay local startup of Hive-managed volumes. They will be pulled
     // gradually using volume balancer.
-    optional bool StagedLocalMountOnStartupEnabled = 585 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional bool DelayLocalMountOnStartup = 585 [(NMarkers.AllowRuntimeUpdate) = true];
 }
