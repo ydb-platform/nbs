@@ -175,7 +175,7 @@ private:
     const ILoggingServicePtr Logging;
     const TString ClientId;
     const TLog Log;
-    const TChild Process;
+    TChild Process;
 
     TEndpointStats Stats;
 
@@ -195,8 +195,9 @@ public:
         , Process{std::move(process)}
         , Stats{std::move(stats)}
         , LogPrefix(
-              TStringBuilder() << "[" << Process.Pid << "][" << ClientId << "]["
-                               << Stats.DiskId << "] ")
+              TStringBuilder()
+              << "[" << Process.GetPid() << "][" << ClientId << "]["
+              << Stats.DiskId << "] ")
     {}
 
     ~TEndpointProcess() override
@@ -430,7 +431,7 @@ public:
 
     ~TEndpoint() override
     {
-        Y_DEBUG_ABORT_UNLESS(ShouldStop);
+        Y_DEBUG_ABORT_UNLESS(!Process || ShouldStop);
     }
 
     void PrepareToStart() override
@@ -449,7 +450,13 @@ public:
     void Start() override
     {
         Process = StartProcess();
+
         std::thread(&TEndpoint::ThreadProc, shared_from_this()).detach();
+    }
+
+    bool IsStopped() const override
+    {
+        return StopPromise.HasValue();
     }
 
     TFuture<NProto::TError> Stop() override
@@ -486,7 +493,18 @@ private:
                 FormatError(error),
                 {{"disk", Stats.DiskId}, {"client", Stats.ClientId}});
 
-            auto process = RestartProcess();
+            auto [process, restartError] =
+                SafeExecute<TResultOrError<TIntrusivePtr<TEndpointProcess>>>(
+                    [this] { return RestartProcess(); });
+            if (HasError(restartError)) {
+                error = std::move(restartError);
+                ShouldStop = true;
+                STORAGE_ERROR(
+                    LogPrefix << "Can't restart external endpoint: "
+                              << FormatError(error));
+                break;
+            }
+
             if (!process) {
                 break;
             }
@@ -508,34 +526,25 @@ private:
 
     TIntrusivePtr<TEndpointProcess> StartProcess()
     {
-        auto args = Args;
-        args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
-
-        auto process = SpawnChild(BinaryPath, args);
-
-        STORAGE_INFO(
-            LogPrefix << "Endpoint process has been started, PID:"
-                      << process.Pid);
-
+        auto process = SpawnChild(BinaryPath, Args);
         Y_SCOPE_EXIT(&process) {
-            if (process.Pid) {
-                process.Terminate();
+            if (process.GetPid()) {
+                process.Kill();
+                process.Wait();
             }
         };
 
-        try {
-            AddToCGroups(process.Pid, Cgroups);
-        } catch (...) {
-            ShouldStop = true;
-            throw;
-        }
+        STORAGE_INFO(
+            LogPrefix << "Endpoint process has been started, PID:"
+                      << process.GetPid());
+
+        AddToCGroups(process.GetPid(), Cgroups);
 
         auto ep = MakeIntrusive<TEndpointProcess>(
             ClientId,
             Logging,
             Stats,
             std::move(process));
-        process = TChild{0};
 
         Executor->ExecuteSimple([=, this] {
             ep->Start(Executor->GetContExecutor());
@@ -563,16 +572,8 @@ private:
 
         STORAGE_WARN(LogPrefix << "Restart external endpoint");
 
-        try {
-            LastRestartAt = TInstant::Now();
-            return StartProcess();
-        } catch (...) {
-            STORAGE_ERROR(
-                LogPrefix << "Can't restart external endpoint: "
-                          << CurrentExceptionMessage());
-        }
-
-        return nullptr;
+        LastRestartAt = TInstant::Now();
+        return StartProcess();
     }
 };
 
@@ -632,22 +633,27 @@ public:
     {
         const auto& socketPath = request.GetUnixSocketPath();
 
-        if (Endpoints.contains(socketPath)) {
+        const auto* existing = Endpoints.FindPtr(socketPath);
+        if (existing && (!*existing || !(*existing)->IsStopped())) {
             return MakeFuture(MakeError(E_ARGUMENT, TStringBuilder()
                 << "endpoint " << socketPath.Quote()
                 << " has already been started"));
         }
 
         if (!TryStartExternalEndpoint(request, volume)) {
-            Endpoints.emplace(socketPath, nullptr);
-
             STORAGE_INFO("starting endpoint "
                 << request.GetUnixSocketPath() << ", epType=FALLBACK");
 
-            return FallbackListener->StartEndpoint(
+            auto started = FallbackListener->StartEndpoint(
                 request,
                 volume,
                 std::move(session));
+            if (!started.HasException() &&
+                !HasError(Executor->WaitFor(started)))
+            {
+                Endpoints.insert_or_assign(socketPath, nullptr);
+            }
+            return started;
         }
 
         return MakeFuture<NProto::TError>();
@@ -664,6 +670,10 @@ public:
         if (it == Endpoints.end()) {
             return MakeFuture(MakeError(E_NOT_FOUND, TStringBuilder()
                 << "endpoint " << socketPath.Quote() << " not found"));
+        }
+
+        if (it->second && it->second->IsStopped()) {
+            return StartEndpoint(request, volume, std::move(session));
         }
 
         if (!it->second && !CanStartExternalEndpoint(request, volume)) {
@@ -706,6 +716,10 @@ public:
             return FallbackListener->RefreshEndpoint(socketPath, volume);
         }
 
+        if (it->second->IsStopped()) {
+            return MakeError(E_INVALID_STATE, "external endpoint has stopped");
+        }
+
         // TODO: NBS-4151
 
         return {};
@@ -723,7 +737,11 @@ public:
                 << "endpoint " << socketPath.Quote() << " not found"));
         }
 
-        bool isExternalEndpoint = it->second != nullptr;
+        if (it->second && it->second->IsStopped()) {
+            return StartEndpoint(request, volume, std::move(session));
+        }
+
+        const bool isExternalEndpoint = it->second != nullptr;
         if (isExternalEndpoint != CanStartExternalEndpoint(request, volume)) {
             return TrySwitchEndpoint(request, volume, session);
         }
@@ -1101,6 +1119,8 @@ IEndpointListenerPtr CreateExternalVhostEndpointListener(
         TVector<TString> args,
         TVector<TString> cgroups)
     {
+        args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
+
         return std::make_shared<TEndpoint>(
             clientId,
             logging,

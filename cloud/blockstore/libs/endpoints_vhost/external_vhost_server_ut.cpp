@@ -12,8 +12,15 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/folder/tempdir.h>
+#include <util/stream/file.h>
+#include <util/string/cast.h>
 #include <util/string/vector.h>
 
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <cerrno>
 #include <variant>
 
 namespace NCloud::NBlockStore::NServer {
@@ -83,6 +90,8 @@ struct TTestEndpointListener
 {
     THistory& History;
 
+    NProto::TError StartError;
+
     explicit TTestEndpointListener(THistory& history)
         : History {history}
     {}
@@ -96,7 +105,7 @@ struct TTestEndpointListener
 
         History.push_back(TStartEndpoint {request, volume});
 
-        return MakeFuture<NProto::TError>();
+        return MakeFuture(StartError);
     }
 
     TFuture<NProto::TError> AlterEndpoint(
@@ -147,6 +156,9 @@ struct TTestExternalEndpoint
 {
     THistory& History;
 
+    bool Stopped = false;
+    bool FailStart = false;
+
     explicit TTestExternalEndpoint(THistory& history)
         : History {history}
     {}
@@ -159,6 +171,14 @@ struct TTestExternalEndpoint
     void Start() override
     {
         History.push_back(TStartExternalEndpoint{});
+        if (FailStart) {
+            STORAGE_THROW_SERVICE_ERROR(E_FAIL) << "external start failed";
+        }
+    }
+
+    [[nodiscard]] bool IsStopped() const override
+    {
+        return Stopped;
     }
 
     TFuture<NProto::TError> Stop() override
@@ -259,6 +279,10 @@ struct TFixture
     } ();
 
     THistory History;
+    const std::shared_ptr<TTestEndpointListener> Fallback =
+        std::make_shared<TTestEndpointListener>(History);
+    std::shared_ptr<TTestExternalEndpoint> External;
+    bool FailExternalStart = false;
 
     IEndpointListenerPtr Listener =
         CreateEndpointListener(false, {});   // no rdma aligned data
@@ -284,8 +308,22 @@ public:
             Executor,
             LocalAgentId,
             isAlignedDataEnabled,
-            CreateFallbackListener(),
+            Fallback,
             CreateExternalEndpointFactory());
+    }
+
+    IEndpointListenerPtr CreateProcessListener(const TString& binaryPath)
+    {
+        NProto::TServerAppConfig config;
+        config.MutableServerConfig()->SetVhostServerPath(binaryPath);
+        return CreateExternalVhostEndpointListener(
+            std::make_shared<TServerAppConfig>(config),
+            Logging,
+            ServerStats,
+            Executor,
+            LocalAgentId,
+            false,
+            Fallback);
     }
 
     NProto::TStartEndpointRequest CreateDefaultStartEndpointRequest()
@@ -308,17 +346,14 @@ public:
     }
 
 private:
-    IEndpointListenerPtr CreateFallbackListener()
-    {
-        return std::make_shared<TTestEndpointListener>(History);
-    }
-
     TExternalEndpointFactory CreateExternalEndpointFactory()
     {
         return [this] (auto ... args) {
             History.push_back(TCreateExternalEndpoint {args...});
 
-            return std::make_shared<TTestExternalEndpoint>(History);
+            External = std::make_shared<TTestExternalEndpoint>(History);
+            External->FailStart = FailExternalStart;
+            return External;
         };
     }
 };
@@ -411,6 +446,121 @@ TVector<TString> GetArgN(const TVector<TString>& args, TStringBuf name)
 
 Y_UNIT_TEST_SUITE(TExternalEndpointTest)
 {
+    Y_UNIT_TEST_F(ShouldRecoverAfterExternalRestartFailure, TFixture)
+    {
+        const auto request = CreateDefaultStartEndpointRequest();
+        auto error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+
+        auto first = External;
+        first->Stopped = true;
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            Listener->RefreshEndpoint(SocketPath, Volume).GetCode());
+
+        error =
+            Listener->SwitchEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT(External != first);
+
+        auto second = External;
+        second->Stopped = true;
+        error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT(External != second);
+
+        error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldRetryAfterBothServersFailToStart, TFixture)
+    {
+        const auto request = CreateDefaultStartEndpointRequest();
+        FailExternalStart = true;
+        Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
+
+        auto error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
+
+        FailExternalStart = false;
+        error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT(
+            std::holds_alternative<TStartExternalEndpoint>(History.back()));
+    }
+
+    Y_UNIT_TEST_F(ShouldReportRestartErrorAfterCleanExit, TFixture)
+    {
+        auto dir = TTempDir::NewTempDir(".");
+        const auto script = dir.Path() / "vhost-wrapper";
+        {
+            TUnbufferedFileOutput out(script);
+            out << "#!/bin/sh\nexec /bin/rm -- \"$0\"\n";
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.c_str(), 0700));
+
+        Listener = CreateProcessListener(script.GetPath());
+        auto request = CreateDefaultStartEndpointRequest();
+        request.ClearClientCGroups();
+
+        Executor->Start();
+        const auto deadline = TInstant::Now() + TDuration::Seconds(5);
+        auto started = Executor->Execute(
+            [&]
+            {
+                auto result = Listener->StartEndpoint(request, Volume, Session);
+                // Let the wrapper unlink itself before the first stats signal.
+                while (script.Exists() && TInstant::Now() < deadline) {
+                    Sleep(TDuration::MilliSeconds(1));
+                }
+                return result;
+            });
+        const auto& error = started.GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+
+        while (!HasError(Listener->RefreshEndpoint(SocketPath, Volume)) &&
+               TInstant::Now() < deadline)
+        {
+            Sleep(TDuration::MilliSeconds(1));
+        }
+
+        const auto stopped = Listener->StopEndpoint(SocketPath).GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            MAKE_SYSTEM_ERROR(ENOENT),
+            stopped.GetCode(),
+            stopped);
+    }
+
+    Y_UNIT_TEST_F(ShouldReapChildOnCgroupError, TFixture)
+    {
+        TTempDir cgroup;
+        const auto procs = cgroup.Path() / "cgroup.procs";
+        procs.Touch();
+
+        Listener = CreateProcessListener("/bin/true");
+
+        auto request = CreateDefaultStartEndpointRequest();
+        request.ClearClientCGroups();
+        request.AddClientCGroups(cgroup.Name());
+        request.AddClientCGroups((cgroup.Path() / "missing").GetPath());
+
+        const auto error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
+
+        const auto pid = FromString<pid_t>(TFileInput(procs).ReadLine());
+        const auto waited = ::waitpid(pid, nullptr, WNOHANG);
+        const int waitError = errno;
+        UNIT_ASSERT_VALUES_EQUAL(-1, waited);
+        UNIT_ASSERT_VALUES_EQUAL(ECHILD, waitError);
+    }
+
     Y_UNIT_TEST_F(ShouldStartAioExternalEndpoint, TFixture)
     {
         UNIT_ASSERT_VALUES_EQUAL(0, History.size());

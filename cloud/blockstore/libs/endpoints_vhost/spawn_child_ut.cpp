@@ -2,9 +2,22 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/folder/path.h>
+#include <util/generic/maybe.h>
+#include <util/generic/scope.h>
 #include <util/generic/string.h>
 #include <util/stream/file.h>
+#include <util/system/env.h>
 #include <util/system/file.h>
+#include <util/system/tempfile.h>
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <thread>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -17,6 +30,11 @@ TString ReadAll(TFileHandle& handle)
     return TUnbufferedFileInput(TFile(handle.Release())).ReadAll();
 }
 
+bool IsNotFound(const TServiceError& error)
+{
+    return error.GetCode() == MAKE_SYSTEM_ERROR(ENOENT);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 }   // namespace
@@ -25,34 +43,91 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 {
     Y_UNIT_TEST(ShouldSpawnProcessAndPassArgs)
     {
-        auto child = SpawnChild("/bin/echo", {"arg1", "arg2"});
+        auto child = SpawnChild(
+            "/bin/sh",
+            {"-c", R"(printf '%s' "$1" && printf '%s' "$2" >&2)", "sh", "a b", "err"});
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
 
-        UNIT_ASSERT_VALUES_EQUAL("arg1 arg2\n", ReadAll(child.StdOut));
-        UNIT_ASSERT_VALUES_EQUAL(TString {}, ReadAll(child.StdErr));
+        UNIT_ASSERT_VALUES_EQUAL("a b", ReadAll(child.StdOut));
+        UNIT_ASSERT_VALUES_EQUAL("err", ReadAll(child.StdErr));
     }
 
     Y_UNIT_TEST(ShouldResolveBinaryPathThroughPath)
     {
-        auto child = SpawnChild("echo", {"arg1"});
+        TTempFile script(MakeTempName(".", "spawn-child-"));
+        const auto name = TFsPath(script.Name()).Basename();
+
+        {
+            TUnbufferedFileOutput out(script.Name());
+            out << "#!/bin/sh\nprintf ok\n";
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.Name().c_str(), 0700));
+
+        const auto oldPath = TryGetEnv("PATH");
+        Y_DEFER {
+            if (oldPath) {
+                ::setenv("PATH", oldPath->c_str(), 1);
+            } else {
+                ::unsetenv("PATH");
+            }
+        };
+
+        // PATH does not contain the current directory.
+        SetEnv("PATH", "/nonexistent");
+        UNIT_ASSERT_EXCEPTION_SATISFIES(
+            SpawnChild(name, {}),
+            TServiceError,
+            IsNotFound);
+
+        auto child = SpawnChild(script.Name(), {});
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL("ok", ReadAll(child.StdOut));
 
-        UNIT_ASSERT_VALUES_EQUAL("arg1\n", ReadAll(child.StdOut));
+        // PATH contains the current directory.
+        SetEnv("PATH", ".");
+        auto pathChild = SpawnChild(name, {});
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, pathChild.Wait().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL("ok", ReadAll(pathChild.StdOut));
     }
 
-    Y_UNIT_TEST(ShouldExitWith127WhenExecFails)
+    Y_UNIT_TEST(ShouldThrowWhenExecFails)
     {
-        auto child = SpawnChild("/nonexistent/binary", {});
+        UNIT_ASSERT_EXCEPTION_SATISFIES(
+            SpawnChild("/nonexistent/binary", {}),
+            TServiceError,
+            IsNotFound);
+    }
 
+    Y_UNIT_TEST(ShouldClearPidIfChildWasAlreadyReaped)
+    {
+        auto child = SpawnChild("/bin/true", {});
+        const pid_t pid = child.GetPid();
+        pid_t waited = 0;
+        do {
+            waited = ::waitpid(pid, nullptr, 0);
+        } while (waited == -1 && errno == EINTR);
+
+        UNIT_ASSERT_VALUES_EQUAL(pid, waited);
         UNIT_ASSERT_VALUES_EQUAL(
-            MAKE_SYSTEM_ERROR(127),
+            MAKE_SYSTEM_ERROR(ECHILD),
             child.Wait().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, child.GetPid());
+        UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, child.Wait().GetCode());
+    }
 
-        const TString err = ReadAll(child.StdErr);
-        UNIT_ASSERT_STRING_CONTAINS(err, "\"priority\":3");
-        UNIT_ASSERT_STRING_CONTAINS(err, "Process was not created: errno=");
+    Y_UNIT_TEST(ShouldKillChildWhileWaiting)
+    {
+        auto child = SpawnChild("/bin/sleep", {"5"});
+        std::thread stopper([&] { child.Kill(); });
+        const auto result = child.Wait();
+        stopper.join();
+
+        UNIT_ASSERT_VALUES_EQUAL(MAKE_SYSTEM_ERROR(SIGKILL), result.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, child.GetPid());
+        UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, child.Wait().GetCode());
     }
 }
 
