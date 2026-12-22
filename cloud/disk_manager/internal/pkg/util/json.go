@@ -27,6 +27,8 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 var requestProtoByTaskType = map[string]func() proto.Message{
+	"dataplane.CopyBackupChunksToNormalS3":    func() proto.Message { return &dataplane_protos.CopyBackupChunksToNormalS3Request{} },
+	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message { return &dataplane_protos.RestoreBackupChunksToNormalS3Request{} },
 	"images.ExportImage": func() proto.Message {
 		return &api.ExportImageRequest{}
 	},
@@ -103,6 +105,8 @@ var requestProtoByTaskType = map[string]func() proto.Message{
 }
 
 var stateProtoByTaskType = map[string]func() proto.Message{
+	"dataplane.CopyBackupChunksToNormalS3":    func() proto.Message { return &dataplane_protos.CopyBackupChunksToNormalS3TaskState{} },
+	"dataplane.RestoreBackupChunksToNormalS3": func() proto.Message { return &dataplane_protos.RestoreBackupChunksToNormalS3TaskState{} },
 	"dataplane.RestoreSnapshotsDataplaneData": func() proto.Message { return &dataplane_protos.RestoreSnapshotsDataplaneDataTaskState{} },
 	"images.ExportImage": func() proto.Message {
 		return &images_protos.ExportImageTaskState{}

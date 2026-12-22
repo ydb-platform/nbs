@@ -26,8 +26,9 @@ func (c *S3Client) ListObjectKeys(
 	defer c.metrics.StatCall(ctx, "ListObjectsV2", bucket, prefix)(&err)
 
 	input := &aws_s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-		Prefix: aws.String(prefix),
+		Bucket:  aws.String(bucket),
+		Prefix:  aws.String(prefix),
+		MaxKeys: aws.Int64(int64(c.listObjectsMaxKeys)),
 	}
 	if token != "" {
 		input.ContinuationToken = aws.String(token)

@@ -95,6 +95,23 @@ func initDataplane(
 		}
 	}
 
+	copyConfig := dataplaneConfig.GetBackupChunksCopyConfig()
+	if err := dataplane.RegisterBackupChunksCopy(
+		taskRegistry,
+		snapshot_storage.NewBackupChunksCopyStorage(
+			dataplaneConfig.GetSnapshotConfig(), snapshotDB, s3,
+			copyConfig.GetTemporaryTablesFolder(),
+		),
+		dataplane.NewRecoveryBackupFactory(mon.NewRegistry("copy_backup_s3"), creds),
+		taskScheduler,
+		int(copyConfig.GetBatchSize()),
+		int(copyConfig.GetInflightLimit()),
+		int(copyConfig.GetIoDepth()),
+		mon.NewRegistry("backup_chunks_copy"),
+	); err != nil {
+		return err
+	}
+
 	if err := initSnapshotRecovery(
 		dataplaneConfig,
 		mon,
