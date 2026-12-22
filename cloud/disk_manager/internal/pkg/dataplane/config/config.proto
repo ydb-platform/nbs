@@ -85,4 +85,5 @@ message DataplaneConfig {
     optional bool UseLowPriorityBlobStorageReadsForSnapshots = 31 [default = false];
     optional backup.SnapshotStorageBackupConfig RestoreBackupConfig = 33;
     optional uint32 RestoreSnapshotDataBatchSize = 34 [default = 1000];
+    optional uint32 RestoreSnapshotsDataplaneDataInflightLimit = 35 [default = 10];
 }
