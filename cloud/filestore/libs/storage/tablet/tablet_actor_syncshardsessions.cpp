@@ -92,8 +92,8 @@ private:
         std::unique_ptr<TRequest> request);
 
     void StartWait(const TActorContext& ctx, EWait wait);
-    // false: the wait for the response with this cookie is finished
-    bool IsWaitedFor(ui64 cookie) const;
+    // The cookie of a response tells its wait: false if that wait is finished.
+    bool IsWaitInProgress(ui64 cookie) const;
     static ui32 GetShardIdx(ui64 cookie);
     void HandleWakeup(
         const TEvents::TEvWakeup::TPtr& ev,
@@ -175,7 +175,7 @@ void TBatchedSyncShardSessionsActor::StartWait(
     }
 }
 
-bool TBatchedSyncShardSessionsActor::IsWaitedFor(ui64 cookie) const
+bool TBatchedSyncShardSessionsActor::IsWaitInProgress(ui64 cookie) const
 {
     return (cookie >> 32) == WaitNo;
 }
@@ -260,7 +260,7 @@ void TBatchedSyncShardSessionsActor::HandleDescribeSessionsResponse(
     const TEvIndexTablet::TEvDescribeSessionsResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    if (!IsWaitedFor(ev->Cookie)) {
+    if (!IsWaitInProgress(ev->Cookie)) {
         return;
     }
 
@@ -358,7 +358,7 @@ void TBatchedSyncShardSessionsActor::HandleSyncShardSessionsResponse(
     const TEvIndexTablet::TEvSyncShardSessionsResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    if (!IsWaitedFor(ev->Cookie)) {
+    if (!IsWaitInProgress(ev->Cookie)) {
         return;
     }
 
