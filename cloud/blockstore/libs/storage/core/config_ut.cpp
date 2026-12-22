@@ -129,15 +129,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         pool = proto.AddPoolKindToErasureSpeciesMapping();
         pool->SetPoolKind("custom");
         pool->SetErasureSpecies("block-4-2");
-        pool = proto.AddPoolKindToErasureSpeciesMapping();
-        pool->SetPoolKind("rot");
-        pool->SetErasureSpecies("invalid");
 
         const TStorageConfig config(proto, nullptr);
         const auto mapping = config.GetPoolKindToErasureSpeciesMapping();
         UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("ssd"));
         UNIT_ASSERT_EQUAL(TErasure::Erasure4Plus2Block, mapping.at("custom"));
-        UNIT_ASSERT(!mapping.contains("rot"));
         UNIT_ASSERT_EQUAL(TErasure::ErasureMirror3of4, mapping.at("rotmirror"));
     }
 

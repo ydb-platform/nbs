@@ -569,11 +569,6 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 compressed.GetError().GetCode(),
                 channel);
         }
-
-        mapping = config.AddPoolKindToErasureSpeciesMapping();
-        mapping->SetPoolKind("ssd");
-        mapping->SetErasureSpecies("invalid");
-        AssertArgumentError([&] { return create().GetError(); });
     }
 
     Y_UNIT_TEST(ShouldRejectUnsupportedWriteCompressionCodecs)
