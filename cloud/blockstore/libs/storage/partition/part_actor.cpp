@@ -116,7 +116,8 @@ TPartitionActor::TPartitionActor(
             *Config,
             PartitionConfig,
             NKikimr::TDiskBlob::GetBlobHeaderSize(
-                NKikimr::EBlobHeaderMode::OLD_HEADER));
+                NKikimr::EBlobHeaderMode::OLD_HEADER),
+            SharedState->GetPartCounters());
         if (HasError(compressor.GetError())) {
             ReportInvalidBlobCompressionSettings(
                 FormatError(compressor.GetError()),

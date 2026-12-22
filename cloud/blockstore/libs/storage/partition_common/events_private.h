@@ -48,6 +48,12 @@ enum class EErrorSource
     BlobStorage,
 };
 
+struct TBlobReadStats
+{
+    ui64 RequestedBytes = 0;
+    ui64 DecompressionCpuTimeUs;
+};
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TEvPartitionCommonPrivate
@@ -160,6 +166,7 @@ struct TEvPartitionCommonPrivate
     {
         NKikimr::TLogoBlobID BlobId;
         ui32 BytesCount = 0;
+        std::optional<TBlobReadStats> ReadStats;
         TDuration RequestTime;
         ui32 GroupId = 0;
         bool DeadlineSeen = false;

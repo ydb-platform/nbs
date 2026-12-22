@@ -99,6 +99,41 @@ The chunk size can't be too small, because this will increase the index size and
 
 ```T = latency + RequestSize / Bandwidth```
 
+### Compression metrics
+
+The partition reports cumulative counters for merged writes, compaction and blob reads.
+To calculate read amplification, sum the counter deltas over the same interval
+and skip intervals with no requested bytes.
+
+| Metric | Calculation |
+| --- | --- |
+| Blob read amplification | `ReadBlob.RequestBytes / RequestedBytes` |
+| Compression time for accepted blobs, in microseconds | `CompressionAcceptedCpuTimeUs` |
+| Compression time for policy-rejected blobs, in microseconds | `CompressionRejectedCpuTimeUs` |
+| Decompression time for reads, in microseconds | `DecompressionCpuTimeUs` |
+
+The timing counters convert elapsed cycles to microseconds and can include time
+when the thread was descheduled. Sum the two compression counters for total
+compression time. Both include input preparation, optional checksums, chunk
+compression and the policy decision. Attempts that fail compression or metadata
+validation contribute no time.
+The sampled estimates `CompressedBytesWritten` and `UncompressedBytesWritten`
+remain independent.
+
+`ReadBlob.RequestBytes` is the `RequestBytes` counter in the `request=ReadBlob`
+group. It counts bytes requested from BlobStorage, including failed queries.
+`RequestedBytes` counts logical bytes from successful reads and excludes blocks
+replaced with repair markers. Failures and repairs can therefore increase the ratio.
+
+Successful reads of uncompressed blocks contribute equally to both counters.
+Reading even one block from a compressed chunk requires the entire chunk, so
+the ratio can fall below or rise above one.
+
+`DecompressionCpuTimeUs` measures time inside `DecompressBlob` for
+successful reads with compression metadata. It includes copying blocks and
+computing requested checksums. Waiting for BlobStorage, reading plain blobs
+and filling repair markers contribute no time.
+
 ### Incompressible data
 
 We can keep some blobs compressed and others uncompressed. If a blob is not compressible, we discard the compression result and keep the original blob. We can use different metrics for this: look at the difference in blob sizes or keep a blob compressed if it fits into a smaller huge slot after compression.

@@ -7,9 +7,11 @@
 #include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
 
+#include <util/datetime/cputimer.h>
 #include <util/generic/ptr.h>
 #include <util/string/builder.h>
 #include <util/string/join.h>
+#include <util/system/datetime.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -173,6 +175,9 @@ void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
         requestQueries[i] = query;
         BytesCount += query.Size;
     }
+    ReadStats = {
+        .RequestedBytes = Request->BlobOffsets.size() * BlockSize,
+        .DecompressionCpuTimeUs = 0};
 
     auto request = std::make_unique<TEvBlobStorage::TEvGet>(
         requestQueries,
@@ -208,6 +213,9 @@ void TReadBlobActor::NotifyCompleted(
 
     request->BlobId = Request->BlobId;
     request->BytesCount = BytesCount;
+    if (!HasError(response.GetError())) {
+        request->ReadStats = ReadStats;
+    }
     request->RequestTime = ResponseReceived - RequestSent;
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
@@ -274,7 +282,7 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
     const NKikimr::TEvBlobStorage::TEvGetResult* msg,
     const TSgList& sglist,
     const NActors::TActorContext& ctx,
-    TDataThatCanBeProcessed* dataThatCanBeProcessed) const
+    TDataThatCanBeProcessed* dataThatCanBeProcessed)
 {
     if (StorageAccessMode != EStorageAccessMode::Repair) {
         return false;
@@ -370,13 +378,16 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
         }
     }
 
+    // Exclude repair markers from the logical byte count.
+    ReadStats.RequestedBytes =
+        dataThatCanBeProcessed->BlockOffsets.size() * BlockSize;
     return true;
 }
 
 TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     std::span<const TEvBlobStorage::TEvGetResult::TResponse> responses,
     std::span<const TBlockDataRef> sglist,
-    TValidatedBlobRead& compressedBlobRead) const
+    const TValidatedBlobRead& compressedBlobRead)
 {
     TRope data;
     for (const auto& response: responses) {
@@ -385,6 +396,7 @@ TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     }
 
     TVector<ui32> blockChecksums;
+    const ui64 startCycles = GetCycleCount();
     const auto error = DecompressBlob(
         compressedBlobRead,
         data,
@@ -392,6 +404,10 @@ TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
         ShouldCalculateChecksums ? &blockChecksums : nullptr);
     if (HasError(error)) {
         return error;
+    }
+    if (!sglist.empty()) {
+        ReadStats.DecompressionCpuTimeUs =
+            CyclesToDurationSafe(GetCycleCount() - startCycles).MicroSeconds();
     }
 
     return std::move(blockChecksums);

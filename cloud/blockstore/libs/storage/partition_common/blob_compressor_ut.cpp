@@ -80,7 +80,8 @@ TResultOrError<TBlobCompressorPtr> CreateTestCompressor(
         options.Codec,
         TStorageConfig(std::move(config), nullptr),
         partition,
-        BlobHeaderSize);
+        BlobHeaderSize,
+        std::make_shared<TThreadSafePartCounters>());
 }
 
 TResultOrError<TCompressedBlob> CompressBlobForTest(
@@ -534,7 +535,8 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
                 TStorageConfig(config, nullptr),
                 partition,
-                BlobHeaderSize);
+                BlobHeaderSize,
+                std::make_shared<TThreadSafePartCounters>());
         };
         AssertArgumentError([&] { return create().GetError(); });
 
