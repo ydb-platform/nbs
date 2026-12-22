@@ -21,6 +21,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
@@ -90,6 +92,18 @@ func initDataplane(
 		if err != nil {
 			return err
 		}
+
+		// When snapshot is deleting during migration in the source storage,
+		// it is marked deleting in the destination storage as well.
+		// To prevent conflicts of snapshot collection tasks;
+		// (e.g. a snapshot is deleted by collect snapshots in source thus
+		// due to the task idempotency is not deleted in dst storage),
+		// we disable snapshot collection during the migration.
+		logging.Info(
+			ctx,
+			"Migration is configured: snapshot collection is disabled",
+		)
+		disableSnapshotCollection(config.GetTasksConfig())
 	}
 
 	return dataplane.RegisterForExecution(
@@ -109,6 +123,14 @@ func initDataplane(
 		useS3InSnapshotMigration,
 		backupS3,
 	)
+}
+
+func disableSnapshotCollection(tasksConfig *tasks_config.TasksConfig) {
+	if tasksConfig.InflightTaskPerNodeLimits == nil {
+		tasksConfig.InflightTaskPerNodeLimits = make(map[string]int64)
+	}
+
+	tasksConfig.InflightTaskPerNodeLimits["dataplane.CollectSnapshots"] = 0
 }
 
 func initFilesystemDataplane(

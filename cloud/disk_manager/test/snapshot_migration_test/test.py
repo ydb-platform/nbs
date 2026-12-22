@@ -54,7 +54,6 @@ class _MigrationTestSetup:
         use_s3_as_dst: bool,
         migrating_snapshots_inflight_limit: int,
         with_nemesis: bool = False,
-        collect_snapshots_before_switch: bool = False,
     ):
         self.use_s3_as_src = use_s3_as_src
         self.use_s3_as_dst = use_s3_as_dst
@@ -153,8 +152,6 @@ class _MigrationTestSetup:
             migration_dst_s3_port=self.dst_s3.port if self.dst_s3 is not None else None,
             migration_dst_s3_credentials_file=str(self.s3_credentials_file) if self.s3_credentials_file is not None else None,
             migrating_snapshots_inflight_limit=migrating_snapshots_inflight_limit,
-            # Snapshot collection is stopped until the switch to the new database.
-            snapshot_collection_timeout="1s" if collect_snapshots_before_switch else "8760h",
         )
 
         self.initial_cpl_disk_manager.start()
@@ -419,6 +416,14 @@ class _MigrationTestSetup:
             restored_disk_id = f"restored_{snapshot_id}"
             self.create_disk_from_snapshot(snapshot_id, restored_disk_id, size)
             assert self.checksum_disk(restored_disk_id) == checksum
+
+    def check_snapshot_collection_is_not_running(self):
+        stdout = self.admin("tasks", "list", "running")
+        for line in stdout.splitlines():
+            if line == "":
+                continue
+            task = json.loads(line)
+            assert task["task_type"] != "dataplane.CollectSnapshots", task
 
     def check_snapshot_is_collected_after_switch(self, snapshot_id: str):
         port = self.secondary_ydb.mon_port
@@ -946,7 +951,7 @@ def test_disk_manager_snapshot_database_migration_with_incremental_snapshot(
         ("child_snapshot", False, True),
     ],
 )
-def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_before_migration(
+def test_disk_manager_snapshot_database_migration_with_snapshot_deleting_before_migration(
     deleted_snapshot_id,
     use_s3_as_src,
     use_s3_as_dst,
@@ -955,7 +960,6 @@ def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_before_m
         use_s3_as_src=use_s3_as_src,
         use_s3_as_dst=use_s3_as_dst,
         migrating_snapshots_inflight_limit=5,
-        collect_snapshots_before_switch=True,
     ) as setup:
         disk_size = 16 * 1024 * 1024
         disk_id = "disk"
@@ -992,17 +996,18 @@ def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_before_m
         setup.delete_snapshot(deleted_snapshot_id)
         del checksums_by_snapshot_id[deleted_snapshot_id]
         del source_base_snapshot_ids[deleted_snapshot_id]
-        deadline = time.monotonic() + 360
-        while True:
-            source_entries = {
-                entry["id"]: entry
-                for entry in setup.get_snapshot_database_entries(setup.ydb.mon_port)
-            }
-            if deleted_snapshot_id not in source_entries:
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Timed out waiting for snapshot data collection")
-            time.sleep(1)
+        # Snapshots are not collected once the migration is configured: the
+        # deleted snapshot stays in the source database as deleting.
+        setup.wait_for_snapshot_status(
+            setup.ydb.mon_port,
+            deleted_snapshot_id,
+            _SNAPSHOT_STATUS_DELETING,
+        )
+        source_entries = {
+            entry["id"]: entry
+            for entry in setup.get_snapshot_database_entries(setup.ydb.mon_port)
+            if entry["id"] != deleted_snapshot_id
+        }
 
         # The surviving snapshots keep their bases: a child of the deleted
         # snapshot still refers to it.
@@ -1389,6 +1394,7 @@ def test_disk_manager_snapshot_database_migration_with_snapshots_deleted_during_
             setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
         setup.wait_for_dpl_metric_equals(0)
         setup.check_task_is_not_ended(task_id)
+        setup.check_snapshot_collection_is_not_running()
 
         for snapshot_id in deleted_snapshot_ids:
             setup.wait_for(
