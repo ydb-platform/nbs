@@ -22,6 +22,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
@@ -98,6 +99,10 @@ func initDataplane(
 		// (e.g. a snapshot is deleted by collect snapshots in source thus
 		// due to the task idempotency is not deleted in dst storage),
 		// we disable snapshot collection during the migration.
+		logging.Info(
+			ctx,
+			"Migration is configured: snapshot collection is disabled",
+		)
 		disableSnapshotCollection(config.GetTasksConfig())
 	}
 

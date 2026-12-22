@@ -951,7 +951,7 @@ def test_disk_manager_snapshot_database_migration_with_incremental_snapshot(
         ("child_snapshot", False, True),
     ],
 )
-def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_before_migration(
+def test_disk_manager_snapshot_database_migration_with_snapshot_deleting_before_migration(
     deleted_snapshot_id,
     use_s3_as_src,
     use_s3_as_dst,
