@@ -3,6 +3,8 @@ import os
 import subprocess
 import yatest.common
 
+from yatest.common.network import PortManager
+
 
 def test_ignore_unknown_conf_params():
 
@@ -18,29 +20,35 @@ def test_ignore_unknown_conf_params():
 
     WAIT_TIMEOUT = 100
 
-    # use most simple 'ping' commant, wich parses --config file and can be run
-    # without additional environment preparations
-    args = [BINARY_PATH] + [
-        "ping",
-        "--config", CONF,
-        "--timeout", "1",
-        "--skip-cert-verification"]
+    with PortManager() as port_manager:
+        # Nothing must listen on the port, so 'ping' fails by --timeout.
+        # A fixed port from the config may be taken by another test.
+        unused_port = port_manager.get_port()
 
-    logging.info(f"""run: {args}""")
+        # Use the simple 'ping' command. It parses the --config file and can
+        # run without any server
+        args = [BINARY_PATH] + [
+            "ping",
+            "--config", CONF,
+            "--port", str(unused_port),
+            "--timeout", "1",
+            "--skip-cert-verification"]
 
-    process = subprocess.Popen(
-        args,
-        stdin=None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE)
+        logging.info(f"""run: {args}""")
 
-    try:
-        outs, errs = process.communicate(timeout=WAIT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        assert False, "blockstore-client reasonable timeout expired"
+        process = subprocess.Popen(
+            args,
+            stdin=None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
 
-    # - yexception is thrown by protobuf parser ang logged in case of unknown
+        try:
+            outs, errs = process.communicate(timeout=WAIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            assert False, "blockstore-client reasonable timeout expired"
+
+    # - yexception is thrown by protobuf parser and logged in case of unknown
     #   params found
     # - E_CANCELLED logged expected in case of correct config and exit by
     #   --timeout option
