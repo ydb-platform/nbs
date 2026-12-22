@@ -23,7 +23,7 @@ type stateTransition struct {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (s *storageYDB) getTaskID(
+func (s *storageYDB) reserveTaskID(
 	ctx context.Context,
 	session *persistence.Session,
 	state TaskState,
@@ -611,7 +611,7 @@ func (s *storageYDB) createTask(
 	// idempotency problem.
 	state.AccountID = ""
 
-	taskID, err := s.getTaskID(ctx, session, state)
+	taskID, err := s.reserveTaskID(ctx, session, state)
 	if err != nil {
 		return "", err
 	}

@@ -5610,7 +5610,7 @@ func TestStorageYDBCreateTaskWithDisabledSchedulingAndSavedTaskID(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			taskID, err = storage.(*storageYDB).getTaskID(ctx, session, task)
+			taskID, err = storage.(*storageYDB).reserveTaskID(ctx, session, task)
 			return err
 		},
 	)
