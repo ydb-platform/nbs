@@ -6,6 +6,13 @@ import pytest
 from . import helpers as h
 
 
+def test_convert_size_uses_binary_units():
+    assert h.convert_size(0) == "0 B"
+    assert h.convert_size(1536) == "1.5 KiB"
+    assert h.convert_size(512 * 1024**2) == "512.0 MiB"
+    assert h.convert_size(1024**3) == "1.0 GiB"
+
+
 def test_run_metadata_uses_environment_or_explicit_values(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
     monkeypatch.setenv("GITHUB_RUN_ID", "123")

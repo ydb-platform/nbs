@@ -8,13 +8,16 @@ import argparse
 import json
 from urllib.parse import unquote_plus
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from jinja2 import Environment, FileSystemLoader
 from datetime import datetime, timedelta, timezone
 
 try:
     from .helpers import convert_size, parse_s3_path, set_logging_level, ttl_to_seconds
+    from .storage_report import add_run_usage, publish_storage_report
 except ImportError:
     from helpers import convert_size, parse_s3_path, set_logging_level, ttl_to_seconds
+    from storage_report import add_run_usage, publish_storage_report
 
 FORCE_TEXT_PLAIN_PATTERNS = (
     r".*stdout.*",
@@ -31,14 +34,11 @@ FORCE_TEXT_PLAIN_PATTERNS = (
 
 def list_files(client, bucket, prefix):
     paginator = client.get_paginator("list_objects_v2")
+    dirs, objects = [], []
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix, Delimiter="/"):
-        dirs = page.get("CommonPrefixes", [])
-        files = [
-            content
-            for content in page.get("Contents", [])
-            if not content["Key"].endswith("/")
-        ]
-        return dirs, files
+        dirs.extend(page.get("CommonPrefixes", []))
+        objects.extend(page.get("Contents", []))
+    return dirs, objects
 
 
 def list_files_for_deletion(s3, bucket, prefix, ttl_config, now):
@@ -208,9 +208,18 @@ def upload_index_html(s3, bucket, prefix, html_content):
 
 
 def process_directory(
-    s3, bucket, prefix, website_suffix, ttl_config, now, apply_changes
+    s3,
+    bucket,
+    prefix,
+    website_suffix,
+    ttl_config,
+    now,
+    apply_changes,
+    *,
+    collect_usage=False,
 ):
-    dirs, files = list_files(s3, bucket, prefix)
+    dirs, objects = list_files(s3, bucket, prefix)
+    files = [obj for obj in objects if not obj["Key"].endswith("/")]
 
     for f in files:
         key = f["Key"]
@@ -242,7 +251,7 @@ def process_directory(
             upload_index_html(s3, bucket, prefix, html_content)
         else:
             logging.info(f"Dry-run: Would upload index.html to {bucket}/{prefix}")
-    return [d["Prefix"] for d in dirs]
+    return [d["Prefix"] for d in dirs], objects if collect_usage else []
 
 
 def batch_delete_files(s3, bucket, files_to_delete, batch_size, apply_changes):
@@ -273,6 +282,9 @@ def main(
     generate_indexes,
     batch_size,
     apply_changes,
+    *,
+    generate_storage_report=False,
+    storage_report_destination=None,
 ):
     if remove_expired:
         files_for_deletion = []
@@ -309,42 +321,48 @@ def main(
             s3, bucket_name, files_for_deletion, batch_size, apply_changes
         )
 
+    artifact_usage = {} if generate_indexes and generate_storage_report else None
     if generate_indexes:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    process_directory,
-                    s3,
-                    bucket_name,
-                    base_prefix,
-                    website_suffix,
-                    ttl_config,
-                    now,
-                    apply_changes,
-                )
-            }
+            index_directory = partial(
+                process_directory,
+                s3,
+                bucket_name,
+                website_suffix=website_suffix,
+                ttl_config=ttl_config,
+                now=now,
+                apply_changes=apply_changes,
+                collect_usage=generate_storage_report,
+            )
+            futures = {executor.submit(index_directory, base_prefix)}
             while futures:
                 done, futures = futures, set()
                 for future in done:
-                    new_prefixes = future.result()
-                    for new_prefix in new_prefixes:
-                        futures.add(
-                            executor.submit(
-                                process_directory,
-                                s3,
-                                bucket_name,
-                                new_prefix,
-                                website_suffix,
-                                ttl_config,
-                                now,
-                                apply_changes,
-                            )
+                    new_prefixes, objects = future.result()
+                    if artifact_usage is not None:
+                        add_run_usage(
+                            artifact_usage, base_prefix, objects, exclude_indexes=True
                         )
+                    futures.update(
+                        executor.submit(index_directory, prefix)
+                        for prefix in new_prefixes
+                    )
+
+    if generate_storage_report:
+        return publish_storage_report(
+            s3,
+            bucket_name,
+            base_prefix.rstrip("/"),
+            website_suffix,
+            os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
+            destination=storage_report_destination if apply_changes else None,
+            artifact_usage=artifact_usage,
+        )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Update S3 object lifecycle based on TTL."
+        description="Update S3 indexes, expire objects, and report storage usage."
     )
     parser.add_argument("s3_path", help="S3 path in the format s3://bucket/prefix")
     parser.add_argument(
@@ -378,6 +396,16 @@ if __name__ == "__main__":
         help="Generate index.html files for directories",
         default=False,
     )
+    parser.add_argument(
+        "--generate-storage-report",
+        action="store_true",
+        help="Write the top 10 runs by storage usage as HTML to stdout or the S3 destination",
+    )
+    parser.add_argument(
+        "--storage-report-s3-path",
+        metavar="S3_URI",
+        help="Destination S3 object URI for the report when using --apply",
+    )
 
     parser.add_argument(
         "--batch-size", type=int, default=32, help="Batch size for deletion"
@@ -393,6 +421,25 @@ if __name__ == "__main__":
     args = parser.parse_args()
     set_logging_level(args.verbose)
     bucket_name, base_prefix = parse_s3_path(args.s3_path)
+    if args.generate_storage_report:
+        repository = base_prefix.rstrip("/")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+            parser.error("--generate-storage-report requires s3://bucket/owner/repo/")
+        base_prefix = repository + "/"
+
+    storage_report_destination = None
+    if args.storage_report_s3_path is not None:
+        if not args.generate_storage_report:
+            parser.error("--storage-report-s3-path requires --generate-storage-report")
+        try:
+            storage_report_destination = parse_s3_path(args.storage_report_s3_path)
+        except ValueError as error:
+            parser.error(str(error))
+        _, key = storage_report_destination
+        if not key or key.endswith("/"):
+            parser.error(
+                "--storage-report-s3-path must name an S3 object (s3://bucket/key)"
+            )
 
     s3 = boto3.client("s3")
     now = datetime.now(timezone.utc)
@@ -427,7 +474,7 @@ if __name__ == "__main__":
     logging.info(
         f"TTL configuration: \n{json.dumps(ttl_config_converted, indent=True)}"
     )
-    main(
+    report = main(
         s3,
         bucket_name,
         base_prefix,
@@ -439,4 +486,8 @@ if __name__ == "__main__":
         args.generate_indexes,
         args.batch_size,
         args.apply,
+        generate_storage_report=args.generate_storage_report,
+        storage_report_destination=storage_report_destination,
     )
+    if report is not None:
+        print(report)
