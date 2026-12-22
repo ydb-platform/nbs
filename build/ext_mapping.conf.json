@@ -31,7 +31,9 @@
         "976687783": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/minidump-2-core",
         "8929784902": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/test/replay/fstest.log",
         "8929803911": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/test/replay/jpeg.log",
-        "8929814009": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/test/replay/sqlite.log"
+        "8929814009": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/test/replay/sqlite.log",
+        "8929814010": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/ydbd-25.2.1.26.8-stream-nb-25-2-x86_64.tar.gz",
+        "8929814011": "https://storage.eu-north2.nebius.cloud/nbs-oss-resources/ydbd-25.2.1.26.8-stream-nb-25-2-aarch64.tar.gz"
     },
     "resources_descriptions": {
         "4081472014": "cloud/blockstore/tests/loadtest/selftest",
@@ -61,7 +63,9 @@
         "976687783": "minidump-2-core binary",
         "8929784902": "test data: filesystem profile log obtained by running https://github.com/zfsonlinux/fstest",
         "8929803911": "test data: filesystem profile log obtained by building and running tests https://github.com/libjpeg-turbo/libjpeg-turbo.git",
-        "8929814009": "test data: filesystem profile log obtained by building and running tests https://github.com/sqlite/sqlite.git"
+        "8929814009": "test data: filesystem profile log obtained by building and running tests https://github.com/sqlite/sqlite.git",
+        "8929814010": "cloud/storage/core/tools/testing/ydb/bin - ydbd 25.2 amd64",
+        "8929814011": "cloud/storage/core/tools/testing/ydb/bin - ydbd 25.2 arm64"
     },
     "tasks": {}
 }

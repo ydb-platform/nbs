@@ -2,14 +2,14 @@ PACKAGE()
 
 IF(ARCH_X86_64)
     FROM_SANDBOX(
-        12345567801
+        8929814010
         AUTOUPDATED ydbd
         EXECUTABLE
         OUT ydbd
     )
 ELSEIF (ARCH_ARM64)
     FROM_SANDBOX(
-        12345567802
+        8929814011
         AUTOUPDATED ydbd
         EXECUTABLE
         OUT ydbd
