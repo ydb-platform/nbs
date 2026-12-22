@@ -498,7 +498,7 @@ public:
     bool GetPermanentReadWriteDataActorsEnabled() const;
 
     bool GetLazyShardSessionsEnabled() const;
-    ui32 GetMaxShardSessionsSyncInflight() const;
+    ui32 GetSyncShardSessionsBatchSize() const;
     TDuration GetSyncShardSessionsBatchTimeout() const;
 };
 

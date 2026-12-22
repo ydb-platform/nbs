@@ -1281,7 +1281,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     {
         config.SetLazyShardSessionsEnabled(true);
         // the shards are processed one by one
-        config.SetMaxShardSessionsSyncInflight(1);
+        config.SetSyncShardSessionsBatchSize(1);
 
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
@@ -1459,7 +1459,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     {
         config.SetLazyShardSessionsEnabled(true);
         // a batch of the sync has one shard
-        config.SetMaxShardSessionsSyncInflight(1);
+        config.SetSyncShardSessionsBatchSize(1);
 
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
@@ -1549,7 +1549,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     {
         config.SetLazyShardSessionsEnabled(true);
         // a batch of the sync has one shard
-        config.SetMaxShardSessionsSyncInflight(1);
+        config.SetSyncShardSessionsBatchSize(1);
         config.SetSyncShardSessionsBatchTimeout(
             TDuration::Seconds(1).MilliSeconds());
 

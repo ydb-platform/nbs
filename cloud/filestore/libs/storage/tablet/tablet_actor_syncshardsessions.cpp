@@ -426,7 +426,7 @@ void TIndexTabletActor::StartBatchedSyncSessions(
         LogTag,
         ctx.SelfID,
         TVector<TString>(shardIds.begin(), shardIds.end()),
-        Config->GetMaxShardSessionsSyncInflight(),
+        Config->GetSyncShardSessionsBatchSize(),
         Config->GetSyncShardSessionsBatchTimeout(),
         std::move(requestInfo));
 
