@@ -377,7 +377,7 @@ private:
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
     // see tablet_actor_syncshardsessions.cpp
-    void StartBatchedSyncSessions(
+    void StartBatchedSyncShardSessions(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);

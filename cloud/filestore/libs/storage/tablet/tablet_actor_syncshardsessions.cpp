@@ -442,7 +442,7 @@ STFUNC(TBatchedSyncShardSessionsActor::StateWork)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TIndexTabletActor::StartBatchedSyncSessions(
+void TIndexTabletActor::StartBatchedSyncShardSessions(
     const TActorContext& ctx,
     TRequestInfoPtr requestInfo)
 {
