@@ -194,6 +194,10 @@ struct TVolumeInfo
         return SyncManuallyPreemptedVolumesRequired;
     }
 
+    bool CanDelayLocalMountOnStartup(
+        NProto::EVolumeBinding requestedBinding,
+        NProto::EPreemptionSource requestedSource) const;
+
 private:
     void UpdateSyncManuallyPreemptedVolumes(NProto::EPreemptionSource oldSource)
     {
