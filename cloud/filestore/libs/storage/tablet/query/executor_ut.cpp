@@ -7,6 +7,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/ylimits.h>
+#include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NStorage::NQuery {
 namespace {
@@ -39,7 +40,7 @@ struct TSchema: NKikimr::NIceDb::Schema
 
     struct Blobs: Table<10>
     {
-        struct Id: Column<1, NKikimr::NScheme::NTypeIds::Uint64>
+        struct Id: Column<1, NKikimr::NScheme::NTypeIds::Uint32>
         {
         };
 
@@ -160,6 +161,37 @@ struct TExecutorFixture
 
 Y_UNIT_TEST_SUITE(TQueryBinderTest)
 {
+    Y_UNIT_TEST(ShouldBindOnlyConsecutiveKeyEqualitiesRequiredByWhere)
+    {
+        struct TCase
+        {
+            TString Predicate;
+            size_t PrefixSize;
+        };
+
+        const TVector<TCase> cases = {
+            {"NodeId = 2", 1},
+            {"Name = 'beta' AND NodeId = 2", 2},
+            {"NodeId = 2 AND (Name = 'beta' OR Name = 'other')", 1},
+            {"NodeId = ChildId AND NodeId = 2", 1},
+            {"Name = 'beta'", 0},
+            {"NodeId > 2", 0},
+            {"NodeId IN {2, 3}", 0},
+            {"NodeId = ChildId", 0},
+            {"(NodeId = 2 AND Name = 'beta') OR ChildId = 3", 0},
+        };
+        for (const auto& test: cases) {
+            auto result =
+                BindQuery("SELECT Name FROM NodeRefs WHERE " + test.Predicate);
+            UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
+            const auto bound = result.ExtractResult();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.PrefixSize,
+                bound.KeyPrefix.Cells.size(),
+                test.Predicate);
+        }
+    }
+
     Y_UNIT_TEST(ShouldResolveProjectionAndPredicateColumns)
     {
         auto result = BindQuery(
@@ -177,12 +209,12 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
         UNIT_ASSERT_VALUES_EQUAL(2, bound.OutputPositions.size());
         UNIT_ASSERT_VALUES_EQUAL(0, bound.OutputPositions[0]);
         UNIT_ASSERT_VALUES_EQUAL(0, bound.OutputPositions[1]);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            bound.Columns.at("ChildId").IndexInReadColumnIds);
+        const auto* childId = bound.Columns.FindPtr("ChildId");
+        UNIT_ASSERT(childId);
+        UNIT_ASSERT_VALUES_EQUAL(1, childId->IndexInReadColumnIds);
         UNIT_ASSERT_VALUES_EQUAL(
             NKikimr::NScheme::NTypeIds::Uint64,
-            bound.Columns.at("ChildId").Type.GetTypeId());
+            childId->Type.GetTypeId());
         UNIT_ASSERT(bound.Query.Where);
         UNIT_ASSERT(bound.Query.Limit);
         UNIT_ASSERT_VALUES_EQUAL(0, *bound.Query.Limit);
@@ -199,15 +231,9 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
         const auto& node =
             std::get<TBinaryOperatorNode>(bound.Query.Where->Node);
         const auto& equal = std::get<TEqualPredicate>(node.Operator);
-        UNIT_ASSERT_VALUES_EQUAL(
-            bound.Columns.at("ChildId").IndexInReadColumnIds,
-            equal.IndexInReadColumnIds);
         UNIT_ASSERT_VALUES_EQUAL(1, equal.IndexInReadColumnIds);
 
         const auto& other = std::get<TColumnRef>(equal.Value);
-        UNIT_ASSERT_VALUES_EQUAL(
-            bound.Columns.at("NodeId").IndexInReadColumnIds,
-            other.IndexInReadColumnIds);
         UNIT_ASSERT_VALUES_EQUAL(2, other.IndexInReadColumnIds);
     }
 
@@ -264,12 +290,12 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
         UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
         const auto bound = result.ExtractResult();
         UNIT_ASSERT_VALUES_EQUAL(4, bound.ReadColumnIds.size());
-        UNIT_ASSERT_VALUES_EQUAL(
-            2,
-            bound.Columns.at("NodeId").IndexInReadColumnIds);
-        UNIT_ASSERT_VALUES_EQUAL(
-            3,
-            bound.Columns.at("Count").IndexInReadColumnIds);
+        const auto* nodeId = bound.Columns.FindPtr("NodeId");
+        const auto* count = bound.Columns.FindPtr("Count");
+        UNIT_ASSERT(nodeId);
+        UNIT_ASSERT(count);
+        UNIT_ASSERT_VALUES_EQUAL(2, nodeId->IndexInReadColumnIds);
+        UNIT_ASSERT_VALUES_EQUAL(3, count->IndexInReadColumnIds);
     }
 
     Y_UNIT_TEST(ShouldAllowProjectionOfTypesUnsupportedInPredicates)
@@ -281,9 +307,11 @@ Y_UNIT_TEST_SUITE(TQueryBinderTest)
         for (const auto& query: queries) {
             auto result = BindQuery(query);
             UNIT_ASSERT_C(!HasError(result.GetError()), result.GetError());
+            const auto* value = result.GetResult().Columns.FindPtr("Value");
+            UNIT_ASSERT(value);
             UNIT_ASSERT_VALUES_EQUAL(
                 NKikimr::NScheme::NTypeIds::Double,
-                result.GetResult().Columns.at("Value").Type.GetTypeId());
+                value->Type.GetTypeId());
         }
     }
 
@@ -328,8 +356,7 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
             db.Table<TTable>().Key(2).Update<TTable::Value>(1.5);
             fixture.DB.Commit(fixture.Stamp, true);
 
-            result = fixture.Run(
-                "SELECT Value FROM ExtraTypes WHERE Id >= 1");
+            result = fixture.Run("SELECT Value FROM ExtraTypes WHERE Id >= 1");
         }
 
         const TVector<TVector<TQueryValue>> expected = {
@@ -337,6 +364,48 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
             {TString("1.5")},
         };
         UNIT_ASSERT(result.Rows == expected);
+    }
+
+    Y_UNIT_TEST(ShouldFilterByKeyPrefix)
+    {
+        TExecutorFixture fixture;
+        fixture.DB.Begin(++fixture.Stamp, fixture.Env);
+        NKikimr::NIceDb::TNiceDb db(fixture.DB);
+        using TTable = TSchema::NodeRefs;
+        auto table = db.Table<TTable>();
+        table.Key(2, "").Update<TTable::Count>(0);
+        // Longer than an inline cell, so the key prefix has to own the bytes
+        table.Key(2, "beta-longer-than-14-bytes").Update<TTable::Count>(3);
+        fixture.DB.Commit(fixture.Stamp, true);
+
+        struct TCase
+        {
+            TString Predicate;
+            TVector<TString> Names;
+        };
+
+        const TVector<TCase> cases = {
+            {"NodeId = 2", {"", "beta", "beta-longer-than-14-bytes"}},
+            {"NodeId = 2 AND Count = 3", {"beta-longer-than-14-bytes"}},
+            {"Name = 'beta-longer-than-14-bytes' AND NodeId = 2",
+             {"beta-longer-than-14-bytes"}},
+            {"NodeId = 2 AND Name = ''", {""}},
+            {"NodeId = 4 AND Name = 'delta\\0tail'",
+             {TString("delta\0tail", 10)}},
+            {"NodeId = 2 AND (Name = '' OR Name = 'beta')", {"", "beta"}},
+            {"(NodeId = 2 AND Name = 'beta') OR ChildId = 3",
+             {"beta", "gamma"}},
+            {"NodeId = 2 AND NodeId = 3", {}},
+        };
+        for (const auto& test: cases) {
+            const auto result = fixture.Run(
+                "SELECT Name FROM NodeRefs WHERE " + test.Predicate);
+            TVector<TString> names;
+            for (const auto& row: result.Rows) {
+                names.push_back(std::get<TString>(row[0]));
+            }
+            UNIT_ASSERT_C(names == test.Names, test.Predicate);
+        }
     }
 
     Y_UNIT_TEST(ShouldProjectDuplicateColumnsAndLimitMatchingRows)
@@ -369,9 +438,11 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         UNIT_ASSERT_VALUES_EQUAL(std::get<TString>(result.Rows[0][1]), "alpha");
         UNIT_ASSERT_VALUES_EQUAL(std::get<ui64>(result.Rows[0][2]), 10);
         UNIT_ASSERT_VALUES_EQUAL(
-            std::get<ui64>(result.Rows[2][3]), Max<ui32>());
+            std::get<ui64>(result.Rows[2][3]),
+            Max<ui32>());
         UNIT_ASSERT_VALUES_EQUAL(
-            std::get<TString>(result.Rows[3][1]), TString("delta\0tail", 10));
+            std::get<TString>(result.Rows[3][1]),
+            TString("delta\0tail", 10));
         UNIT_ASSERT(std::holds_alternative<std::monostate>(result.Rows[3][2]));
         UNIT_ASSERT(std::holds_alternative<std::monostate>(result.Rows[3][3]));
     }
@@ -434,7 +505,7 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         UNIT_ASSERT_VALUES_EQUAL(result.Columns.size(), 2);
     }
 
-    Y_UNIT_TEST(ShouldDiscardPartialResultsAndRetryAfterPageFault)
+    Y_UNIT_TEST(ShouldRespectKeyRangeAndRetryAfterPageFault)
     {
         TExecutorFixture fixture;
         using TTable = TSchema::Blobs;
@@ -443,13 +514,24 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
         NKikimr::NIceDb::TNiceDb db(fixture.DB);
         db.Table<TTable>().Key(1).Update<TTable::Value>("short");
         db.Table<TTable>().Key(2).Update<TTable::Value>(largeValue);
+        db.Table<TTable>().Key(3).Update<TTable::Value>("last");
         NKikimr::NPageCollection::TCookieAllocator cookies(
-            1, fixture.Stamp, {0, 999}, {{1, 7}});
+            1,
+            fixture.Stamp,
+            {0, 999},
+            {{1, 7}});
         fixture.DB.Commit(fixture.Stamp, true, &cookies);
 
         fixture.Env.BlockBlobs = true;
         auto result = fixture.Run("SELECT * FROM Blobs LIMIT 1");
         UNIT_ASSERT_VALUES_EQUAL(result.Rows.size(), 1);
+
+        for (const auto id: {1, 3}) {
+            result = fixture.Run(
+                TStringBuilder() << "SELECT * FROM Blobs WHERE Id = " << id);
+            UNIT_ASSERT_VALUES_EQUAL(1, result.Rows.size());
+            UNIT_ASSERT_VALUES_EQUAL(id, std::get<ui64>(result.Rows[0][0]));
+        }
         UNIT_ASSERT_VALUES_EQUAL(fixture.Env.Faults, 0);
         const auto retry = fixture.TryRun("SELECT * FROM Blobs");
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, retry.GetError().GetCode());
@@ -458,10 +540,11 @@ Y_UNIT_TEST_SUITE(TQueryExecutorTest)
 
         fixture.Env.BlockBlobs = false;
         result = fixture.Run("SELECT * FROM Blobs");
-        UNIT_ASSERT_VALUES_EQUAL(result.Rows.size(), 2);
+        UNIT_ASSERT_VALUES_EQUAL(result.Rows.size(), 3);
         UNIT_ASSERT_VALUES_EQUAL(std::get<TString>(result.Rows[0][1]), "short");
         UNIT_ASSERT_VALUES_EQUAL(
-            std::get<TString>(result.Rows[1][1]), largeValue);
+            std::get<TString>(result.Rows[1][1]),
+            largeValue);
     }
 }
 
