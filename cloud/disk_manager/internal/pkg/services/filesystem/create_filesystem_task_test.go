@@ -76,6 +76,57 @@ func TestCreateFilesystemTask(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCreateFilesystemTaskWithFastShards(t *testing.T) {
+	ctx := context.Background()
+	storage := resources_mocks.NewStorageMock()
+	nfsFactory := nfs_mocks.NewFactoryMock()
+	nfsClient := nfs_mocks.NewClientMock()
+	execCtx := newExecutionContextMock()
+
+	fastshardKind :=
+		types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR
+
+	request := &protos.CreateFilesystemRequest{
+		Filesystem: &protos.FilesystemId{
+			ZoneId:       "zone",
+			FilesystemId: "filesystem",
+		},
+		CloudId:       "cloud",
+		FolderId:      "folder",
+		BlockSize:     456,
+		BlocksCount:   123,
+		FastshardKind: fastshardKind,
+	}
+
+	task := &createFilesystemTask{
+		storage: storage,
+		factory: nfsFactory,
+		request: request,
+		state:   &protos.CreateFilesystemTaskState{},
+	}
+
+	storage.On("CreateFilesystem", ctx, mock.Anything).Return(&resources.FilesystemMeta{
+		ID: "filesystem",
+	}, nil)
+	storage.On("FilesystemCreated", ctx, mock.Anything).Return(nil)
+
+	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
+	nfsClient.On("ZoneID").Return("zone")
+	nfsClient.On("Create", ctx, "filesystem", nfs.CreateFilesystemParams{
+		CloudID:       "cloud",
+		FolderID:      "folder",
+		BlockSize:     456,
+		BlocksCount:   123,
+		FastshardKind: fastshardKind,
+	}).Return(nil)
+
+	nfsClient.On("Close").Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	mock.AssertExpectationsForObjects(t, nfsFactory, nfsClient, execCtx)
+	require.NoError(t, err)
+}
+
 func TestCreateFilesystemTaskFailure(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_mocks.NewStorageMock()

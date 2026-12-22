@@ -18,6 +18,7 @@ message CreateFilesystemRequest {
     uint64 BlocksCount = 6;
     types.FilesystemKind Kind = 7;
     bool IsExternal = 8;
+    types.FilesystemFastshardKind FastshardKind = 9;
 }
 
 message CreateFilesystemTaskState {

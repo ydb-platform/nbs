@@ -162,6 +162,47 @@ func (k *filesystemKind) Type() string {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type fastshardKind disk_manager.FilesystemFastshardKind
+
+var stringToFastshardKind = map[string]fastshardKind{
+	"none": fastshardKind(
+		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_UNSPECIFIED,
+	),
+	"nonrepl": fastshardKind(
+		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL,
+	),
+	"quorum_mirror": fastshardKind(
+		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR,
+	),
+}
+
+func (k *fastshardKind) String() string {
+	for name, val := range stringToFastshardKind {
+		if val == *k {
+			return name
+		}
+	}
+
+	log.Fatalf("Unknown fastshard kind: %v", *k)
+	return ""
+}
+
+func (k *fastshardKind) Set(val string) error {
+	var ok bool
+	*k, ok = stringToFastshardKind[val]
+	if !ok {
+		return fmt.Errorf("unknown fastshard kind %v", val)
+	}
+
+	return nil
+}
+
+func (k *fastshardKind) Type() string {
+	return "FastshardKind"
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type createFilesystem struct {
 	clientConfig  *client_config.ClientConfig
 	zoneID        string
@@ -172,6 +213,7 @@ type createFilesystem struct {
 	size          int64
 	kind          filesystemKind
 	srcSnapshotID string
+	fastshardKind fastshardKind
 }
 
 func (c *createFilesystem) run() error {
@@ -193,6 +235,10 @@ func (c *createFilesystem) run() error {
 		BlockSize: c.blockSize,
 		Size:      c.size,
 		Kind:      disk_manager.FilesystemKind(c.kind),
+
+		FastshardKind: disk_manager.FilesystemFastshardKind(
+			c.fastshardKind,
+		),
 	}
 	if c.srcSnapshotID != "" {
 		req.Src = &disk_manager.CreateFilesystemRequest_SrcSnapshotId{
@@ -240,6 +286,11 @@ func newCreateFilesystemCmd(clientConfig *client_config.ClientConfig) *cobra.Com
 
 	cmd.Flags().Int64Var(&c.blockSize, "block-size", 0, "block size in bytes. 0 - use default")
 	cmd.Flags().Var(&c.kind, "kind", "filesystem kind")
+	cmd.Flags().Var(
+		&c.fastshardKind,
+		"fastshard-kind",
+		"'nonrepl' or 'quorum_mirror', enables fast shards",
+	)
 
 	cmd.Flags().StringVar(&c.cloudID, "cloud-id", "", "cloud ID of the filesystem owner; required")
 	if err := cmd.MarkFlagRequired("cloud-id"); err != nil {

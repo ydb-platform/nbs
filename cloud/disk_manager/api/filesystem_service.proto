@@ -30,6 +30,12 @@ enum FilesystemKind {
     FILESYSTEM_KIND_SSD = 2;
 }
 
+enum FilesystemFastshardKind {
+    FILESYSTEM_FASTSHARD_KIND_UNSPECIFIED = 0;
+    FILESYSTEM_FASTSHARD_KIND_NONREPL = 1;
+    FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR = 2;
+}
+
 message FilesystemId {
     string zone_id = 1;
     string filesystem_id = 2;
@@ -62,6 +68,7 @@ message CreateFilesystemRequest {
         google.protobuf.Empty src_empty = 8;
         string src_snapshot_id = 9;
     }
+    FilesystemFastshardKind fastshard_kind = 10;
 }
 
 message CreateFilesystemResponse {

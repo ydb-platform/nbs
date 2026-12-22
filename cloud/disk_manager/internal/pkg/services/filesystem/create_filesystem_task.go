@@ -127,11 +127,12 @@ func (t *createFilesystemTask) Run(
 			ctx,
 			t.request.Filesystem.FilesystemId,
 			nfs.CreateFilesystemParams{
-				CloudID:     t.request.CloudId,
-				FolderID:    t.request.FolderId,
-				BlocksCount: t.request.BlocksCount,
-				BlockSize:   t.request.BlockSize,
-				Kind:        t.request.Kind,
+				CloudID:       t.request.CloudId,
+				FolderID:      t.request.FolderId,
+				BlocksCount:   t.request.BlocksCount,
+				BlockSize:     t.request.BlockSize,
+				Kind:          t.request.Kind,
+				FastshardKind: t.request.FastshardKind,
 			},
 		)
 		if err != nil {
