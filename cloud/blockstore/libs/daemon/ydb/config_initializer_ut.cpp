@@ -40,6 +40,8 @@
 #include <util/string/builder.h>
 #include <util/system/sanitizers.h>
 
+#include <chrono>
+
 namespace NCloud::NBlockStore::NServer {
 
 namespace {
@@ -1797,6 +1799,8 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 
     Y_UNIT_TEST(ShouldApplyExistingIntervalValidationToLatencySliFiles)
     {
+        using namespace std::chrono_literals;
+
         using TOp = NProto::TLatencySli;
         using ESli = ELatencySliResult;
 
@@ -1848,10 +1852,10 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "will be Unknown");
             UNIT_ASSERT(!messages.Str().Contains("Operation=WRITE"));
             UNIT_ASSERT_C(
-                table->Classify(TOp::READ, 4096, 1, false) == ESli::Unknown,
+                table->Classify(TOp::READ, 4096, 1us, false) == ESli::Unknown,
                 rows);
             UNIT_ASSERT_C(
-                table->Classify(TOp::WRITE, 4096, 2000, false) == ESli::Good,
+                table->Classify(TOp::WRITE, 4096, 2ms, false) == ESli::Good,
                 rows);
         }
     }

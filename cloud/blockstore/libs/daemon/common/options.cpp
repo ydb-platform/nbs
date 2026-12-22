@@ -57,10 +57,7 @@ TOptionsCommon::TOptionsCommon()
         .DefaultValue("")
         .StoreResult(&CellsConfig);
 
-    Opts.AddLongOption(
-            "latency-sli-file",
-            "text protobuf TLatencySliConfig (Enabled and Thresholds), "
-            "read once at startup")
+    Opts.AddLongOption("latency-sli-file", "text protobuf TLatencySliConfig")
         .RequiredArgument("FILE")
         .StoreResult(&LatencySliConfigFile);
 

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -136,11 +137,7 @@ TOperationValidity SortAndValidateThresholds(TOperationThresholds& thresholds)
     for (const auto operation: Operations) {
         auto& rows = thresholds[operation];
         // Sort ranges so overlap can be checked against the previous end.
-        std::sort(
-            rows.begin(),
-            rows.end(),
-            [](const auto& a, const auto& b)
-            { return a.StartBytes < b.StartBytes; });
+        std::ranges::sort(rows, {}, &TLatencySliThreshold::StartBytes);
 
         ui64 end = 0;
         for (const auto& row: rows) {
@@ -206,7 +203,7 @@ bool TLatencySliTable::GetEnabled() const
 
 bool TLatencySliTable::IsValid() const
 {
-    return std::all_of(Impl->Valid.begin(), Impl->Valid.end(), std::identity{});
+    return std::ranges::all_of(Impl->Valid, std::identity{});
 }
 
 bool TLatencySliTable::IsValid(NProto::TLatencySli::EOperation operation) const
@@ -218,7 +215,7 @@ bool TLatencySliTable::IsValid(NProto::TLatencySli::EOperation operation) const
 ELatencySliResult TLatencySliTable::Classify(
     NProto::TLatencySli::EOperation operation,
     ui64 bytes,
-    ui64 elapsedUs,
+    TDuration elapsed,
     bool failed) const
 {
     if (!GetEnabled() || !IsValid(operation)) {
@@ -228,7 +225,7 @@ ELatencySliResult TLatencySliTable::Classify(
     // One operation on one media kind typically has only a few size ranges.
     for (const auto& row: Impl->Thresholds[operation]) {
         if (bytes >= row.StartBytes && bytes < row.EndBytes) {
-            return !failed && elapsedUs <= row.ThresholdUs
+            return !failed && elapsed.MicroSeconds() <= row.ThresholdUs
                        ? ELatencySliResult::Good
                        : ELatencySliResult::Bad;
         }
@@ -333,11 +330,7 @@ TLatencySliConfig::TLatencySliConfig(NProto::TLatencySliConfig config)
     for (size_t index = 0; index < thresholds.size(); ++index) {
         auto& rows = thresholds[index];
 
-        if (std::all_of(
-                rows.begin(),
-                rows.end(),
-                [](const auto& ranges) { return ranges.empty(); }))
-        {
+        if (std::ranges::all_of(rows, std::ranges::empty)) {
             continue;
         }
 

@@ -2,6 +2,7 @@
 
 #include <cloud/blockstore/config/latency_sli.pb.h>
 
+#include <util/datetime/base.h>
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -65,7 +66,7 @@ public:
     [[nodiscard]] ELatencySliResult Classify(
         NProto::TLatencySli::EOperation operation,
         ui64 bytes,
-        ui64 elapsedUs,
+        TDuration elapsed,
         bool failed) const;
 
     // Return the serialized text representation of this table.
@@ -84,10 +85,10 @@ private:
 
     struct TImpl;
 
-    explicit TLatencySliTable(TImpl&& impl);
-
     // Validated thresholds for this table.
     std::unique_ptr<const TImpl> Impl;
+
+    explicit TLatencySliTable(TImpl&& impl);
 
 private:
     [[nodiscard]] static const TLatencySliTablePtr& GetEmptyTable(bool enabled);
