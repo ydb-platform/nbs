@@ -77,6 +77,10 @@ namespace {
         ZSTD_DCtx* DCtx = nullptr;
     };
 
+    static inline TZStdContexts* ZStdContexts() {
+        return FastTlsSingletonWithPriority<TZStdContexts, 2>();
+    }
+
     // The same format as TZStd08Codec. Keeps the contexts per thread.
     struct TZStdContextCodec: public TAddLengthCodec<TZStdContextCodec> {
         inline TZStdContextCodec(unsigned level)
@@ -90,11 +94,17 @@ namespace {
         }
 
         inline size_t DoCompress(const TData& in, void* out) const {
-            return TZStd08Codec::CheckError(ZSTD_compressCCtx(FastTlsSingleton<TZStdContexts>()->GetCCtx(), out, DoMaxCompressedLength(in.size()), in.data(), in.size(), Level), "compress");
+            ZSTD_CCtx* ctx = ZStdContexts()->GetCCtx();
+            const size_t res = ZSTD_compressCCtx(ctx, out, DoMaxCompressedLength(in.size()), in.data(), in.size(), Level);
+
+            return TZStd08Codec::CheckError(res, "compress");
         }
 
         inline void DoDecompress(const TData& in, void* out, size_t dsize) const {
-            const size_t res = TZStd08Codec::CheckError(ZSTD_decompressDCtx(FastTlsSingleton<TZStdContexts>()->GetDCtx(), out, dsize, in.data(), in.size()), "decompress");
+            ZSTD_DCtx* ctx = ZStdContexts()->GetDCtx();
+            const size_t res = ZSTD_decompressDCtx(ctx, out, dsize, in.data(), in.size());
+
+            TZStd08Codec::CheckError(res, "decompress");
 
             if (res != dsize) {
                 ythrow TDecompressError(dsize, res);
