@@ -253,8 +253,8 @@ struct TEvIndexTabletPrivate
     // SyncShardSessionsBatch: the sync of the shard sessions which processes
     // the shards in batches, see TBatchedSyncShardSessionsActor. The request
     // has the shards of a batch with the sessions which they have, the
-    // response has the sessions which each of these shards needs. The sync
-    // sends them to the shards.
+    // response has the SyncShardSessions requests for these shards: the
+    // sessions which each of them needs. The sync sends them to the shards.
     //
 
     struct TSyncShardSessionsBatchRequest
@@ -266,7 +266,7 @@ struct TEvIndexTabletPrivate
     struct TSyncShardSessionsBatchResponse
     {
         // for each shard of the request, in the same order
-        TVector<NProtoPrivate::TSyncShardSessionsRequest> Sessions;
+        TVector<NProtoPrivate::TSyncShardSessionsRequest> ShardRequests;
     };
 
     //
