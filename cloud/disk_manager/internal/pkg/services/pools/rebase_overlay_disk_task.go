@@ -96,10 +96,11 @@ func (t *rebaseOverlayDiskTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// The overlay disk of a disabled zone is gone together with the zone, so
-	// there is nothing to rebase.
 	zoneID := t.request.OverlayDisk.ZoneId
-	if t.zonePolicy.IsDisabled(zoneID) {
+	switch t.zonePolicy.State(zoneID) {
+	case zones.Disabled:
+		// The overlay disk is gone together with the zone, so there is
+		// nothing to rebase.
 		logging.Warn(
 			ctx,
 			"Not rebasing overlay disk %v: zone %v is disabled",
@@ -107,6 +108,16 @@ func (t *rebaseOverlayDiskTask) Run(
 			zoneID,
 		)
 		return nil
+	case zones.Unavailable:
+		// The overlay disk comes back together with the zone, so the rebase
+		// waits for that.
+		logging.Warn(
+			ctx,
+			"Waiting to rebase overlay disk %v: zone %v is unavailable",
+			t.request.OverlayDisk.DiskId,
+			zoneID,
+		)
+		return errors.NewInterruptExecutionError()
 	}
 
 	err := t.rebaseOverlayDisk(ctx, execCtx)

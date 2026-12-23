@@ -52,12 +52,15 @@ func (t *retireBaseDisksTask) Run(
 
 	// Base disks of a disabled zone are gone together with their overlay
 	// disks, so there is nothing to replace them with and nothing to rebase.
-	if t.zonePolicy.IsDisabled(zoneID) {
+	// In a temporarily unavailable zone replacement base disks can't be
+	// created, so base disks are not retired until the zone comes back.
+	if !t.zonePolicy.IsAvailable(zoneID) {
 		logging.Warn(
 			ctx,
-			"Not retiring base disks of image %v: zone %v is disabled",
+			"Not retiring base disks of image %v: zone %v is %v",
 			imageID,
 			zoneID,
+			t.zonePolicy.State(zoneID),
 		)
 		return nil
 	}

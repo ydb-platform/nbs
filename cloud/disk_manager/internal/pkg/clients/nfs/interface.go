@@ -143,9 +143,12 @@ type Session interface {
 ////////////////////////////////////////////////////////////////////////////////
 
 // Deletes filesystems of a zone. Tasks get it from Factory.NewDeleter: Client
-// has no such method. In an available zone it deletes with the client of the
-// zone. In a disabled zone Delete succeeds without calls to the zone, because
-// the filesystems are permanently lost together with it.
+// has no such method. What a deleter does depends on the state of the zone:
+//   - available: it deletes with the client of the zone;
+//   - disabled: Delete succeeds without calls to the zone, because the
+//     filesystems are permanently lost together with it;
+//   - temporarily unavailable: Delete saves the deletion to the deletion queue
+//     and succeeds; the deletion is made after the zone comes back.
 type Deleter interface {
 	Close() error
 

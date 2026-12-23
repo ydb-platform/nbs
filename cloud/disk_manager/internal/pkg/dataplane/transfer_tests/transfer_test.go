@@ -83,6 +83,7 @@ func newFactory(t *testing.T, ctx context.Context) nbs_client.Factory {
 			RootCertsFile: &rootCertsFile,
 		},
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

@@ -2,6 +2,7 @@ package nbs
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"google.golang.org/grpc"
 )
@@ -159,6 +161,7 @@ func testGrpcClientTimeoutAppliesToSessionReads(
 			DurableClientTimeout: proto.String("1m"),
 		},
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -240,6 +243,7 @@ func newFactoryForBlockStoreServiceMock(
 			DiscoveryClientUseRand2Balancing: discoveryClientUseRand2Balancing,
 		},
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -272,9 +276,10 @@ func TestDiscoveryClientDoesNotUseRand2BalancingByDefault(t *testing.T) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The factory does not give a client of a disabled zone, even though the zone
-// is still in the config of the client.
-func TestFactoryDoesNotGiveClientOfDisabledZone(t *testing.T) {
+// The factory does not give a client of a zone that is not available, even
+// though the zone is still in the config of the client. The error tells
+// whether the zone is permanently unavailable.
+func TestFactoryDoesNotGiveClientOfNotAvailableZone(t *testing.T) {
 	ctx := logging.SetLogger(
 		context.Background(),
 		logging.NewStderrLogger(logging.DebugLevel),
@@ -287,12 +292,15 @@ func TestFactoryDoesNotGiveClientOfDisabledZone(t *testing.T) {
 			Zones: map[string]*nbs_config.Zone{
 				testZoneID: {Endpoints: []string{endpoint}},
 				"zone-b":   {Endpoints: []string{endpoint}},
+				"zone-u":   {Endpoints: []string{endpoint}},
 			},
 			Insecure: proto.Bool(true),
 		},
 		zones.NewPolicy(&server_config.DisabledZonesConfig{
-			Zones: []string{"zone-b"},
+			Zones:            []string{"zone-b"},
+			UnavailableZones: []string{"zone-u"},
 		}),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -312,7 +320,14 @@ func TestFactoryDoesNotGiveClientOfDisabledZone(t *testing.T) {
 	_, err = factory.GetMultiZoneClient("zone-b", testZoneID)
 	require.True(t, zones.IsDisabledError(err))
 
-	// The default zone is never the disabled one.
+	_, err = factory.GetClient(ctx, "zone-u")
+	require.True(t, zones.IsUnavailableError(err))
+	require.False(t, factory.HasClient("zone-u"))
+
+	_, err = factory.GetMultiZoneClient(testZoneID, "zone-u")
+	require.True(t, zones.IsUnavailableError(err))
+
+	// The default zone is always an available one.
 	for i := 0; i < 20; i++ {
 		_, err = factory.GetClientFromDefaultZone(ctx)
 		require.NoError(t, err)
@@ -342,6 +357,7 @@ func TestFactoryGetDeleter(t *testing.T) {
 			// zone-c is already removed from the config of the client.
 			Zones: []string{"zone-b", "zone-c"},
 		}),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -378,4 +394,156 @@ func TestFactoryGetDeleter(t *testing.T) {
 	_, err = factory.GetDeleter(ctx, "zone-x")
 	require.Error(t, err)
 	require.False(t, zones.IsZoneError(err))
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type testDeletionQueue struct {
+	zones.DeletionQueue
+	entries []zones.DeletionEntry
+	putErr  error
+}
+
+func (q *testDeletionQueue) Put(
+	ctx context.Context,
+	entry zones.DeletionEntry,
+) error {
+
+	if q.putErr != nil {
+		return q.putErr
+	}
+
+	q.entries = append(q.entries, entry)
+	return nil
+}
+
+func newFactoryWithUnavailableZone(
+	t *testing.T,
+	ctx context.Context,
+	queue zones.DeletionQueue,
+) Factory {
+
+	// The service knows none of the deletion requests: a call would fail.
+	_, endpoint := startBlockStoreServiceMock(t)
+
+	factory, err := NewFactory(
+		ctx,
+		&nbs_config.ClientConfig{
+			Zones: map[string]*nbs_config.Zone{
+				testZoneID: {Endpoints: []string{endpoint}},
+				"zone-u":   {Endpoints: []string{endpoint}},
+			},
+			Insecure: proto.Bool(true),
+		},
+		zones.NewPolicy(&server_config.DisabledZonesConfig{
+			UnavailableZones: []string{"zone-u"},
+		}),
+		queue,
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	require.NoError(t, err)
+
+	return factory
+}
+
+// The deleter of a temporarily unavailable zone saves deletions to the
+// deletion queue and succeeds without calls to the zone.
+func TestFactoryGetDeleterInUnavailableZone(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	queue := &testDeletionQueue{}
+	factory := newFactoryWithUnavailableZone(t, ctx, queue)
+	saveState := func() error { return nil }
+
+	deleter, err := factory.GetDeleter(ctx, "zone-u")
+	require.NoError(t, err)
+
+	require.NoError(t, deleter.Delete(ctx, "disk-1"))
+	require.NoError(t, deleter.DeleteWithFillGeneration(ctx, "disk-2", 7))
+	require.NoError(t, deleter.DeleteWithoutCopyFallback(ctx, "disk-3"))
+	require.NoError(t, deleter.DeleteCheckpoint(ctx, "disk-1", "checkpoint"))
+	require.NoError(t, deleter.DeletePlacementGroup(ctx, "group"))
+	require.NoError(t, deleter.RemoveDisksFromPlacementGroup(
+		ctx,
+		saveState,
+		"group",
+		2, // placementPartitionIndex
+		[]string{"disk-1", "disk-2"},
+	))
+	require.NoError(t, deleter.Unfreeze(ctx, saveState, "disk-1"))
+
+	require.Equal(t, []zones.DeletionEntry{
+		{ZoneID: "zone-u", Kind: zones.DeletionKindDisk, ID: "disk-1"},
+		{
+			ZoneID:  "zone-u",
+			Kind:    zones.DeletionKindDisk,
+			ID:      "disk-2",
+			Payload: zones.DeletionPayload{FillGeneration: 7},
+		},
+		{
+			ZoneID: "zone-u",
+			Kind:   zones.DeletionKindDiskWithoutCopyFallback,
+			ID:     "disk-3",
+		},
+		{
+			ZoneID: "zone-u",
+			Kind:   zones.DeletionKindCheckpoint,
+			ID:     "disk-1/checkpoint",
+			Payload: zones.DeletionPayload{
+				ResourceID:   "disk-1",
+				CheckpointID: "checkpoint",
+			},
+		},
+		{ZoneID: "zone-u", Kind: zones.DeletionKindPlacementGroup, ID: "group"},
+		{
+			ZoneID: "zone-u",
+			Kind:   zones.DeletionKindPlacementGroupMembership,
+			ID:     "group/disk-1,disk-2",
+			Payload: zones.DeletionPayload{
+				ResourceID:              "group",
+				PlacementPartitionIndex: 2,
+				DisksToRemove:           []string{"disk-1", "disk-2"},
+			},
+		},
+		{ZoneID: "zone-u", Kind: zones.DeletionKindDiskUnfreeze, ID: "disk-1"},
+	}, queue.entries)
+
+	// A synchronous deletion means that the disk is really deleted, so it is
+	// not deferred: the task is interrupted and waits for the zone.
+	queue.entries = nil
+	err = deleter.DeleteSync(ctx, "disk-1")
+	require.True(
+		t,
+		task_errors.Is(err, task_errors.NewInterruptExecutionError()),
+		"%v",
+		err,
+	)
+	require.Empty(t, queue.entries)
+}
+
+// A deletion does not succeed without being saved to the queue.
+func TestFactoryGetDeleterInUnavailableZoneWithoutQueue(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+
+	queue := &testDeletionQueue{putErr: fmt.Errorf("can't save")}
+	deleter, err := newFactoryWithUnavailableZone(t, ctx, queue).
+		GetDeleter(ctx, "zone-u")
+	require.NoError(t, err)
+	err = deleter.Delete(ctx, "disk")
+	require.Error(t, err)
+	require.True(t, task_errors.CanRetry(err), "%v", err)
+
+	deleter, err = newFactoryWithUnavailableZone(t, ctx, nil /* queue */).
+		GetDeleter(ctx, "zone-u")
+	require.NoError(t, err)
+	err = deleter.Delete(ctx, "disk")
+	require.Error(t, err)
+	require.False(t, task_errors.CanRetry(err), "%v", err)
 }
