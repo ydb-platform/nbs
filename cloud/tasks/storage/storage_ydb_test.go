@@ -5463,3 +5463,166 @@ func TestStorageYDBIsTaskEnded(t *testing.T) {
 		nonExistentTaskID,
 	)))
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func newTaskStateWithType(t *testing.T, taskType string) TaskState {
+	return TaskState{
+		IdempotencyKey: getIdempotencyKeyForTest(t),
+		TaskType:       taskType,
+		Description:    "Some task",
+		CreatedAt:      time.Now(),
+		CreatedBy:      "some_user",
+		ModifiedAt:     time.Now(),
+		GenerationID:   0,
+		Status:         TaskStatusReadyToRun,
+		State:          []byte{},
+		Dependencies:   common.NewStringSet(),
+	}
+}
+
+func requireTaskIsNotCreated(
+	t *testing.T,
+	ctx context.Context,
+	storage Storage,
+	task TaskState,
+) *errors.NotFoundError {
+
+	_, err := storage.GetTaskByIdempotencyKey(
+		ctx,
+		task.IdempotencyKey,
+		task.AccountID,
+	)
+	notFoundError := errors.NewEmptyNotFoundError()
+	require.ErrorAs(t, err, &notFoundError)
+	return notFoundError
+}
+
+func requireTaskIDIsNotSaved(
+	t *testing.T,
+	ctx context.Context,
+	storage Storage,
+	task TaskState,
+) {
+
+	notFoundError := requireTaskIsNotCreated(t, ctx, storage, task)
+	require.Equal(t, task.IdempotencyKey, notFoundError.IdempotencyKey)
+	require.Empty(t, notFoundError.TaskID)
+}
+
+// Returns a storage with the default config and a storage that works with the
+// same tables, but has scheduling of tasks of the given type disabled.
+func newStoragesForDisabledSchedulingTest(
+	t *testing.T,
+	ctx context.Context,
+	db *persistence.YDBClient,
+	taskType string,
+) (Storage, Storage) {
+
+	storage, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	storageWithDisabledScheduling, err := newStorage(
+		t,
+		ctx,
+		db,
+		&tasks_config.TasksConfig{
+			TaskTypesWithDisabledScheduling: []string{taskType},
+		},
+		empty.NewRegistry(),
+	)
+	require.NoError(t, err)
+
+	return storage, storageWithDisabledScheduling
+}
+
+func TestStorageYDBCreateTaskWithDisabledScheduling(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, storageWithDisabledScheduling :=
+		newStoragesForDisabledSchedulingTest(t, ctx, db, "disabled")
+
+	disabledTask := newTaskStateWithType(t, "disabled")
+
+	_, err = storageWithDisabledScheduling.CreateTask(ctx, disabledTask)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	requireTaskIDIsNotSaved(t, ctx, storage, disabledTask)
+
+	enabledTaskID, err := storageWithDisabledScheduling.CreateTask(
+		ctx,
+		newTaskStateWithType(t, "enabled"),
+	)
+	require.NoError(t, err)
+
+	taskInfos, err := storage.ListTasksReadyToRun(ctx, 100500, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []TaskInfo{
+		TaskInfo{
+			ID:           enabledTaskID,
+			GenerationID: 0,
+			TaskType:     "enabled",
+		},
+	}, taskInfos)
+
+	disabledTaskID, err := storage.CreateTask(ctx, disabledTask)
+	require.NoError(t, err)
+	require.NotZero(t, disabledTaskID)
+
+	// Not refused: the task with this idempotency key already exists.
+	actualTaskID, err := storageWithDisabledScheduling.CreateTask(
+		ctx,
+		disabledTask,
+	)
+	require.NoError(t, err)
+	require.Equal(t, disabledTaskID, actualTaskID)
+}
+
+func TestStorageYDBCreateTaskWithDisabledSchedulingAndSavedTaskID(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage, storageWithDisabledScheduling :=
+		newStoragesForDisabledSchedulingTest(t, ctx, db, "disabled")
+
+	task := newTaskStateWithType(t, "disabled")
+
+	// As if scheduling was disabled right after the task id was saved.
+	var taskID string
+	err = db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			taskID, err = storage.(*storageYDB).reserveTaskID(ctx, session, task)
+			return err
+		},
+	)
+	require.NoError(t, err)
+
+	_, err = storageWithDisabledScheduling.CreateTask(ctx, task)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+
+	notFoundError := requireTaskIsNotCreated(t, ctx, storage, task)
+	require.Equal(t, taskID, notFoundError.TaskID)
+
+	actualTaskID, err := storage.CreateTask(ctx, task)
+	require.NoError(t, err)
+	require.Equal(t, taskID, actualTaskID)
+}

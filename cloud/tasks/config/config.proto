@@ -85,4 +85,9 @@ message TasksConfig {
 
     // Overrides HangingTaskTimeout by task type.
     map<string, string> HangingTaskTimeoutByType = 41;
+
+    // Task types whose scheduling is disabled: scheduling of a new task of
+    // such a type fails with InterruptExecutionError.
+    // Tasks that are already scheduled and regular tasks are not affected.
+    repeated string TaskTypesWithDisabledScheduling = 42;
 }
