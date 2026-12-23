@@ -6,6 +6,7 @@
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/icv2/data/endpoint.h>
+#include <cloud/blockstore/libs/icv2/iface/counters.h>
 #include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/service.h>
 #include <cloud/blockstore/libs/service/service_test.h>
@@ -233,7 +234,7 @@ struct TFixture
             Peers->Stop();
         }
         if (Channel) {
-            Channel->Close();
+            Channel->Close({});
         }
         if (Transport) {
             Transport->Stop();
@@ -311,7 +312,8 @@ struct TFixture
         Transport = NCloud::NIcV2::CreateTransport(
             NActors::CreateUringEngine(std::move(common)),
             TestMaxOutputQueueBytes,
-            {});
+            {},
+            NCloud::NIcV2::CreateTransportMetricsStub());
         UNIT_ASSERT(Transport);
         auto [channel, channelError] = CreateRequestChannel(
             Transport,
@@ -472,6 +474,23 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                     UNIT_ASSERT_C(
                         !HasError(result.GetError()),
                         FormatError(result.GetError()));
+                    // Outgoing counters live in the peer cell's group of the
+                    // sending service, incoming ones in the root of the
+                    // receiving service.
+                    const auto& sender =
+                        service == first.Service ? first : second;
+                    const auto& receiver =
+                        service == first.Service ? second : first;
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        1,
+                        GetCellCounters(sender.Counters, peer)
+                            ->GetCounter("OutgoingZeroRequests", true)
+                            ->Val());
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        1,
+                        receiver.Counters
+                            ->GetCounter("IncomingZeroRequests", true)
+                            ->Val());
                     // Keep the connection open while checking admission below.
                     endpoints.push_back(std::move(endpoint));
                 }
@@ -493,6 +512,7 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                             "RejectedConnections",
                             true),
                         1);
+                    // The socket was admitted; the channel limit rejected it.
                     WaitCounter(
                         second.Counters->GetCounter("ActiveConnections", false),
                         1);
@@ -964,16 +984,30 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         auto [endpoint, error] =
             fixture.Service->CreateDataEndpoint("cell-1", "127.0.0.1", {});
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        const auto cellCounters = GetCellCounters(fixture.Counters, "cell-1");
+        const auto endpoints =
+            cellCounters->GetCounter("OutgoingDataEndpoints", false);
+        UNIT_ASSERT_VALUES_EQUAL(1, endpoints->Val());
+        // The peer starts connecting before the endpoint is returned.
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            cellCounters->GetCounter("ConnectionAttempts", true)->Val());
         endpoint->Stop();
+        UNIT_ASSERT_VALUES_EQUAL(0, endpoints->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             fixture.Service->CreateDataEndpoint("cell-1", "127.0.0.1", {})
                 .GetError()
                 .GetCode(),
             E_REJECTED);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fixture.Counters->GetCounter("DataBindingLimitReached", true)
+                ->Val());
         endpoint.reset();
         auto next =
             fixture.Service->CreateDataEndpoint("cell-1", "127.0.0.1", {});
         UNIT_ASSERT_C(!HasError(next.GetError()), FormatError(next.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(1, endpoints->Val());
     }
 
     Y_UNIT_TEST(OutgoingCacheExchangesMessagesAndReconnectsToRestartedService)
@@ -993,7 +1027,8 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Transport = NCloud::NIcV2::CreateTransport(
             NActors::CreateUringEngine(std::move(common)),
             TestMaxOutputQueueBytes,
-            {});
+            {},
+            NCloud::NIcV2::CreateTransportMetricsStub());
         auto [hello, helloError] = CreateHandshakeProvider({false});
         UNIT_ASSERT_C(!HasError(helloError), FormatError(helloError));
         auto [peers, error] = CreatePeerManager(
@@ -1012,7 +1047,11 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Peers = std::move(peers);
         fixture.Peers->Start();
         const auto [peer, createError] =
-            fixture.Peers->CreatePeer("127.0.0.1", port, {});
+            fixture.Peers->CreatePeer(
+                "127.0.0.1",
+                port,
+                {},
+                NCloud::NIcV2::CreatePeerMetricsStub());
         UNIT_ASSERT_C(!HasError(createError), FormatError(createError));
         TVector<TRequestChannelFuture> connections;
         for (size_t i = 0; i < 32; ++i) {
@@ -1099,7 +1138,34 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(
             fixture.Counters->GetCounter("HandshakeErrors", true)->Val(),
             0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
         fixture.Service->Stop();
+    }
+
+    Y_UNIT_TEST(SilentHelloTimesOut)
+    {
+        if (!HasIoUring(ut_context)) {
+            return;
+        }
+
+        TFixture fixture;
+        auto config = MakeConfig();
+        config.MutableIcV2()->SetHandshakeTimeout(100);
+        auto [service, error] = fixture.Create(std::move(config));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        fixture.Service = std::move(service);
+        fixture.Service->Start();
+        fixture.Connector->Start();
+        const auto silent = fixture.Connect();
+        WaitCounter(fixture.Counters->GetCounter("HandshakeTimeouts", true), 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fixture.Counters->GetCounter("HandshakeErrors", true)->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
     }
 
     Y_UNIT_TEST(StopCancelsSilentHelloWithoutWaitingForDeadline)
@@ -1117,8 +1183,11 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Connector->Start();
         auto socket = fixture.Connect();
         WaitCounter(
-            fixture.Counters->GetCounter("AcceptedConnections", true),
+            fixture.Counters->GetCounter("PendingHandshakes", false),
             1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fixture.Counters->GetCounter("AcceptedConnections", true)->Val());
         auto first =
             std::async(std::launch::async, [&] { fixture.Service->Stop(); });
         auto second =
@@ -1174,14 +1243,20 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Connector->Start();
         auto silent = fixture.Connect();
         WaitCounter(
-            fixture.Counters->GetCounter("AcceptedConnections", true),
+            fixture.Counters->GetCounter("PendingHandshakes", false),
             1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fixture.Counters->GetCounter("AcceptedConnections", true)->Val());
         auto rejected = fixture.Connect();
         WaitCounter(
             fixture.Counters->GetCounter("RejectedConnections", true),
             1);
         silent.Reset();
         WaitCounter(fixture.Counters->GetCounter("HandshakeErrors", true), 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
         fixture.ConnectChannel(false);
         WaitCounter(
             fixture.Counters->GetCounter("ActiveConnections", false),
@@ -1190,7 +1265,7 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         WaitCounter(
             fixture.Counters->GetCounter("RejectedConnections", true),
             2);
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         WaitCounter(
             fixture.Counters->GetCounter("ActiveConnections", false),
             0);

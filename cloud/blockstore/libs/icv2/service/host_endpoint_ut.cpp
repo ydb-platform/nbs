@@ -28,6 +28,7 @@
 namespace NCloud::NBlockStore::NIcV2 {
 
 using NCloud::NIcV2::IPeer;
+using NCloud::NIcV2::IPeerMetricsPtr;
 using NCloud::NIcV2::IPeerManager;
 using NCloud::NIcV2::IPeerManagerPtr;
 using NCloud::NIcV2::IPeerPtr;
@@ -92,8 +93,10 @@ struct TTestChannel final: IRequestChannel
         return future;
     }
 
-    void Close() override
+    void Close(NProto::TError reason) override
     {
+        Y_UNUSED(reason);
+
         Closing = true;
         const auto error = MakeError(E_REJECTED, "test channel is closed");
         for (auto& request: Requests) {
@@ -188,11 +191,13 @@ struct TTestPeers final
     TResultOrError<IPeerPtr> CreatePeer(
         TString host,
         ui16 port,
-        IClientConnectionHandlerPtr handler) override
+        IClientConnectionHandlerPtr handler,
+        IPeerMetricsPtr metrics) override
     {
         Y_UNUSED(host);
         Y_UNUSED(port);
         Y_UNUSED(handler);
+        Y_UNUSED(metrics);
 
         ++CreatePeerCalls;
         return IPeerPtr(shared_from_this());
@@ -223,7 +228,7 @@ struct TTestPeers final
     void Close() override
     {
         Unregistered = 1;
-        Channel->Close();
+        Channel->Close({});
     }
 };
 
@@ -278,8 +283,14 @@ struct TFixture
 
     explicit TFixture(TDataConfig dataConfig = {})
     {
-        auto [host, error] =
-            CreateHostDataEndpoint("host", 1234, {}, Peers, dataConfig);
+        auto [host, error] = CreateHostDataEndpoint(
+            "host",
+            1234,
+            {},
+            Peers,
+            dataConfig,
+            NCloud::NIcV2::CreatePeerMetricsStub(),
+            CreateDataCountersStub());
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         Endpoint = host.GetEndpoint();
         Durable = MakeDurable(Endpoint);
@@ -352,7 +363,9 @@ Y_UNIT_TEST_SUITE(TIcV2HostDataEndpointTest)
                 1234,
                 {},
                 std::move(peers),
-                config);
+                config,
+                NCloud::NIcV2::CreatePeerMetricsStub(),
+                CreateDataCountersStub());
             UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
             UNIT_ASSERT(!endpoint.GetEndpoint());
         };

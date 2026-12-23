@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "counters.h"
 
 #include <cloud/blockstore/libs/service/public.h>
 
@@ -37,6 +38,7 @@ using IDataTargetPtr = std::shared_ptr<IDataTarget>;
 TResultOrError<IDataTargetPtr> CreateDataTarget(
     IBlockStorePtr service,
     ITaskQueuePtr executor,
-    TDataConfig config);
+    TDataConfig config,
+    TDataPlaneCounters counters);
 
 }   // namespace NCloud::NBlockStore::NIcV2

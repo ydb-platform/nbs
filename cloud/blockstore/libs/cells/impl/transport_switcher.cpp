@@ -28,6 +28,7 @@ private:
     const ISchedulerPtr Scheduler;
     const TString EndpointName;
     const TDuration SettleTime;
+    const TTransportSwitcherCounters Counters;
 
     TLog Log;
 
@@ -48,6 +49,7 @@ public:
         ISchedulerPtr scheduler,
         const ILoggingServicePtr& logging,
         TString endpointName,
+        TTransportSwitcherCounters counters,
         const TTransportSwitcherConfig& config)
         : Target(std::move(target))
         , Fallback(std::move(fallback))
@@ -56,6 +58,7 @@ public:
         , Scheduler(std::move(scheduler))
         , EndpointName(std::move(endpointName))
         , SettleTime(config.SettleTime)
+        , Counters(std::move(counters))
         , Log(logging->CreateLog("BLOCKSTORE_CELLS"))
     {}
 
@@ -98,6 +101,7 @@ public:
                              : MakeError(
                                    E_FAIL,
                                    "Preferred transport endpoint is missing");
+            ++*Counters.SetupFailures;
             STORAGE_WARN(
                 "[" << EndpointName
                     << "] can't set up the preferred transport: "
@@ -143,8 +147,12 @@ public:
 
             // inside the lock: a settle racing this break must not store its
             // target after ours
-            target->SetTarget(Fallback);
+            if (!target->SetTarget(Fallback)) {
+                // detached: the router no longer belongs to this host
+                return;
+            }
         }
+        ++*Counters.FallbackActivations;
 
         STORAGE_INFO(
             "[" << EndpointName << "] moving data back onto the fallback");
@@ -200,8 +208,12 @@ private:
 
             // inside the lock: a break racing this settle must not store its
             // target before ours
-            target->SetTarget(Preferred);
+            if (!target->SetTarget(Preferred)) {
+                // detached: the router no longer belongs to this host
+                return;
+            }
         }
+        ++*Counters.PreferredActivations;
 
         STORAGE_INFO(
             "[" << EndpointName << "] "
@@ -266,6 +278,21 @@ NCloud::IClientConnectionHandlerPtr TTransportSwitcher::GetEndpointHandler()
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TTransportSwitcherCounters MakeTransportSwitcherCounters(
+    const NMonitoring::TDynamicCountersPtr& cellCounters)
+{
+    Y_DEBUG_ABORT_UNLESS(cellCounters);
+
+    return {
+        .PreferredActivations =
+            cellCounters->GetCounter("PreferredTransportActivations", true),
+        .FallbackActivations =
+            cellCounters->GetCounter("FallbackTransportActivations", true),
+        .SetupFailures =
+            cellCounters->GetCounter("PreferredTransportSetupFailures", true),
+    };
+}
+
 TResultOrError<ITransportSwitcherPtr> PrepareTransportSwitching(
     ITransportTargetPtr target,
     IBlockStorePtr fallback,
@@ -274,6 +301,7 @@ TResultOrError<ITransportSwitcherPtr> PrepareTransportSwitching(
     ISchedulerPtr scheduler,
     ILoggingServicePtr logging,
     TString endpointName,
+    TTransportSwitcherCounters counters,
     TTransportSwitcherConfig config)
 {
     auto switcher = std::make_shared<TTransportSwitcher>(
@@ -284,6 +312,7 @@ TResultOrError<ITransportSwitcherPtr> PrepareTransportSwitching(
         std::move(scheduler),
         logging,
         std::move(endpointName),
+        std::move(counters),
         config);
 
     auto error = switcher->Start();

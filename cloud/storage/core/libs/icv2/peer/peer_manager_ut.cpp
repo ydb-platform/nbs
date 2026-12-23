@@ -250,6 +250,7 @@ struct TTestChannel final: IRequestChannel
     TPromise<NProto::TError> Closed = NewPromise<NProto::TError>();
     std::atomic<bool> Closing = false;
     bool DeferClose = false;
+    bool ActivateResult = true;
     std::function<void()> OnActivate;
     std::function<void()> OnClose;
     std::function<void()> OnWhenClosed;
@@ -259,7 +260,7 @@ struct TTestChannel final: IRequestChannel
         if (OnActivate) {
             OnActivate();
         }
-        return true;
+        return ActivateResult;
     }
 
     TResponseFuture Request(
@@ -273,14 +274,15 @@ struct TTestChannel final: IRequestChannel
         return {};
     }
 
-    void Close() override
+    void Close(NProto::TError reason) override
     {
         if (!Closing.exchange(true)) {
             if (OnClose) {
                 OnClose();
             }
             if (!DeferClose) {
-                Closed.SetValue(NProto::TError{});
+                // The transport may have closed the channel first.
+                Closed.TrySetValue(std::move(reason));
             }
         }
     }
@@ -312,6 +314,35 @@ struct TTestRequestChannelFactory final: IRequestChannelFactory
             PrepareChannel(*channel);
         }
         return IRequestChannelPtr(std::move(channel));
+    }
+};
+
+struct TTestPeerMetrics final: IPeerMetrics
+{
+    // Not atomic: the peer must serialize OnStateChanged, TSAN checks this.
+    EPeerState State = EPeerState::Idle;
+    TAdaptiveLock Lock;
+    TVector<EPeerState> Transitions;
+    TVector<EPeerFailureReason> Failures;
+    TVector<EChannelCloseReason> Closes;
+
+    void OnConnectionFailed(EPeerFailureReason reason) noexcept override
+    {
+        TGuard<TAdaptiveLock> guard(Lock);
+        Failures.push_back(reason);
+    }
+
+    void OnStateChanged(EPeerState state) noexcept override
+    {
+        State = state;
+        TGuard<TAdaptiveLock> guard(Lock);
+        Transitions.push_back(state);
+    }
+
+    void OnChannelClosed(EChannelCloseReason reason) noexcept override
+    {
+        TGuard<TAdaptiveLock> guard(Lock);
+        Closes.push_back(reason);
     }
 };
 
@@ -350,6 +381,8 @@ struct TFixture
     std::shared_ptr<TTestResolver> Resolver = std::make_shared<TTestResolver>();
     const std::shared_ptr<TTestRequestChannelFactory> ChannelFactory =
         std::make_shared<TTestRequestChannelFactory>();
+    const std::shared_ptr<TTestPeerMetrics> Metrics =
+        std::make_shared<TTestPeerMetrics>();
     IPeerManagerPtr Peers;
 
     explicit TFixture(
@@ -386,7 +419,11 @@ struct TFixture
         IClientConnectionHandlerPtr handler) const
     {
         auto [peer, error] =
-            Peers->CreatePeer(std::move(host), port, std::move(handler));
+            Peers->CreatePeer(
+                std::move(host),
+                port,
+                std::move(handler),
+                Metrics);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         return peer;
     }
@@ -416,6 +453,218 @@ struct TFixture
 
 Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
 {
+    Y_UNIT_TEST(ReportsConnectionLifecycle)
+    {
+        TFixture f;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        UNIT_ASSERT_VALUES_EQUAL(1, peer->GetStatus().ConnectionAttempts);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Connecting);
+
+        f.Connect();
+        f.Hello();
+        UNIT_ASSERT_VALUES_EQUAL(0, peer->GetStatus().ConnectionFailures);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Connected);
+    }
+
+    Y_UNIT_TEST(ReportsDnsFailureReason)
+    {
+        TFixture f;
+        f.Resolver->Deferred = true;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        f.Resolver->Requests.at(0).Promise.SetValue(
+            MakeError(E_TIMEOUT, "DNS deadline expired"));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Failures.size());
+        UNIT_ASSERT(
+            f.Metrics->Failures.at(0) == EPeerFailureReason::DnsTimeout);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Disconnected);
+        // The failure schedules a retry.
+        f.Retry();
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Resolver->Requests.size());
+    }
+
+    Y_UNIT_TEST(ReportsConnectFailureReason)
+    {
+        TFixture f;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        f.Connector->Requests.at(0).Promise.SetValue(
+            MakeError(E_TIMEOUT, "TCP connect timed out"));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Failures.size());
+        UNIT_ASSERT(
+            f.Metrics->Failures.at(0) == EPeerFailureReason::ConnectTimeout);
+    }
+
+    Y_UNIT_TEST(ReportsHandshakeFailureReason)
+    {
+        TFixture f;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        f.Connect();
+        f.Handshake->Requests.at(0).Promise.SetValue(
+            MakeError(E_TIMEOUT, "IC V2 hello timed out"));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Failures.size());
+        UNIT_ASSERT(
+            f.Metrics->Failures.at(0) == EPeerFailureReason::HandshakeTimeout);
+    }
+
+    Y_UNIT_TEST(ReportsChannelCloseReason)
+    {
+        TFixture f;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        f.Connect();
+        f.Hello();
+        f.ChannelFactory->Channels.at(0)->Closed.SetValue(
+            MakeError(E_TRANSPORT_ERROR, "connection lost"));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
+        UNIT_ASSERT(
+            f.Metrics->Closes.at(0) == EChannelCloseReason::TransportError);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Disconnected);
+        // The close schedules a retry.
+        f.Retry();
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Resolver->Requests.size());
+    }
+
+    Y_UNIT_TEST(ReportsLocalClose)
+    {
+        TFixture f;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        f.Connect();
+        f.Hello();
+        peer->Close();
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
+        UNIT_ASSERT(f.Metrics->Closes.at(0) == EChannelCloseReason::Local);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Disconnected);
+    }
+
+    Y_UNIT_TEST(ReportsActivationFailureOnce)
+    {
+        for (bool inlineClose: {false, true}) {
+            TFixture f;
+            f.ChannelFactory->PrepareChannel =
+                [inlineClose](TTestChannel& channel)
+            {
+                channel.ActivateResult = false;
+                if (inlineClose) {
+                    channel.OnActivate = [&channel]
+                    {
+                        channel.Close(
+                            MakeError(E_TRANSPORT_ERROR, "activation failed"));
+                    };
+                }
+            };
+            f.Peers->Start();
+            const auto peer = f.CreatePeer("host", 1111, {});
+            const auto first = peer->GetRequestChannel();
+            f.Connect();
+            f.Hello();
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_TRANSPORT_ERROR,
+                Wait(first).GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Failures.size());
+            UNIT_ASSERT(
+                f.Metrics->Failures.front() ==
+                EPeerFailureReason::ChannelSetupError);
+            UNIT_ASSERT(f.Metrics->Closes.empty());
+        }
+    }
+
+    Y_UNIT_TEST(ReportsConnectionClosedBeforeOnClosed)
+    {
+        TFixture f;
+        // Activate() closes the channel from another thread. The first
+        // WhenClosed() subscriber blocks, keeping OnClosed() pending until
+        // FinishAttempt() has reported the successful attempt.
+        auto closeStarted = NewPromise<void>();
+        auto letOnClosedRun = NewPromise<void>();
+        std::future<void> closing;
+        bool closePublished = false;
+        Y_DEFER
+        {
+            letOnClosedRun.TrySetValue();
+        };
+
+        f.ChannelFactory->PrepareChannel = [&](TTestChannel& channel)
+        {
+            channel.Closed.GetFuture().Subscribe(
+                [&closeStarted, &letOnClosedRun](const auto&) mutable
+                {
+                    closeStarted.SetValue();
+                    // Released on every exit path by the Y_DEFER above.
+                    letOnClosedRun.GetFuture().GetValueSync();
+                });
+            channel.OnActivate = [&]
+            {
+                closing = std::async(
+                    std::launch::async,
+                    [&channel]
+                    {
+                        channel.Closed.SetValue(
+                            MakeError(E_TRANSPORT_ERROR, "connection lost"));
+                    });
+                closePublished = closeStarted.GetFuture().Wait(5s);
+            };
+        };
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        const auto first = peer->GetRequestChannel();
+        f.Connect();
+        f.Hello();
+        UNIT_ASSERT(!HasError(Wait(first).GetError()));
+        // The close is published, OnClosed() is pending: the attempt still
+        // counts as established.
+        UNIT_ASSERT(closePublished);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Connected);
+
+        letOnClosedRun.SetValue();
+        closing.get();
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Disconnected);
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Metrics->Transitions.size());
+        UNIT_ASSERT(f.Metrics->Transitions.at(0) == EPeerState::Connecting);
+        UNIT_ASSERT(f.Metrics->Transitions.at(1) == EPeerState::Connected);
+        UNIT_ASSERT(f.Metrics->Transitions.at(2) == EPeerState::Disconnected);
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Metrics->Failures.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
+        UNIT_ASSERT(
+            f.Metrics->Closes.at(0) == EChannelCloseReason::TransportError);
+    }
+
+    Y_UNIT_TEST(ReportsAttemptTimeoutAfterPreviousAddressError)
+    {
+        const auto config = MakeConfig();
+        TFixture f(config);
+        f.Resolver->Deferred = true;
+        f.Peers->Start();
+        const auto peer = f.CreatePeer("host", 1111, {});
+        const auto first = peer->GetRequestChannel();
+        f.Resolver->Requests.at(0).Promise.SetValue(
+            TVector<NInterconnect::TAddress>{
+                NInterconnect::TAddress("127.0.0.1", 1111),
+                NInterconnect::TAddress("127.0.0.1", 2222),
+            });
+        auto refused = f.Connector->Requests.at(0).Promise;
+        refused.SetValue(MakeError(E_IO, "connection refused"));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Connector->Requests.size());
+
+        // The second address connects after the deadline.
+        f.Timer->AdvanceTime(config.ConnectTimeout);
+        f.Scheduler->AdvanceTime(config.ConnectTimeout);
+        f.Connect(1);
+
+        UNIT_ASSERT_VALUES_EQUAL(E_TIMEOUT, Wait(first).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Failures.size());
+        UNIT_ASSERT(
+            f.Metrics->Failures.at(0) == EPeerFailureReason::ConnectTimeout);
+    }
+
     Y_UNIT_TEST(ConnectsCreatedPeer)
     {
         TFixture f;
@@ -560,7 +809,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             if (connected) {
                 f.Connect();
                 f.Hello();
-                f.ChannelFactory->Channels.at(0)->Close();
+                f.ChannelFactory->Channels.at(0)->Close({});
             } else {
                 f.Connector->Requests.at(0).Promise.SetValue(
                     MakeError(E_IO, "connect failed"));
@@ -707,6 +956,8 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             E_REJECTED,
             Wait(pending).GetError().GetCode());
         UNIT_ASSERT(peer->GetStatus().State == EPeerState::Disconnected);
+        // The channel was never established.
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Metrics->Closes.size());
     }
 
     Y_UNIT_TEST(ActivationFailureCompletesAttemptWhenChannelCloseThrows)
@@ -777,7 +1028,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
         f.Hello();
         UNIT_ASSERT_VALUES_EQUAL(1, handler->Connects.load());
         UNIT_ASSERT(peer->GetStatus().State == EPeerState::Connected);
-        f.ChannelFactory->Channels[0]->Close();
+        f.ChannelFactory->Channels[0]->Close({});
         UNIT_ASSERT_VALUES_EQUAL(1, handler->Disconnects.load());
         f.Retry();
         UNIT_ASSERT_VALUES_EQUAL(3, f.Connector->Requests.size());
@@ -820,7 +1071,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             if (disconnect) {
                 f.Connect();
                 f.Hello();
-                f.ChannelFactory->Channels.at(0)->Close();
+                f.ChannelFactory->Channels.at(0)->Close({});
             } else {
                 f.Connector->Requests.at(0).Promise.SetValue(
                     MakeError(E_IO, "connection refused"));
@@ -1271,7 +1522,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
                 [peer] { return peer->GetStatus(); });
             queriedOutsideLock =
                 status.wait_for(5s) == std::future_status::ready;
-            f.ChannelFactory->Channels.at(0)->Close();
+            f.ChannelFactory->Channels.at(0)->Close({});
             connectedCallback = false;
         };
         handler->OnDisconnected = [&]
@@ -1298,7 +1549,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
         auto handler = std::make_shared<TTestHostHandler>();
         handler->OnConnected = [&]
         {
-            f.ChannelFactory->Channels.at(0)->Close();
+            f.ChannelFactory->Channels.at(0)->Close({});
             peer->Close();
         };
         f.Peers->Start();
@@ -1344,7 +1595,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
         f.Connect();
         f.Hello();
         UNIT_ASSERT(!HasError(Wait(connected).GetError()));
-        f.ChannelFactory->Channels[0]->Close();
+        f.ChannelFactory->Channels[0]->Close({});
         UNIT_ASSERT_VALUES_EQUAL(1, handler->Disconnects.load());
         f.Retry();
 
@@ -1453,7 +1704,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
 
         UNIT_ASSERT(peer->GetStatus().State == EPeerState::Connected);
         UNIT_ASSERT(Wait(peer->GetRequestChannel()).GetResult() == channel);
-        channel->Close();
+        channel->Close({});
         UNIT_ASSERT(peer->GetStatus().State == EPeerState::Disconnected);
         UNIT_ASSERT_VALUES_EQUAL(
             E_UNAVAILABLE,
@@ -1626,7 +1877,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
         f.Connect();
         f.Hello();
         auto channel = Wait(first).ExtractResult();
-        channel->Close();
+        channel->Close({});
         UNIT_ASSERT_VALUES_EQUAL(1, f.Connector->Requests.size());
         f.Retry();
         UNIT_ASSERT_VALUES_EQUAL(2, f.Connector->Requests.size());
@@ -1649,7 +1900,7 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             if (f.ChannelFactory->Channels.size() == 1) {
                 channel.OnActivate = [&]
                 {
-                    f.ChannelFactory->Channels[0]->Close();
+                    f.ChannelFactory->Channels[0]->Close({});
                     f.Retry();
                     next = peer->GetRequestChannel();
                     f.Connect(1);
@@ -1669,57 +1920,80 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             f.ChannelFactory->Channels[1]);
     }
 
-    Y_UNIT_TEST(LateCloseCallbackCannotEvictNewGeneration)
+    Y_UNIT_TEST(ReportsTransportCloseTakenByLocalClose)
     {
         TFixture f;
-        auto entered = NewPromise<void>();
-        auto release = NewPromise<void>();
         IPeerPtr peer;
-        std::future<void> closing;
-        Y_DEFER
-        {
-            release.TrySetValue();
-        };
-
+        // WhenClosed() is ready before its callbacks run. The first subscriber
+        // runs before OnClosed() and closes the peer, as an owner would.
         f.ChannelFactory->PrepareChannel = [&](TTestChannel& channel)
         {
             if (f.ChannelFactory->Channels.size() == 1) {
-                channel.WhenClosed().Subscribe(
-                    [entered, release](const auto&) mutable
+                channel.Closed.GetFuture().Subscribe(
+                    [&peer](const auto& future) mutable
                     {
-                        entered.SetValue();
-                        release.GetFuture().GetValueSync();
+                        Y_UNUSED(future);
+
+                        peer->Close();
                     });
             }
         };
         f.Peers->Start();
-        peer = f.CreatePeer("127.0.0.1", 39602, {});
-        auto first = peer->GetRequestChannel();
+        peer = f.CreatePeer("host", 1111, {});
+        const auto first = peer->GetRequestChannel();
         f.Connect();
         f.Hello();
-        auto channel = Wait(first).ExtractResult();
-        closing =
-            std::async(std::launch::async, [channel] { channel->Close(); });
-        const bool delayed = entered.GetFuture().Wait(TDuration::Seconds(5));
+        UNIT_ASSERT(!HasError(Wait(first).GetError()));
+
+        f.ChannelFactory->Channels.at(0)->Closed.SetValue(
+            MakeError(E_TRANSPORT_ERROR, "connection lost"));
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
+        UNIT_ASSERT(
+            f.Metrics->Closes.at(0) == EChannelCloseReason::TransportError);
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Disconnected);
+    }
+
+    Y_UNIT_TEST(LateCloseCallbackCannotEvictNewGeneration)
+    {
+        TFixture f;
+        IPeerPtr peer;
         TRequestChannelFuture next;
-        if (delayed) {
-            // The close future is ready, but the peer's close callback has
-            // not run. A new generation can already replace the old channel.
-            next = peer->GetRequestChannel();
-            if (f.Connector->Requests.size() == 2) {
-                f.Connect(1);
-                f.Hello(1);
+        // WhenClosed() is ready before its callbacks run. The first subscriber
+        // runs before OnClosed() and takes the closed channel, as a request
+        // would.
+        f.ChannelFactory->PrepareChannel = [&](TTestChannel& channel)
+        {
+            if (f.ChannelFactory->Channels.size() == 1) {
+                channel.Closed.GetFuture().Subscribe(
+                    [&next, &peer, &f](const auto& future)
+                    {
+                        Y_UNUSED(future);
+
+                        next = peer->GetRequestChannel();
+                        f.Connect(1);
+                        f.Hello(1);
+                    });
             }
-        }
-        release.SetValue();
-        closing.get();
-        UNIT_ASSERT(delayed);
-        UNIT_ASSERT(next.HasValue());
-        UNIT_ASSERT(!HasError(next.GetValue().GetError()));
+        };
+        f.Peers->Start();
+        peer = f.CreatePeer("host", 1111, {});
+        const auto first = peer->GetRequestChannel();
+        f.Connect();
+        f.Hello();
+        UNIT_ASSERT(!HasError(Wait(first).GetError()));
+
+        f.ChannelFactory->Channels.at(0)->Closed.SetValue(
+            MakeError(E_TRANSPORT_ERROR, "connection lost"));
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
+        UNIT_ASSERT(
+            f.Metrics->Closes.at(0) == EChannelCloseReason::TransportError);
+        UNIT_ASSERT(!HasError(Wait(next).GetError()));
+        UNIT_ASSERT(f.Metrics->State == EPeerState::Connected);
         auto reused = peer->GetRequestChannel();
         UNIT_ASSERT(reused.HasValue());
         UNIT_ASSERT(
             reused.GetValue().GetResult() == next.GetValue().GetResult());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Metrics->Closes.size());
         UNIT_ASSERT_VALUES_EQUAL(2, f.Connector->Requests.size());
     }
 
@@ -1954,19 +2228,32 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
         TFixture f;
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
-            f.Peers->CreatePeer("host", 1111, {}).GetError().GetCode());
+            f.Peers->CreatePeer("host", 1111, {}, f.Metrics)
+                .GetError()
+                .GetCode());
         f.Peers->Start();
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            f.Peers->CreatePeer("", 1111, {}).GetError().GetCode());
+            f.Peers->CreatePeer("", 1111, {}, f.Metrics)
+                .GetError()
+                .GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            f.Peers->CreatePeer("host", 0, {}).GetError().GetCode());
+            f.Peers->CreatePeer("host", 0, {}, f.Metrics)
+                .GetError()
+                .GetCode());
         const auto peer = f.CreatePeer("host", 1111, {});
         f.Peers->Stop();
         UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            f.Peers->CreatePeer("host", 1111, {}, {})
+                .GetError()
+                .GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
-            f.Peers->CreatePeer("host", 1111, {}).GetError().GetCode());
+            f.Peers->CreatePeer("host", 1111, {}, f.Metrics)
+                .GetError()
+                .GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             Wait(peer->GetRequestChannel()).GetError().GetCode());

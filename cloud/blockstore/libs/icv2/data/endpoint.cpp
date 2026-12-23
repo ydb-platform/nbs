@@ -15,8 +15,11 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TResponse>
-NThreading::TFuture<TResponse> Fail(const NProto::TError& error)
+NThreading::TFuture<TResponse> Fail(
+    const TRequestCounters& counters,
+    const NProto::TError& error)
 {
+    CountError(counters, error);
     return NThreading::MakeFuture<TResponse>(TErrorResponse(error));
 }
 
@@ -178,7 +181,7 @@ TResponse DecodeResponse(const TRequest& request, const TDataResponse& reply)
         (!failed && event.GetPayload(0).GetSize() != bytes))
     {
         if (const auto channel = reply.SourceChannel.lock()) {
-            channel->Close();
+            channel->Close(MakeError(E_BADMSG, "invalid IC V2 read payload"));
         }
         return TResponse(
             TErrorResponse(E_REJECTED, "invalid IC V2 read payload"));
@@ -201,13 +204,18 @@ TResponse DecodeResponse(const TRequest& request, const TDataResponse& reply)
 class TDataEndpoint final: public TBlockStoreImpl<TDataEndpoint, IDataEndpoint>
 {
     const IDataRequestSenderPtr Sender;
+    const TDataPlaneCounters Counters;
     const std::shared_ptr<TRequestTracker> Tracker;
     NThreading::TPromise<void> Closed = NThreading::NewPromise<void>();
 
 public:
-    TDataEndpoint(IDataRequestSenderPtr sender, TDataConfig config)
+    TDataEndpoint(
+        IDataRequestSenderPtr sender,
+        TDataConfig config,
+        TDataPlaneCounters counters)
         : Sender(std::move(sender))
-        , Tracker(std::make_shared<TRequestTracker>(config))
+        , Counters(std::move(counters))
+        , Tracker(std::make_shared<TRequestTracker>(config, Counters.Tracker))
     {}
 
     ~TDataEndpoint() override
@@ -256,20 +264,28 @@ public:
         TCallContextPtr context,
         std::shared_ptr<NProto::TReadBlocksRequest> request) override
     {
+        const auto bytes =
+            CalculateBytesCount(*request, request->GetBlockSize());
         return ExecuteDataRequest<NProto::TReadBlocksResponse>(
             std::move(context),
             std::move(request),
-            0);
+            0,
+            bytes,
+            Counters.Read);
     }
 
     NThreading::TFuture<NProto::TReadBlocksLocalResponse> ReadBlocksLocal(
         TCallContextPtr context,
         std::shared_ptr<NProto::TReadBlocksLocalRequest> request) override
     {
+        const auto bytes =
+            CalculateBytesCount(*request, request->GetBlockSize());
         return ExecuteDataRequest<NProto::TReadBlocksLocalResponse>(
             std::move(context),
             std::move(request),
-            0);
+            0,
+            bytes,
+            Counters.Read);
     }
 
     NThreading::TFuture<NProto::TWriteBlocksResponse> WriteBlocks(
@@ -281,14 +297,18 @@ public:
         const auto bytes =
             CalculateBytesCount(*request, request->GetBlockSize());
         if (!bytes) {
+            ++*Counters.Write->Requests;
             return Fail<NProto::TWriteBlocksResponse>(
+                *Counters.Write,
                 MakeError(E_ARGUMENT, "empty IC V2 write payload"));
         }
 
         return ExecuteDataRequest<NProto::TWriteBlocksResponse>(
             std::move(context),
             std::move(request),
-            bytes);
+            bytes,
+            bytes,
+            Counters.Write);
     }
 
     NThreading::TFuture<NProto::TWriteBlocksLocalResponse> WriteBlocksLocal(
@@ -300,14 +320,18 @@ public:
         const auto bytes =
             CalculateBytesCount(*request, request->GetBlockSize());
         if (!bytes) {
+            ++*Counters.Write->Requests;
             return Fail<NProto::TWriteBlocksLocalResponse>(
+                *Counters.Write,
                 MakeError(E_ARGUMENT, "empty IC V2 write payload"));
         }
 
         return ExecuteDataRequest<NProto::TWriteBlocksLocalResponse>(
             std::move(context),
             std::move(request),
-            bytes);
+            bytes,
+            bytes,
+            Counters.Write);
     }
 
     NThreading::TFuture<NProto::TZeroBlocksResponse> ZeroBlocks(
@@ -317,7 +341,9 @@ public:
         return ExecuteDataRequest<NProto::TZeroBlocksResponse>(
             std::move(context),
             std::move(request),
-            0);
+            0,
+            0,
+            Counters.Zero);
     }
 
     template <typename TMethod>
@@ -327,26 +353,34 @@ public:
     {
         Y_UNUSED(context);
         Y_UNUSED(request);
-        return Fail<typename TMethod::TResponse>(
-            MakeError(E_NOT_IMPLEMENTED, "unsupported IC V2 data operation"));
+        return NThreading::MakeFuture<typename TMethod::TResponse>(
+            TErrorResponse(MakeError(
+                E_NOT_IMPLEMENTED,
+                "unsupported IC V2 data operation")));
     }
 
 private:
+    // Reads carry no payload but return data: admittedBytes are reserved,
+    // dataBytes are reported.
     template <typename TResponse, typename TRequest>
     NThreading::TFuture<TResponse> ExecuteDataRequest(
         TCallContextPtr context,
         std::shared_ptr<TRequest> request,
-        ui64 payloadBytes)
+        ui64 admittedBytes,
+        ui64 dataBytes,
+        TRequestCountersPtr requestCounters)
     {
         Y_DEBUG_ABORT_UNLESS(request && context);
 
-        auto [reservation, error] = Tracker->Acquire(payloadBytes);
+        ++*requestCounters->Requests;
+
+        auto [reservation, error] = Tracker->Acquire(admittedBytes);
         if (HasError(error)) {
-            return Fail<TResponse>(error);
+            return Fail<TResponse>(*requestCounters, error);
         }
         auto [event, preparationError] = CreateRequest(*request);
         if (HasError(preparationError)) {
-            return Fail<TResponse>(preparationError);
+            return Fail<TResponse>(*requestCounters, preparationError);
         }
         const auto timeout =
             TDuration::MilliSeconds(request->GetHeaders().GetRequestTimeout());
@@ -354,7 +388,9 @@ private:
             .Apply(
                 [reservation = std::move(reservation),
                  request = std::move(request),
-                 context = std::move(context)]   //
+                 context = std::move(context),
+                 counters = std::move(requestCounters),
+                 dataBytes]   //
                 (TDataResponseFuture future) mutable
                 {
                     auto response = SafeExecute<TResponse>(
@@ -370,6 +406,11 @@ private:
                             ProcessThrottleTime(context, response);
                             return response;
                         });
+                    if (HasError(response.GetError())) {
+                        CountError(*counters, response.GetError());
+                    } else {
+                        CountBytes(*counters, dataBytes);
+                    }
                     reservation.reset();
                     return response;
                 });
@@ -384,11 +425,15 @@ IDataRequestSender::~IDataRequestSender() = default;
 
 IDataEndpointPtr CreateDataEndpoint(
     IDataRequestSenderPtr sender,
-    TDataConfig config)
+    TDataConfig config,
+    TDataPlaneCounters counters)
 {
     Y_DEBUG_ABORT_UNLESS(sender && config.IsValid());
 
-    return std::make_shared<TDataEndpoint>(std::move(sender), config);
+    return std::make_shared<TDataEndpoint>(
+        std::move(sender),
+        config,
+        std::move(counters));
 }
 
 }   // namespace NCloud::NBlockStore::NIcV2

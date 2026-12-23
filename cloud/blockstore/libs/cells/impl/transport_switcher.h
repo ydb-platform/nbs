@@ -1,6 +1,7 @@
 #pragma once
 
 #include "endpoint_router.h"
+#include "transport_switcher_counters.h"
 
 #include <cloud/blockstore/libs/service/public.h>
 
@@ -58,6 +59,7 @@ TResultOrError<ITransportSwitcherPtr> PrepareTransportSwitching(
     ISchedulerPtr scheduler,
     ILoggingServicePtr logging,
     TString endpointName,
+    TTransportSwitcherCounters counters,
     TTransportSwitcherConfig config);
 
 }   // namespace NCloud::NBlockStore::NCells

@@ -23,7 +23,8 @@ public:
 };
 
 // Start the peer manager first. Pass {} to omit notifications.
-// The handler may run before this call returns.
+// The handler may run before this call returns. Counters are shared by all
+// endpoints of the cell, the metrics instance is per endpoint.
 //
 // Reuse the data endpoint for this host's disks. While connecting, requests
 // return E_UNAVAILABLE. Wrap the endpoint in a durable client for retries.
@@ -36,6 +37,8 @@ TResultOrError<THostDataEndpoint> CreateHostDataEndpoint(
     ui16 port,
     IClientConnectionHandlerPtr handler,
     NCloud::NIcV2::IPeerManagerPtr peers,
-    TDataConfig dataConfig);
+    TDataConfig dataConfig,
+    NCloud::NIcV2::IPeerMetricsPtr peerMetrics,
+    TDataPlaneCounters counters);
 
 }   // namespace NCloud::NBlockStore::NIcV2

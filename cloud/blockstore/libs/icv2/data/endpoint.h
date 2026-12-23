@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "counters.h"
 #include "request_sender.h"
 
 #include <cloud/blockstore/libs/service/service.h>
@@ -26,8 +27,10 @@ struct IDataEndpoint: public IBlockStore
 using IDataEndpointPtr = std::shared_ptr<IDataEndpoint>;
 
 // Keep the channel's dependencies running until shutdown finishes.
+// Counters are shared by all endpoints of the cell.
 IDataEndpointPtr CreateDataEndpoint(
     IDataRequestSenderPtr sender,
-    TDataConfig config);
+    TDataConfig config,
+    TDataPlaneCounters counters);
 
 }   // namespace NCloud::NBlockStore::NIcV2

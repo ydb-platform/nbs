@@ -22,10 +22,11 @@ struct TRecordingTarget: public ITransportTarget
     TVector<IBlockStorePtr> Targets;
     std::atomic<ui32> Calls{0};
 
-    void SetTarget(IBlockStorePtr target) override
+    bool SetTarget(IBlockStorePtr target) override
     {
         Targets.push_back(std::move(target));
         Calls.fetch_add(1);
+        return true;
     }
 };
 
@@ -41,7 +42,7 @@ Y_UNIT_TEST_SUITE(TDetachableTargetTest)
         auto detachable = CreateDetachableTarget(recording);
 
         auto first = std::make_shared<TTestService>();
-        detachable->SetTarget(first);
+        UNIT_ASSERT(detachable->SetTarget(first));
 
         UNIT_ASSERT_VALUES_EQUAL(1, recording->Targets.size());
         UNIT_ASSERT(recording->Targets[0] == first);
@@ -53,9 +54,20 @@ Y_UNIT_TEST_SUITE(TDetachableTargetTest)
         auto detachable = CreateDetachableTarget(recording);
 
         detachable->Detach();
-        detachable->SetTarget(std::make_shared<TTestService>());
+        UNIT_ASSERT(!detachable->SetTarget(std::make_shared<TTestService>()));
 
         UNIT_ASSERT_VALUES_EQUAL(0, recording->Targets.size());
+    }
+
+    Y_UNIT_TEST(ShouldPropagateInnerRejection)
+    {
+        auto recording = std::make_shared<TRecordingTarget>();
+        auto inner = CreateDetachableTarget(recording);
+        auto outer = CreateDetachableTarget(inner);
+
+        inner->Detach();
+        UNIT_ASSERT(!outer->SetTarget(std::make_shared<TTestService>()));
+        UNIT_ASSERT(recording->Targets.empty());
     }
 
     Y_UNIT_TEST(ShouldReleaseTargetOnDetach)

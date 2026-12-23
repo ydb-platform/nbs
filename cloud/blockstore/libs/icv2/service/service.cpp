@@ -3,12 +3,14 @@
 #include "public.h"
 
 #include "host_endpoint.h"
+#include "metrics.h"
 #include "service_private.h"
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/icv2/data/protocol.h>
 #include <cloud/blockstore/libs/icv2/data/target.h>
+#include <cloud/blockstore/libs/icv2/iface/counters.h>
 
 #include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/thread_pool.h>
@@ -70,8 +72,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
-
 constexpr int TestListenerBacklog = 128;
 
 enum class EServicePhase
@@ -104,12 +104,8 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
         TMap<std::weak_ptr<IDataEndpoint>, TDataBinding, std::owner_less<>>;
 
     TDataEndpoints DataEndpoints;
-    const TCounterPtr AcceptedConnections;
-    const TCounterPtr RejectedConnections;
-    const TCounterPtr ListenerErrors;
-    const TCounterPtr Listening;
-    const TCounterPtr HandshakeErrors;
-    const TCounterPtr ActiveConnections;
+    const TServiceCounters Stats;
+    const NMonitoring::TDynamicCountersPtr Counters;
     ITransportPtr Transport;
     IHandshakeProviderPtr Handshake;
     IPeerManagerPtr Peers;
@@ -146,12 +142,8 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                         Config->GetIcV2Config().GetIncomingRequestThreads(),
                         Config->GetIcV2Config().GetWorkerSpinTimeout())
                   : CreateThreadPool("ICV2Close", 1))
-        , AcceptedConnections(counters->GetCounter("AcceptedConnections", true))
-        , RejectedConnections(counters->GetCounter("RejectedConnections", true))
-        , ListenerErrors(counters->GetCounter("ListenerErrors", true))
-        , Listening(counters->GetCounter("Listening", false))
-        , HandshakeErrors(counters->GetCounter("HandshakeErrors", true))
-        , ActiveConnections(counters->GetCounter("ActiveConnections", false))
+        , Stats(MakeServiceCounters(counters))
+        , Counters(counters)
     {}
 
     void RequestStop()
@@ -168,7 +160,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                     endpoints.push_back(std::move(liveEndpoint));
                 }
             }
-            *Listening = 0;
+            *Stats.Listening = 0;
         }
         for (const auto& endpoint: endpoints) {
             endpoint->RequestStop();
@@ -187,8 +179,8 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                 return;
             }
             ListenerError = error;
-            *Listening = 0;
-            ++*ListenerErrors;
+            *Stats.Listening = 0;
+            ++*Stats.ListenerErrors;
         }
         const auto message = FormatError(error);
         STORAGE_ERROR("IC V2 listener stopped: " << message);
@@ -208,12 +200,13 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
             const ui64 socketLimit = ui64(options.GetMaxIncomingConnections()) *
                                      (options.GetEnableXdc() ? 2 : 1);
             if (ConnectionCount >= socketLimit) {
-                ++*RejectedConnections;
+                ++*Stats.RejectedConnections;
                 return;
             }
             ++ConnectionCount;
         }
-        ++*AcceptedConnections;
+        ++*Stats.AcceptedConnections;
+        ++*Stats.PendingHandshakes;
         const auto timeout = Config->GetIcV2Config().GetHandshakeTimeout();
         auto future = Handshake->Accept(std::move(socket), timeout);
         future.Subscribe(
@@ -227,6 +220,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
 
     void OnHello(const TAcceptHandshakeResult& result)
     {
+        --*Stats.PendingHandshakes;
         {
             TGuard<TMutex> guard(Mutex);
             if (Phase >= EServicePhase::Stopping ||
@@ -241,7 +235,10 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
             }
         }
         if (HasError(result.GetError())) {
-            ++*HandshakeErrors;
+            ++*Stats.HandshakeErrors;
+            if (result.GetError().GetCode() == E_TIMEOUT) {
+                ++*Stats.HandshakeTimeouts;
+            }
             STORAGE_WARN(
                 "IC V2 hello failed: " << FormatError(result.GetError()));
             return;
@@ -257,6 +254,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                 TGuard<TMutex> guard(Mutex);
                 --ConnectionCount;
             }
+            ++*Stats.ChannelSetupErrors;
             STORAGE_ERROR(
                 "IC V2 channel creation failed: " << FormatError(error));
             return;
@@ -273,16 +271,16 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                     "IC V2 connection IDs exhausted");
                 id = NextConnectionId++;
                 Channels.emplace(id, channel);
-                ++*ActiveConnections;
+                ++*Stats.ActiveConnections;
             } else {
                 --ConnectionCount;
                 if (Phase < EServicePhase::Stopping) {
-                    ++*RejectedConnections;
+                    ++*Stats.RejectedConnections;
                 }
             }
         }
         if (!id) {
-            channel->Close();
+            channel->Close({});
             return;
         }
         channel->WhenClosed().Subscribe(
@@ -292,7 +290,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                     {
                         TGuard<TMutex> guard(state->Mutex);
                         state->Channels.erase(id);
-                        --*state->ActiveConnections;
+                        --*state->Stats.ActiveConnections;
                         --state->ConnectionCount;
                     }
                     auto& Log = state->Log;
@@ -301,6 +299,8 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
             });
         if (channel->Activate()) {
             STORAGE_INFO("IC V2 connection accepted: id=" << id);
+        } else {
+            ++*Stats.ChannelSetupErrors;
         }
     }
 
@@ -431,6 +431,7 @@ public:
                     State->PendingDataEndpointCreations >=
                 options.GetMaxOutgoingConnections())
             {
+                ++*State->Stats.DataBindingLimitReached;
                 return MakeError(
                     E_REJECTED,
                     "IC V2 data binding limit reached");
@@ -447,6 +448,8 @@ public:
             }
         };
 
+        auto cellCounters = GetCellCounters(State->Counters, cellId);
+        auto peerCounters = MakeCellPeerCounters(cellCounters);
         auto [binding, error] = CreateHostDataEndpoint(
             host,
             static_cast<ui16>((*cell)->GetIcV2Port()),
@@ -455,7 +458,9 @@ public:
             {
                 .MaxInflightRequests = options.GetMaxOutgoingInflightRequests(),
                 .MaxInflightBytes = options.GetMaxOutgoingInflightBytes(),
-            });
+            },
+            CreatePeerMetrics(peerCounters),
+            MakeOutgoingDataCounters(cellCounters));
         if (HasError(error)) {
             return error;
         }
@@ -470,6 +475,15 @@ public:
                 State->DataEndpoints.emplace(endpoint, std::move(entry));
                 --State->PendingDataEndpointCreations;
                 reserved = false;
+                auto endpoints = peerCounters.OutgoingDataEndpoints;
+                ++*endpoints;
+                endpoint->WhenClosed().Subscribe(
+                    [endpoints](const auto& closed)
+                    {
+                        Y_UNUSED(closed);
+
+                        --*endpoints;
+                    });
                 return IBlockStorePtr(std::move(endpoint));
             }
         }
@@ -502,7 +516,7 @@ public:
         State->DataExecutor->Start();
         State->Handshake->Start();
         State->Peers->Start();
-        *State->Listening = 1;
+        *State->Stats.Listening = 1;
         Listener->Start();
         {
             TGuard<TMutex> guard(State->Mutex);
@@ -543,7 +557,7 @@ public:
             }
         }
         for (const auto& channel: channels) {
-            channel->Close();
+            channel->Close({});
         }
         State->Peers->Stop();
         State->Transport->Stop();
@@ -658,7 +672,8 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
             .MaxInflightRequests = options.GetMaxIncomingInflightRequests(),
             .MaxInflightBytes = options.GetMaxIncomingInflightBytes(),
             .SyncExecute = options.GetIncomingRequestThreads() == 0,
-        });
+        },
+        MakeIncomingDataCounters(counters));
     if (HasError(targetError)) {
         return targetError;
     }
@@ -685,7 +700,8 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
     state->Transport = NCloud::NIcV2::CreateTransport(
         NActors::CreateUringEngine(std::move(common)),
         options.GetMaxTotalOutputQueueBytes(),
-        {});
+        {},
+        CreateTransportMetrics(counters));
     if (!state->Transport) {
         return MakeError(E_NOT_IMPLEMENTED, "IC V2 engine is unavailable");
     }

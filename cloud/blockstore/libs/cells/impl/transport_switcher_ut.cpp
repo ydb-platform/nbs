@@ -1,5 +1,6 @@
 #include "transport_switcher.h"
 
+#include "detachable_target.h"
 #include "endpoint_router.h"
 
 #include <cloud/blockstore/libs/service/context.h>
@@ -56,6 +57,7 @@ struct TTestEnv
         std::make_shared<TCountingService>();
 
     IEndpointRouterPtr Router = CreateEndpointRouter(Initial);
+    IDetachableTargetPtr Sink = CreateDetachableTarget(Router);
 
     std::shared_ptr<TTestTimer> Timer = std::make_shared<TTestTimer>();
     std::shared_ptr<TTestScheduler> Scheduler =
@@ -66,6 +68,8 @@ struct TTestEnv
 
     TDuration SettleTime = TDuration::Seconds(10);
     ITransportSwitcherPtr Switcher;
+    NMonitoring::TDynamicCountersPtr Counters =
+        MakeIntrusive<NMonitoring::TDynamicCounters>();
 
     // moves both clocks forward and lets everything due by now run
     void AdvanceTime(TDuration duration)
@@ -78,13 +82,14 @@ struct TTestEnv
     NProto::TError PrepareSwitching(TEndpointFactory factory)
     {
         auto prepared = PrepareTransportSwitching(
-            Router,
+            Sink,
             Initial,   // the endpoint the router starts on
             std::move(factory),
             Timer,
             Scheduler,
             Logging,
             "test-host",
+            MakeTransportSwitcherCounters(Counters),
             TTransportSwitcherConfig{
                 .SettleTime = SettleTime,
             });
@@ -266,6 +271,80 @@ Y_UNIT_TEST_SUITE(TTransportSwitcherTest)
         Read(env.Router);
         UNIT_ASSERT_VALUES_EQUAL(1, env.Initial->ReadCount);
         UNIT_ASSERT_VALUES_EQUAL(0, env.Better->ReadCount);
+    }
+
+    Y_UNIT_TEST(ShouldReportTransportSwitchingCounters)
+    {
+        TTestEnv failing;
+        failing.StartSwitching(failing.AlwaysFails());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            failing.Counters
+                ->GetCounter("PreferredTransportSetupFailures", true)
+                ->Val());
+
+        TTestEnv env;
+        env.SettleTime = TDuration::Zero();
+        env.StartSwitching(env.AlwaysSucceeds());
+        auto handler = env.Switcher->GetEndpointHandler();
+        handler->HandleConnected();
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Counters->GetCounter("PreferredTransportActivations", true)
+                ->Val());
+        handler->HandleDisconnected();
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
+        handler->HandleConnected();
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Counters->GetCounter("PreferredTransportActivations", true)
+                ->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Counters->GetCounter("PreferredTransportSetupFailures", true)
+                ->Val());
+    }
+
+    Y_UNIT_TEST(ShouldNotCountSwitchesAfterDetach)
+    {
+        TTestEnv env;
+        env.StartSwitching(env.AlwaysSucceeds());
+        auto handler = env.Switcher->GetEndpointHandler();
+        // a link that has never carried our data switches over at once
+        handler->HandleConnected();
+        Read(env.Router);
+        UNIT_ASSERT_VALUES_EQUAL(1, env.Better->ReadCount);
+
+        env.Sink->Detach();
+        handler->HandleDisconnected();
+        Read(env.Router);
+        // the router keeps the preferred endpoint; the detached switcher
+        // counts nothing
+        UNIT_ASSERT_VALUES_EQUAL(2, env.Better->ReadCount);
+        UNIT_ASSERT_VALUES_EQUAL(0, env.Initial->ReadCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
+
+        // the link has already carried our data, so the reconnect has to
+        // settle; a settle due after the detach does nothing either
+        handler->HandleConnected();
+        env.AdvanceTime(env.SettleTime);
+        Read(env.Router);
+        UNIT_ASSERT_VALUES_EQUAL(3, env.Better->ReadCount);
+        UNIT_ASSERT_VALUES_EQUAL(0, env.Initial->ReadCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Counters->GetCounter("PreferredTransportActivations", true)
+                ->Val());
     }
 
     Y_UNIT_TEST(ShouldFallBackToGrpcWhenRdmaBreaks)

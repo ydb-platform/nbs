@@ -2,6 +2,7 @@
 
 #include "bootstrap.h"
 #include "endpoint_bootstrap.h"
+#include "transport_switcher_counters.h"
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/cells/iface/host_endpoint.h>
@@ -68,6 +69,8 @@ struct TCellCounters
     NMonitoring::TDynamicCounters::TCounterPtr Migrations;
     NMonitoring::TDynamicCounters::TCounterPtr MigrationFailures;
     NMonitoring::TDynamicCounters::TCounterPtr NoMigrationTarget;
+
+    TTransportSwitcherCounters TransportSwitching;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

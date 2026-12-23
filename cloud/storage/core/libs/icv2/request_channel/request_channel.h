@@ -84,15 +84,16 @@ struct IRequestChannel
         std::unique_ptr<NActors::IEventBase> event,
         TDuration timeout) = 0;
 
-    // Initiates connection closure and fails pending requests. May invoke
-    // their callbacks before returning if completions run inline.
+    // Initiates connection closure and fails pending requests. The first
+    // reason wins and is returned by WhenClosed(); {} is a local close. May
+    // invoke their callbacks before returning if completions run inline.
     // Safe in callbacks. Callbacks must not throw, await WhenClosed(), or
     // stop or destroy the completion executor.
-    virtual void Close() = 0;
+    virtual void Close(NProto::TError reason) = 0;
 
     // Ready after callbacks finish and discarded events are released; the
     // completion executor may then be stopped. Returns the first closure
-    // error, or success after local Close().
+    // reason, or success after a local Close().
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError>
     WhenClosed() const = 0;
 };

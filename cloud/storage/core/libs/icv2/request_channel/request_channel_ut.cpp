@@ -641,7 +641,7 @@ struct TFixture
     ~TFixture()
     {
         if (Channel) {
-            Channel->Close();
+            Channel->Close({});
         }
         Transport->Stop();
         if (OwnedCompletions) {
@@ -734,7 +734,8 @@ struct TNetworkFixture
             Transports[i] = CreateTransport(
                 NActors::CreateUringEngine(std::move(common)),
                 512_MB,
-                {});
+                {},
+                CreateTransportMetricsStub());
             UNIT_ASSERT(Transports[i]);
             Completions[i] = CreateThreadPool("ICV2Network", 1);
             Completions[i]->Start();
@@ -775,7 +776,7 @@ struct TNetworkFixture
     {
         for (auto& channel: Channels) {
             if (channel) {
-                channel->Close();
+                channel->Close({});
             }
         }
         for (auto& transport: Transports) {
@@ -982,7 +983,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             fixture.Transport->Connection->TakeSent().size(),
             1);
 
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(!pending.HasValue());
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
@@ -1035,7 +1036,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         fixture.Channel->Activate();
         fixture.Scheduler->OnSchedule = [&]
         {
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
         };
         UNIT_ASSERT_VALUES_EQUAL(
             WaitResponse(fixture.Request()).GetError().GetCode(),
@@ -1103,7 +1104,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             UNIT_ASSERT_VALUES_EQUAL(fixture.Scheduler->Scheduled.load(), 1);
             UNIT_ASSERT_VALUES_EQUAL(fixture.Scheduler->Tasks.load(), 1);
 
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             UNIT_ASSERT(
                 fixture.Channel->WhenClosed().Wait(TDuration::Seconds(5)));
             fixture.Timer->AdvanceTime(TDuration::Hours(1));
@@ -1209,7 +1210,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         UNIT_ASSERT_VALUES_EQUAL(
             fixture.Transport->Connection->TakeSent().size(),
             1);
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(!fixture.Channel->WhenClosed().HasValue());
         queue->RunAll();
         UNIT_ASSERT_VALUES_EQUAL(
@@ -1233,7 +1234,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         std::atomic<bool> secondSawFirst = false;
         Y_DEFER
         {
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             queue->Stop();
         };
         first.Subscribe(
@@ -1242,7 +1243,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         second.Subscribe(
             [first, &secondSawFirst](const auto&)
             { secondSawFirst = first.Wait(TDuration::Seconds(5)); });
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(fixture.Channel->WhenClosed().Wait(TDuration::Seconds(15)));
         UNIT_ASSERT(firstSawSecond.load());
         UNIT_ASSERT(secondSawFirst.load());
@@ -1273,7 +1274,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                 [&](const auto&)
                 {
                     callbackThread = std::this_thread::get_id();
-                    fixture.Channel->Close();
+                    fixture.Channel->Close({});
                     entered.SetValue();
                     release.GetFuture().GetValueSync();
                 });
@@ -1285,7 +1286,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                 fixture.Timer->AdvanceTime(TDuration::Seconds(5));
                 fixture.Scheduler->RunAllScheduledTasks();
             } else {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
             }
             const bool started =
                 entered.GetFuture().Wait(TDuration::Seconds(5));
@@ -1387,7 +1388,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
 
         Y_DEFER
         {
-            channel->Close();
+            channel->Close({});
             transport->Stop();
             completions->RunAll();
         };
@@ -1468,6 +1469,22 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             E_TIMEOUT);
     }
 
+    Y_UNIT_TEST(FirstCloseReasonWins)
+    {
+        TFixture fixture;
+        fixture.Channel->Activate();
+        auto response = fixture.Request();
+        fixture.Channel->Close(MakeError(E_BADMSG, "malformed response"));
+        fixture.Channel->Close({});
+        UNIT_ASSERT_VALUES_EQUAL(
+            WaitResponse(response).GetError().GetCode(),
+            E_ABORTED);
+        UNIT_ASSERT(fixture.Channel->WhenClosed().Wait(TDuration::Seconds(5)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_BADMSG,
+            fixture.Channel->WhenClosed().GetValue().GetCode());
+    }
+
     Y_UNIT_TEST(CloseAndTransportStopFailPendingRequests)
     {
         for (bool stopTransport: {false, true}) {
@@ -1477,7 +1494,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             if (stopTransport) {
                 fixture.Transport->Stop();
             } else {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
             }
             UNIT_ASSERT_VALUES_EQUAL(
                 WaitResponse(response).GetError().GetCode(),
@@ -1540,7 +1557,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
 
         const auto response = fixture.Request();
         const auto closed = fixture.Channel->WhenClosed();
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(closed.Wait(TDuration::Seconds(5)));
         UNIT_ASSERT(events->TaskExecuted.WaitT(TDuration::Seconds(5)));
 
@@ -1581,7 +1598,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             if (timer.valid()) {
                 timer.wait();
             }
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             queue->Stop();
         };
         UNIT_ASSERT(fixture.Channel->Activate());
@@ -1592,7 +1609,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             {
                 Y_UNUSED(result);
 
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
             });
         const auto closed = fixture.Channel->WhenClosed();
         fixture.Timer->AdvanceTime(TDuration::Seconds(5));
@@ -1623,7 +1640,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             if (activate) {
                 UNIT_ASSERT(fixture.Channel->Activate());
             }
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             UNIT_ASSERT(
                 fixture.Channel->WhenClosed().Wait(TDuration::Seconds(5)));
             queue.reset();
@@ -1655,7 +1672,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                 owner.reset();
                 released.SetValue();
             });
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         fixture.Channel.reset();
         release.SetValue();
         UNIT_ASSERT(released.GetFuture().Wait(TDuration::Seconds(5)));
@@ -1696,9 +1713,9 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             fixture.Transport->Connection->BeforeClose = {};
         };
         first =
-            std::async(std::launch::async, [&] { fixture.Channel->Close(); });
+            std::async(std::launch::async, [&] { fixture.Channel->Close({}); });
         UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         const auto replyError = incoming->Reply(MakeReply("closed"));
         release.SetValue();
         first.get();
@@ -1767,7 +1784,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             });
         UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
 
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(!fixture.Channel->WhenClosed().HasValue());
         UNIT_ASSERT(!fixture.Transport->Connection->WhenClosed().HasValue());
 
@@ -1850,7 +1867,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             fixture.Channel->Activate();
             auto closed = fixture.Channel->WhenClosed();
             if (mode == 0) {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
             } else if (mode == 1) {
                 fixture.Transport->Connection->Disconnect();
             } else {
@@ -1862,7 +1879,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                                   : mode == 1 ? E_TRANSPORT_ERROR
                                               : E_BADMSG;
             UNIT_ASSERT_VALUES_EQUAL(closed.GetValue().GetCode(), expected);
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             UNIT_ASSERT_VALUES_EQUAL(
                 fixture.Channel->WhenClosed().GetValue().GetCode(),
                 expected);
@@ -1945,7 +1962,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         for (auto& caller: callers) {
             caller.get();
         }
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         UNIT_ASSERT(fixture.Channel->WhenClosed().Wait(TDuration::Seconds(5)));
     }
 
@@ -1963,12 +1980,12 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             if (timer.valid()) {
                 timer.wait();
             }
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
         };
         response.Subscribe(
             [&](const auto&)
             {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
                 entered.SetValue();
                 release.GetFuture().GetValueSync();
             });
@@ -1977,7 +1994,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             std::launch::async,
             [&] { fixture.Scheduler->RunAllScheduledTasks(); });
         UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         const bool waits =
             !fixture.Channel->WhenClosed().Wait(TDuration::MilliSeconds(30));
         release.SetValue();
@@ -2020,7 +2037,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         auto timeouts = std::async(
             std::launch::async,
             [&] { fixture.Scheduler->RunAllScheduledTasks(); });
-        fixture.Channel->Close();
+        fixture.Channel->Close({});
         replies.get();
         timeouts.get();
         for (const auto& response: responses) {
@@ -2136,7 +2153,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                 queue);
             Y_DEFER
             {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
                 queue->RunAll();
             };
             UNIT_ASSERT(fixture.Channel->Activate());
@@ -2155,7 +2172,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
                 MakeTrackedResponse(sent[0]->Cookie, destroyed));
             UNIT_ASSERT(!destroyed.GetFuture().HasValue());
 
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             UNIT_ASSERT(!fixture.Channel->WhenClosed().HasValue());
             RunCompletionsOffThread(queue);
             UNIT_ASSERT(destroyed.GetFuture().Wait(TDuration::Seconds(5)));
@@ -2178,7 +2195,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             queue);
         Y_DEFER
         {
-            fixture.Channel->Close();
+            fixture.Channel->Close({});
             queue->RunAll();
         };
         UNIT_ASSERT(fixture.Channel->Activate());
@@ -2229,7 +2246,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             Y_DEFER
             {
                 if (fixture.Channel) {
-                    fixture.Channel->Close();
+                    fixture.Channel->Close({});
                 }
                 queue->RunAll();
             };
@@ -2239,7 +2256,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             if (state == EState::Closing) {
                 fixture.Transport->Connection->BeforeReceive = [&]
                 {
-                    fixture.Channel->Close();
+                    fixture.Channel->Close({});
                 };
             } else if (state == EState::OwnerGone) {
                 fixture.Transport->Connection->BeforeReceive = [&]
@@ -2255,7 +2272,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             UNIT_ASSERT(!destroyed.GetFuture().HasValue());
 
             if (fixture.Channel) {
-                fixture.Channel->Close();
+                fixture.Channel->Close({});
             }
             UNIT_ASSERT(!closed.HasValue());
             RunCompletionsOffThread(queue);

@@ -39,7 +39,9 @@ TResultOrError<THostDataEndpoint> CreateHostDataEndpoint(
     ui16 port,
     IClientConnectionHandlerPtr handler,
     IPeerManagerPtr peers,
-    TDataConfig dataConfig)
+    TDataConfig dataConfig,
+    NCloud::NIcV2::IPeerMetricsPtr peerMetrics,
+    TDataPlaneCounters counters)
 {
     if (!peers || !dataConfig.IsValid()) {
         return MakeError(
@@ -48,12 +50,17 @@ TResultOrError<THostDataEndpoint> CreateHostDataEndpoint(
     }
 
     auto [peer, error] =
-        peers->CreatePeer(std::move(host), port, std::move(handler));
+        peers->CreatePeer(
+            std::move(host),
+            port,
+            std::move(handler),
+            std::move(peerMetrics));
     if (HasError(error)) {
         return error;
     }
     auto sender = CreateDataRequestSender(peer);
-    auto endpoint = CreateDataEndpoint(std::move(sender), dataConfig);
+    auto endpoint =
+        CreateDataEndpoint(std::move(sender), dataConfig, std::move(counters));
     return THostDataEndpoint(std::move(peer), std::move(endpoint));
 }
 

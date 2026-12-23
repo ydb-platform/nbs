@@ -518,7 +518,7 @@ public:
 
     ~TRequestChannel() override
     {
-        Close();
+        Close({});
     }
 
     void SetConnection(IConnectionPtr connection)
@@ -568,10 +568,10 @@ public:
         return future;
     }
 
-    void Close() override
+    void Close(NProto::TError reason) override
     {
         const auto keepAlive = weak_from_this().lock();
-        State->Close({});
+        State->Close(reason);
     }
 
     TFuture<NProto::TError> WhenClosed() const override
@@ -671,7 +671,7 @@ NProto::TError TIncomingRequest::Reply(
 void TIncomingRequest::CloseChannel()
 {
     if (auto channel = Channel.lock()) {
-        channel->Close();
+        channel->Close({});
     }
 }
 

@@ -23,9 +23,15 @@ using NStorage::TEvService;
 using TReservationPtr = std::shared_ptr<TRequestTracker::TReservation>;
 
 template <typename TResponse>
-void ReplyError(IIncomingRequest& request, const NProto::TError& error)
+void ReplyError(
+    IIncomingRequest& request,
+    const NProto::TError& error,
+    const TRequestCounters& counters)
 {
-    request.Reply(std::make_unique<TResponse>(error));
+    CountError(counters, error);
+    if (HasError(request.Reply(std::make_unique<TResponse>(error)))) {
+        ++*counters.ReplyErrors;
+    }
 }
 
 // Payload size has already been checked. Compact a fragmented
@@ -55,6 +61,7 @@ struct TOperation
     TGuardedSgList Sglist;
     IIncomingRequestPtr Incoming;
     TCallContextPtr Context;
+    TRequestCountersPtr Counters;
 
     ~TOperation()
     {
@@ -163,17 +170,20 @@ class TDataTarget final
     const IBlockStorePtr Service;
     const ITaskQueuePtr Executor;
     const bool SyncExecute;
+    const TDataPlaneCounters Counters;
     const std::shared_ptr<TRequestTracker> Tracker;
 
 public:
     TDataTarget(
         IBlockStorePtr service,
         ITaskQueuePtr executor,
-        TDataConfig config)
+        TDataConfig config,
+        TDataPlaneCounters counters)
         : Service(std::move(service))
         , Executor(std::move(executor))
         , SyncExecute(config.SyncExecute)
-        , Tracker(std::make_shared<TRequestTracker>(config))
+        , Counters(std::move(counters))
+        , Tracker(std::make_shared<TRequestTracker>(config, Counters.Tracker))
     {}
 
     void RequestStop() override
@@ -194,17 +204,23 @@ public:
             case TEvService::EvReadBlocksRequest:
                 HandleDataRequest<
                     TEvService::TReadBlocksMethod,
-                    TBlockStoreReadBlocksLocalMethod>(std::move(request));
+                    TBlockStoreReadBlocksLocalMethod>(
+                    std::move(request),
+                    Counters.Read);
                 break;
             case TEvService::EvWriteBlocksRequest:
                 HandleDataRequest<
                     TEvService::TWriteBlocksMethod,
-                    TBlockStoreWriteBlocksLocalMethod>(std::move(request));
+                    TBlockStoreWriteBlocksLocalMethod>(
+                    std::move(request),
+                    Counters.Write);
                 break;
             case TEvService::EvZeroBlocksRequest:
                 HandleDataRequest<
                     TEvService::TZeroBlocksMethod,
-                    TBlockStoreZeroBlocksMethod>(std::move(request));
+                    TBlockStoreZeroBlocksMethod>(
+                    std::move(request),
+                    Counters.Zero);
                 break;
             default:
                 request->CloseChannel();
@@ -213,23 +229,32 @@ public:
 
 private:
     template <typename TEventMethod, typename TMethod>
-    void HandleDataRequest(IIncomingRequestPtr request)
+    void HandleDataRequest(
+        IIncomingRequestPtr request,
+        const TRequestCountersPtr& requestCounters)
     {
+        ++*requestCounters->Requests;
         auto [reservation, error] =
             Tracker->Acquire(request->GetEvent().GetSize());
         if (HasError(error)) {
-            ReplyError<typename TEventMethod::TResponse>(*request, error);
+            ReplyError<typename TEventMethod::TResponse>(
+                *request,
+                error,
+                *requestCounters);
             return;
         }
         auto execute = [weak = weak_from_this(),
                         reservation = std::move(reservation),
-                        request = std::move(request)]() mutable
+                        request = std::move(request),
+                        counters = requestCounters]() mutable
         {
             auto self = weak.lock();
             if (!self) {
+                auto error = MakeError(E_REJECTED, "IC V2 data target is gone");
                 ReplyError<typename TEventMethod::TResponse>(
                     *request,
-                    MakeError(E_REJECTED, "IC V2 data target is gone"));
+                    error,
+                    *counters);
                 return;
             }
             NProto::TError error;
@@ -238,20 +263,17 @@ private:
                 if (!HasError(error)) {
                     error = self->ExecuteRequest<TEventMethod, TMethod>(
                         request,
-                        reservation);
+                        reservation,
+                        counters);
                 }
             } catch (...) {
-                if (request) {
-                    ReplyError<typename TEventMethod::TResponse>(
-                        *request,
-                        MakeError(E_FAIL, CurrentExceptionMessage()));
-                }
-                return;
+                error = MakeError(E_FAIL, CurrentExceptionMessage());
             }
-            if (HasError(error)) {
+            if (request && HasError(error)) {
                 ReplyError<typename TEventMethod::TResponse>(
                     *request,
-                    error);
+                    error,
+                    *counters);
             }
         };
         if (SyncExecute) {
@@ -264,7 +286,8 @@ private:
     template <typename TEventMethod, typename TMethod>
     NProto::TError ExecuteRequest(
         IIncomingRequestPtr& incoming,
-        TReservationPtr reservation)
+        TReservationPtr reservation,
+        TRequestCountersPtr& counters)
     {
         auto event =
             incoming->GetEvent().Release<typename TEventMethod::TRequest>();
@@ -279,6 +302,7 @@ private:
             return error;
         }
         op->Incoming = std::move(incoming);
+        op->Counters = std::move(counters);
         ExecuteStorageRequest<TMethod>(std::move(op));
         return {};
     }
@@ -308,15 +332,22 @@ private:
                         });
                 });
         } catch (...) {
+            auto error = MakeError(E_FAIL, CurrentExceptionMessage());
             ReplyError<typename TOperation::TResponseEvent>(
                 *op->Incoming,
-                MakeError(E_FAIL, CurrentExceptionMessage()));
+                error,
+                *op->Counters);
         }
     }
 
     template <typename TOperation, typename TResponse>
     static void SendReply(TOperation& op, TResponse response)
     {
+        if (HasError(response.GetError())) {
+            CountError(*op.Counters, response.GetError());
+        } else {
+            CountBytes(*op.Counters, op.Payload.GetSize());
+        }
         auto& info = *response.MutableHeaders()->MutableThrottler();
         info.SetDelay(
             op.Context->Time(EProcessingStage::Postponed).MicroSeconds());
@@ -324,7 +355,9 @@ private:
             op.Context->Time(EProcessingStage::Shaping).MicroSeconds());
         auto event = std::make_unique<typename TOperation::TResponseEvent>();
         PrepareStorageResponse(*event, response, op.Payload);
-        op.Incoming->Reply(std::move(event));
+        if (HasError(op.Incoming->Reply(std::move(event)))) {
+            ++*op.Counters->ReplyErrors;
+        }
     }
 };
 
@@ -337,16 +370,22 @@ IDataTarget::~IDataTarget() = default;
 TResultOrError<IDataTargetPtr> CreateDataTarget(
     IBlockStorePtr service,
     ITaskQueuePtr executor,
-    TDataConfig config)
+    TDataConfig config,
+    TDataPlaneCounters counters)
 {
-    if (!service || !executor || !config.IsValid()) {
+    if (!service || !executor || !config.IsValid() || !counters.Read ||
+        !counters.Read->ReplyErrors || !counters.Write ||
+        !counters.Write->ReplyErrors || !counters.Zero ||
+        !counters.Zero->ReplyErrors)
+    {
         return MakeError(E_ARGUMENT, "invalid IC V2 data target configuration");
     }
     return IDataTargetPtr(
         std::make_shared<TDataTarget>(
             std::move(service),
             std::move(executor),
-            config));
+            config,
+            std::move(counters)));
 }
 
 }   // namespace NCloud::NBlockStore::NIcV2

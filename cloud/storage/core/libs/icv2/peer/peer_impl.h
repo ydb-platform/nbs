@@ -4,6 +4,7 @@
 
 #include <cloud/storage/core/libs/common/connection_handler.h>
 #include <cloud/storage/core/libs/icv2/handshake/handshake.h>
+#include <cloud/storage/core/libs/icv2/peer/iface/metrics.h>
 #include <cloud/storage/core/libs/icv2/tcp/address_resolver.h>
 #include <cloud/storage/core/libs/icv2/tcp/connector.h>
 
@@ -49,6 +50,7 @@ class TPeer final
     const TPeerDependencies Dependencies;
     const TString Host;
     const ui16 Port;
+    const IPeerMetricsPtr Metrics;
 
     TAdaptiveLock Lock;
     NProto::TError CloseError;
@@ -70,7 +72,8 @@ public:
         TPeerDependencies dependencies,
         TString host,
         ui16 port,
-        IClientConnectionHandlerPtr handler);
+        IClientConnectionHandlerPtr handler,
+        IPeerMetricsPtr metrics);
 
     ~TPeer() override;
 
@@ -82,6 +85,8 @@ public:
     void Close(NProto::TError error);
 
 private:
+    EPeerState ComputeStateLocked() const;
+
     IRequestChannelPtr GetReadyChannel() const;
     IRequestChannelPtr TakeChannel();
     TNotificationContext QueueNotification(EPeerEvent event);
@@ -114,7 +119,7 @@ private:
     void FinishAttempt(
         std::shared_ptr<TConnectionAttempt> attempt,
         TRequestChannelResult result);
-    void OnClosed(ui64 generation);
+    void OnClosed(ui64 generation, const NProto::TError& error);
     void DeliverAttemptResult(
         std::shared_ptr<TConnectionAttempt> attempt,
         TRequestChannelResult result,

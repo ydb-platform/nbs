@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "counters.h"
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -49,6 +50,7 @@ private:
     static_assert(std::atomic<TState>::is_always_lock_free);
 
     const TDataConfig Config;
+    const TRequestTrackerCounters Counters;
 
     // Admit requests and enter shutdown atomically.
     std::atomic<TState> State{TState{
@@ -59,7 +61,7 @@ private:
     NThreading::TPromise<void> Closed = NThreading::NewPromise<void>();
 
 public:
-    explicit TRequestTracker(TDataConfig config);
+    TRequestTracker(TDataConfig config, TRequestTrackerCounters counters);
     TResultOrError<std::shared_ptr<TReservation>> Acquire(ui64 bytes);
     NProto::TError CheckRunning() const;
 
