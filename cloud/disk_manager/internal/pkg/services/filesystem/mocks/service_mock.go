@@ -69,6 +69,26 @@ func (s *ServiceMock) DeleteQuota(
 	return args.String(0), args.Error(1)
 }
 
+func (s *ServiceMock) GetQuota(
+	ctx context.Context,
+	req *disk_manager.GetQuotaRequest,
+) (*disk_manager.Quota, error) {
+
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*disk_manager.Quota)
+	return res, args.Error(1)
+}
+
+func (s *ServiceMock) ListQuotas(
+	ctx context.Context,
+	req *disk_manager.ListQuotasRequest,
+) (*disk_manager.ListQuotasResponse, error) {
+
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*disk_manager.ListQuotasResponse)
+	return res, args.Error(1)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewServiceMock() *ServiceMock {
