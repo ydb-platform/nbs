@@ -457,14 +457,11 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         sessionsSynced += shardSessionsInfo.SessionCount;
     }
 
-    // the batched sync writes what it has sent to the log by itself
-    if (msg->ShardSessionsInfos) {
-        LOG_INFO(ctx, TFileStoreComponents::TABLET,
-            "%s Synced %u sessions for %lu shards",
-            LogTag.c_str(),
-            sessionsSynced,
-            msg->ShardSessionsInfos.size());
-    }
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s Synced %u sessions for %lu shards",
+        LogTag.c_str(),
+        sessionsSynced,
+        msg->ShardSessionsInfos.size());
 
     WorkerActors.erase(ev->Sender);
     ScheduleSyncSessions(ctx);
