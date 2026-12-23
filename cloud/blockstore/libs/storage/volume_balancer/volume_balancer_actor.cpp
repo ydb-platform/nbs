@@ -98,6 +98,7 @@ void TVolumeBalancerActor::RegisterCounters(const TActorContext& ctx)
     ManuallyPreempted = serviceCounters->GetCounter("ManuallyPreempted", false);
     BalancerPreempted = serviceCounters->GetCounter("BalancerPreempted", false);
     InitiallyPreempted = serviceCounters->GetCounter("InitiallyPreempted", false);
+    WaitingPull = serviceCounters->GetCounter("WaitingPull", false);
 
     CpuWaitCounter = serverCounters->GetCounter("CpuWait", false);
 
@@ -186,6 +187,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
         ui64 numManuallyPreempted = 0;
         ui64 numBalancerPreempted = 0;
         ui64 numInitiallyPreempted = 0;
+        ui64 numWaitingPull = 0;
         for (const auto& v: msg->VolumeStats) {
             LOG_DEBUG_S(
                 ctx,
@@ -207,7 +209,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
                     break;
                 }
                 case NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
-                    // TODO: add counters
+                    ++numWaitingPull;
                     break;
                 }
                 default: {
@@ -218,6 +220,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
         *ManuallyPreempted = numManuallyPreempted;
         *BalancerPreempted = numBalancerPreempted;
         *InitiallyPreempted = numInitiallyPreempted;
+        *WaitingPull = numWaitingPull;
 
         auto status = VolumeStats->GatherVolumePerfStatuses();
         THashMap<TString, ui32> statusMap(status.begin(), status.end());
