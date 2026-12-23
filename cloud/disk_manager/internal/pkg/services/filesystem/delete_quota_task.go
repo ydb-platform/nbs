@@ -10,7 +10,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks"
-	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -59,12 +58,7 @@ func (t *deleteQuotaTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	err := t.deleteQuota(ctx, execCtx)
-	if err != nil {
-		return errors.NewRetriableErrorWithIgnoreRetryLimit(err)
-	}
-
-	return nil
+	return t.deleteQuota(ctx, execCtx)
 }
 
 func (t *deleteQuotaTask) Cancel(
@@ -84,4 +78,9 @@ func (t *deleteQuotaTask) GetMetadata(
 
 func (t *deleteQuotaTask) GetResponse() proto.Message {
 	return &empty.Empty{}
+}
+
+// Quota deletion should be retried indefinitely.
+func (t *deleteQuotaTask) IgnoreRetryLimit() bool {
+	return true
 }
