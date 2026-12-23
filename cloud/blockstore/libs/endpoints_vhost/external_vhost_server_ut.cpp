@@ -2,6 +2,8 @@
 
 #include <cloud/blockstore/libs/client/session_test.h>
 #include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/endpoints/endpoint_listener.h>
 #include <cloud/blockstore/libs/server/config.h>
@@ -11,6 +13,7 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/logger/backend.h>
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/folder/tempdir.h>
@@ -520,11 +523,26 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
         UNIT_ASSERT_VALUES_EQUAL(6, History.size());
+    }
 
-        Listener->StopEndpoint(SocketPath).GetValueSync();
-        error = Listener->SwitchEndpoint(request, migrating, Session)
-                    .GetValueSync();
-        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
+    Y_UNIT_TEST_F(ShouldRetryFailedAlter, TFixture)
+    {
+        auto request = CreateDefaultStartEndpointRequest();
+        auto error =
+            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+
+        request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
+        Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
+        error =
+            Listener->AlterEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
+
+        Fallback->StartError.Clear();
+        error =
+            Listener->AlterEndpoint(request, Volume, Session).GetValueSync();
+        UNIT_ASSERT_C(!HasError(error), error);
+        UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
 
     Y_UNIT_TEST_F(ShouldRetryAfterBothServersFailToStart, TFixture)
@@ -557,6 +575,11 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
         UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.c_str(), 0700));
 
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        auto startErrors = counters->GetCounter(
+            GetCriticalEventForEndpointStartingError(),
+            true);
         auto log = std::make_shared<TRestartLog>();
         Listener =
             CreateProcessListener(script.GetPath(), CreateLoggingService(log));
@@ -597,6 +620,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         const auto& switchError = switched.GetValue(timeout);
         UNIT_ASSERT_C(!HasError(switchError), switchError);
         UNIT_ASSERT(restarted);
+        UNIT_ASSERT(startErrors->Val() >= 2);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
 

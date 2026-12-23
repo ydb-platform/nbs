@@ -5,12 +5,15 @@
 #include <util/folder/path.h>
 #include <util/generic/maybe.h>
 #include <util/generic/scope.h>
+#include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/stream/file.h>
+#include <util/string/cast.h>
 #include <util/system/env.h>
 #include <util/system/file.h>
 #include <util/system/tempfile.h>
 
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -31,6 +34,16 @@ TString ReadAll(TFileHandle& handle)
     return TUnbufferedFileInput(TFile(handle.Release())).ReadAll();
 }
 
+ui64 ReadBlockedSignals(TFileHandle& output)
+{
+    const auto status = ReadAll(output);
+    TStringBuf prefix;
+    TStringBuf signals;
+    UNIT_ASSERT(TStringBuf(status).TrySplit("SigBlk:\t", prefix, signals));
+    constexpr auto HexBase = 16;
+    return IntFromString<ui64, HexBase>(signals.Before('\n'));
+}
+
 bool IsNotFound(const TServiceError& error)
 {
     return error.GetCode() == MAKE_SYSTEM_ERROR(ENOENT);
@@ -46,12 +59,61 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
     {
         auto child = SpawnChild(
             "/bin/sh",
-            {"-c", R"(printf '%s' "$1" && printf '%s' "$2" >&2)", "sh", "a b", "err"});
+            {
+                "-c",
+                R"(printf '%s' "$1" && printf '%s' "$2" >&2)",
+                "sh",
+                "a b",
+                "err",
+            },
+            {});
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
 
         UNIT_ASSERT_VALUES_EQUAL("a b", ReadAll(child.StdOut));
         UNIT_ASSERT_VALUES_EQUAL("err", ReadAll(child.StdErr));
+    }
+
+    Y_UNIT_TEST(ShouldBlockRequestedSignalsOnlyInChild)
+    {
+        sigset_t original{};
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            ::pthread_sigmask(SIG_SETMASK, nullptr, &original));
+        auto mask = original;
+        ::sigdelset(&mask, SIGINT);
+        ::sigdelset(&mask, SIGUSR1);
+        ::sigaddset(&mask, SIGUSR2);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            ::pthread_sigmask(SIG_SETMASK, &mask, nullptr));
+        Y_DEFER
+        {
+            ::pthread_sigmask(SIG_SETMASK, &original, nullptr);
+        };
+
+        auto plain = SpawnChild("/bin/cat", {"/proc/self/status"}, {});
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, plain.Wait().GetCode());
+        const auto inherited = ReadBlockedSignals(plain.StdOut);
+        const auto requested = (1ULL << (SIGINT - 1)) | (1ULL << (SIGUSR1 - 1));
+        UNIT_ASSERT_VALUES_EQUAL(0, inherited & requested);
+        UNIT_ASSERT(inherited & (1ULL << (SIGUSR2 - 1)));
+
+        auto child =
+            SpawnChild("/bin/cat", {"/proc/self/status"}, {SIGINT, SIGUSR1});
+        const auto sent = child.SendSignal(SIGUSR1);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, sent);
+        UNIT_ASSERT_VALUES_EQUAL(
+            inherited | requested,
+            ReadBlockedSignals(child.StdOut));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            ::pthread_sigmask(SIG_SETMASK, nullptr, &mask));
+        UNIT_ASSERT_VALUES_EQUAL(0, ::sigismember(&mask, SIGINT));
+        UNIT_ASSERT_VALUES_EQUAL(0, ::sigismember(&mask, SIGUSR1));
+        UNIT_ASSERT_VALUES_EQUAL(1, ::sigismember(&mask, SIGUSR2));
     }
 
     Y_UNIT_TEST(ShouldResolveBinaryPathThroughPath)
@@ -77,18 +139,18 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
         // PATH does not contain the current directory.
         SetEnv("PATH", "/nonexistent");
         UNIT_ASSERT_EXCEPTION_SATISFIES(
-            SpawnChild(name, {}),
+            SpawnChild(name, {}, {}),
             TServiceError,
             IsNotFound);
 
-        auto child = SpawnChild(script.Name(), {});
+        auto child = SpawnChild(script.Name(), {}, {});
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, child.Wait().GetCode());
         UNIT_ASSERT_VALUES_EQUAL("ok", ReadAll(child.StdOut));
 
         // PATH contains the current directory.
         SetEnv("PATH", ".");
-        auto pathChild = SpawnChild(name, {});
+        auto pathChild = SpawnChild(name, {}, {});
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, pathChild.Wait().GetCode());
         UNIT_ASSERT_VALUES_EQUAL("ok", ReadAll(pathChild.StdOut));
@@ -97,7 +159,7 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
     Y_UNIT_TEST(ShouldThrowWhenExecFails)
     {
         UNIT_ASSERT_EXCEPTION_SATISFIES(
-            SpawnChild("/nonexistent/binary", {}),
+            SpawnChild("/nonexistent/binary", {}, {}),
             TServiceError,
             [](const TServiceError& error)
             {
@@ -108,7 +170,7 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 
     Y_UNIT_TEST(ShouldClearPidIfChildWasAlreadyReaped)
     {
-        auto child = SpawnChild("/bin/true", {});
+        auto child = SpawnChild("/bin/true", {}, {});
         const auto pid = child.GetPid();
         pid_t waited = 0;
         do {
@@ -125,7 +187,7 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 
     Y_UNIT_TEST(ShouldIgnoreSignalsAfterMoveAndWait)
     {
-        auto child = SpawnChild("/bin/true", {});
+        auto child = SpawnChild("/bin/true", {}, {});
         auto owner = std::move(child);
         UNIT_ASSERT_VALUES_EQUAL(0, child.GetPid());
         UNIT_ASSERT_VALUES_EQUAL(0, child.SendSignal(-1));
@@ -135,7 +197,7 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 
     Y_UNIT_TEST(ShouldKillChildWhileWaiting)
     {
-        auto child = SpawnChild("/bin/sleep", {"5"});
+        auto child = SpawnChild("/bin/sleep", {"5"}, {});
         std::thread stopper([&] { child.Kill(); });
         const auto result = child.Wait();
         stopper.join();

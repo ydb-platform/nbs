@@ -9,6 +9,7 @@
 
 #include <sys/types.h>
 
+#include <initializer_list>
 #include <memory>
 
 namespace NCloud::NBlockStore::NServer {
@@ -28,7 +29,8 @@ private:
 
     friend TChild SpawnChild(
         const TString& binaryPath,
-        const TVector<TString>& args);
+        const TVector<TString>& args,
+        std::initializer_list<int> signalsToBlock);
     TChild() = default;
 
 public:
@@ -56,6 +58,11 @@ public:
 // PATH. Executable scripts need a shebang. Errors reported by posix_spawnp
 // throw TServiceError. On Linux, reporting exec errors this way requires
 // glibc 2.24 or newer. Older glibc may return a child that exits with 127.
-TChild SpawnChild(const TString& binaryPath, const TVector<TString>& args);
+// The child inherits the calling thread's signal mask and additionally
+// blocks signalsToBlock before exec.
+TChild SpawnChild(
+    const TString& binaryPath,
+    const TVector<TString>& args,
+    std::initializer_list<int> signalsToBlock);
 
 }   // namespace NCloud::NBlockStore::NServer

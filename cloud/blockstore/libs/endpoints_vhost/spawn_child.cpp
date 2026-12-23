@@ -5,6 +5,7 @@
 #include <util/system/guard.h>
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -131,7 +132,8 @@ NProto::TError TChild::Wait()
 
 TChild SpawnChild(
     const TString& binaryPath,
-    const TVector<TString>& args)
+    const TVector<TString>& args,
+    std::initializer_list<int> signalsToBlock)
 {
     TPipe stdOut;
     TPipe stdErr;
@@ -161,6 +163,28 @@ TChild SpawnChild(
         "posix_spawn_file_actions_adddup2 stderr",
         ::posix_spawn_file_actions_adddup2(&actions, stdErr.W, STDERR_FILENO));
 
+    sigset_t mask{};
+    CheckSystemError(
+        "pthread_sigmask",
+        ::pthread_sigmask(SIG_SETMASK, nullptr, &mask));
+    for (int sig: signalsToBlock) {
+        CheckSystemError("sigaddset", ::sigaddset(&mask, sig) == 0 ? 0 : errno);
+    }
+
+    posix_spawnattr_t attrs;
+    CheckSystemError("posix_spawnattr_init", ::posix_spawnattr_init(&attrs));
+    Y_DEFER
+    {
+        ::posix_spawnattr_destroy(&attrs);
+    };
+
+    CheckSystemError(
+        "posix_spawnattr_setsigmask",
+        ::posix_spawnattr_setsigmask(&attrs, &mask));
+    CheckSystemError(
+        "posix_spawnattr_setflags",
+        ::posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETSIGMASK));
+
     TChild child;
     child.StdOut = std::move(stdOut.R);
     child.StdErr = std::move(stdErr.R);
@@ -170,7 +194,7 @@ TChild SpawnChild(
         &child.State->Pid,
         binaryPath.c_str(),
         &actions,
-        nullptr,   // attrp
+        &attrs,
         qargs.data(),
         ::environ);
     if (err) {

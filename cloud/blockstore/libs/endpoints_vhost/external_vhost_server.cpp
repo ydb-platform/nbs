@@ -48,7 +48,6 @@
 
 #include <csignal>
 #include <thread>
-#include <variant>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -520,7 +519,13 @@ private:
 
     TIntrusivePtr<TEndpointProcess> StartProcess()
     {
-        TChild process = SpawnChild(BinaryPath, Args);
+        TChild process = SpawnChild(
+            BinaryPath,
+            Args,
+            {
+                SIGINT,    // Defer shutdown until sigwait().
+                SIGUSR1,   // Defer stats requests until sigwait().
+            });
         Y_SCOPE_EXIT(&process) {
             if (process.GetPid()) {
                 process.Kill();
@@ -574,9 +579,12 @@ private:
             LastRestartAt = TInstant::Now();
             return StartProcess();
         } catch (...) {
+            const TString message = CurrentExceptionMessage();
             STORAGE_ERROR(
-                LogPrefix << "Can't restart external endpoint: "
-                          << CurrentExceptionMessage());
+                LogPrefix << "Can't restart external endpoint: " << message);
+            ReportEndpointStartingError(
+                message,
+                {{"disk", Stats.DiskId}, {"client", Stats.ClientId}});
         }
 
         return nullptr;
@@ -588,16 +596,6 @@ private:
 class TExternalVhostEndpointListener final: public IEndpointListener
 {
 private:
-    struct TFallback
-    {
-    };
-
-    struct TStopped
-    {
-    };
-
-    using TBackend = std::variant<TFallback, TStopped, IExternalEndpointPtr>;
-
     const TServerAppConfigPtr ServerConfig;
     const ILoggingServicePtr Logging;
     const IServerStatsPtr ServerStats;
@@ -611,7 +609,7 @@ private:
 
     TLog Log;
 
-    THashMap<TString, TBackend> Endpoints;
+    THashMap<TString, IExternalEndpointPtr> Endpoints;
     TMap<i32, TString> OldEndpoints;
 
 public:
@@ -647,8 +645,7 @@ public:
     {
         const auto& socketPath = request.GetUnixSocketPath();
 
-        const TBackend* existing = Endpoints.FindPtr(socketPath);
-        if (existing && !std::holds_alternative<TStopped>(*existing)) {
+        if (Endpoints.contains(socketPath)) {
             return MakeFuture(MakeError(E_ARGUMENT, TStringBuilder()
                 << "endpoint " << socketPath.Quote()
                 << " has already been started"));
@@ -664,7 +661,7 @@ public:
                     volume,
                     std::move(session)));
             if (!HasError(error)) {
-                Endpoints.insert_or_assign(socketPath, TFallback{});
+                Endpoints.emplace(socketPath, nullptr);
             }
             return MakeFuture(std::move(error));
         }
@@ -679,15 +676,12 @@ public:
     {
         const auto& socketPath = request.GetUnixSocketPath();
 
-        const TBackend* backend = Endpoints.FindPtr(socketPath);
-        if (!backend) {
-            return MakeFuture(MakeError(E_NOT_FOUND, TStringBuilder()
-                << "endpoint " << socketPath.Quote() << " not found"));
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
+            return StartEndpoint(request, volume, std::move(session));
         }
 
-        if (std::holds_alternative<TFallback>(*backend) &&
-            !CanStartExternalEndpoint(request, volume))
-        {
+        if (!*endpoint && !CanStartExternalEndpoint(request, volume)) {
             return FallbackListener->AlterEndpoint(request, volume, std::move(session));
         }
 
@@ -703,38 +697,28 @@ public:
                 << " has already been stopped"));
         }
 
-        TBackend backend = std::move(it->second);
+        IExternalEndpointPtr ep = std::move(it->second);
         Endpoints.erase(it);
 
-        if (const IExternalEndpointPtr* ep =
-                std::get_if<IExternalEndpointPtr>(&backend))
-        {
-            return (*ep)->Stop();
+        if (ep) {
+            return ep->Stop();
         }
 
-        if (std::holds_alternative<TFallback>(backend)) {
-            return FallbackListener->StopEndpoint(socketPath);
-        }
-
-        return MakeFuture<NProto::TError>();
+        return FallbackListener->StopEndpoint(socketPath);
     }
 
     NProto::TError RefreshEndpoint(
         const TString& socketPath,
         const NProto::TVolume& volume) override
     {
-        const TBackend* backend = Endpoints.FindPtr(socketPath);
-        if (!backend) {
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
             return MakeError(E_NOT_FOUND, TStringBuilder()
                 << "endpoint " << socketPath.Quote() << " not found");
         }
 
-        if (std::holds_alternative<TFallback>(*backend)) {
+        if (!*endpoint) {
             return FallbackListener->RefreshEndpoint(socketPath, volume);
-        }
-
-        if (std::holds_alternative<TStopped>(*backend)) {
-            return MakeError(E_INVALID_STATE, "endpoint has stopped");
         }
 
         // TODO: NBS-4151
@@ -748,17 +732,13 @@ public:
         NClient::ISessionPtr session) override
     {
         const auto& socketPath = request.GetUnixSocketPath();
-        const TBackend* backend = Endpoints.FindPtr(socketPath);
-        if (!backend) {
-            return MakeFuture(MakeError(E_NOT_FOUND, TStringBuilder()
-                << "endpoint " << socketPath.Quote() << " not found"));
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
+            return StartEndpoint(request, volume, std::move(session));
         }
 
-        const bool external =
-            std::holds_alternative<IExternalEndpointPtr>(*backend);
-        if (std::holds_alternative<TStopped>(*backend) ||
-            external != CanStartExternalEndpoint(request, volume))
-        {
+        const bool isExternalEndpoint = *endpoint != nullptr;
+        if (isExternalEndpoint != CanStartExternalEndpoint(request, volume)) {
             return TrySwitchEndpoint(request, volume, std::move(session));
         }
 
@@ -778,14 +758,10 @@ private:
             << ", epType=" << GetEndpointTypeName(epType)
             << ", external=" << CanStartExternalEndpoint(request, volume));
 
-        const auto& socketPath = request.GetUnixSocketPath();
-        TFuture<NProto::TError> stopped = StopEndpoint(socketPath);
-        // Keep the registration across a failed switch so migration can retry.
-        Endpoints.emplace(socketPath, TStopped{});
-
         // The stop callback may run on the libvhost control thread. Resume
         // on the service executor before registering another device.
-        NProto::TError error = Executor->ExtractResponse(std::move(stopped));
+        NProto::TError error = Executor->ExtractResponse(
+            StopEndpoint(request.GetUnixSocketPath()));
         if (HasError(error)) {
             return MakeFuture(std::move(error));
         }
