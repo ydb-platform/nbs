@@ -44,6 +44,7 @@ public:
                     TErrorResponse(E_ARGUMENT, "Failed to parse input")));
 
             Die(ctx);
+            return;
         }
         NProtoPrivate::TListLocalFileStoresResponse response;
 
