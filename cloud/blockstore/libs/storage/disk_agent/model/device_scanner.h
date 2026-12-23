@@ -3,10 +3,12 @@
 #include "public.h"
 
 #include <cloud/blockstore/config/disk.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/hash_set.h>
 #include <util/generic/string.h>
+#include <util/generic/vector.h>
 
 #include <functional>
 
@@ -21,7 +23,9 @@ using TDeviceCallback = std::function<NProto::TError(
     ui32 fileBlockSize,
     ui64 fileSize)>;
 
-NProto::TError FindDevices(
+// Continues scanning after individual device or path configuration errors and
+// returns all errors encountered during the scan.
+TVector<NProto::TError> FindDevices(
     const NProto::TStorageDiscoveryConfig& config,
     const THashSet<TString>& allowedPaths,
     TDeviceCallback callback);
