@@ -556,21 +556,6 @@ private:
             request.GetHeaders().GetClientId(),
             NProto::VOLUME_ACCESS_READ_ONLY);
 
-        auto token = GetAccessToken(request.GetDeviceUUID());
-        if (token->SecureEraseInProgress) {
-            const auto& clientId = request.GetHeaders().GetClientId();
-            if (clientId != CheckHealthClientId) {
-                ReportDiskAgentIoDuringSecureErase(
-                    {{"device", request.GetDeviceUUID()},
-                     {"client", clientId},
-                     {"start", request.GetStartIndex()},
-                     {"blocks", request.GetBlocksCount()},
-                     {"isWrite", 0},
-                     {"isRdma", 1}});
-            }
-            return MakeError(E_REJECTED, "Secure erase in progress");
-        }
-
         auto req = std::make_shared<NProto::TReadBlocksRequest>();
 
         req->SetStartIndex(request.GetStartIndex());
@@ -582,12 +567,30 @@ private:
             dataBuffer.RSeek(request.GetBlocksCount() * request.GetBlockSize());
         }
 
-        auto future = device->ReadBlocks(
-            Now(),
-            std::move(callContext),
-            std::move(req),
-            request.GetBlockSize(),
-            dataBuffer);
+        TFuture<NProto::TReadBlocksResponse> future;
+        {
+            auto token = GetAccessToken(request.GetDeviceUUID());
+            if (token->SecureEraseInProgress) {
+                const auto& clientId = request.GetHeaders().GetClientId();
+                if (clientId != CheckHealthClientId) {
+                    ReportDiskAgentIoDuringSecureErase(
+                        {{"device", request.GetDeviceUUID()},
+                         {"client", clientId},
+                         {"start", request.GetStartIndex()},
+                         {"blocks", request.GetBlocksCount()},
+                         {"isWrite", 0},
+                         {"isRdma", 1}});
+                }
+                return MakeError(E_REJECTED, "Secure erase in progress");
+            }
+
+            future = device->ReadBlocks(
+                Now(),
+                std::move(callContext),
+                std::move(req),
+                request.GetBlockSize(),
+                dataBuffer);
+        }
 
         SubscribeForResponse(
             std::move(future),
