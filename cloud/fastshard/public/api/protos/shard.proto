@@ -39,7 +39,11 @@ message TStorageGroup
 message TPersistentFastShardConfig
 {
     repeated TStorageGroup StorageGroups = 1;
+
+    // Store up to this number of inodes per storage group.
     uint64 NodesPerGroup = 2;
+
+    // Expect to have this much capacity per storage group.
     uint64 ExpectedGroupCapacity = 3;
 
     // Retry policy for storage node requests. Zero values mean defaults:
@@ -51,6 +55,9 @@ message TPersistentFastShardConfig
 
     // Shard PageStore data page cache size (metadata pages are always cached).
     uint32 MaxCachedDataPages = 7;
+
+    // Store up to this number of sessions per storage group.
+    uint64 SessionsPerGroup = 8;
 }
 
 message TMemFastShardConfig

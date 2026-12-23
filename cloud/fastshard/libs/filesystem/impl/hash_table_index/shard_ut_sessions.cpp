@@ -153,6 +153,8 @@ TEST(HashTableIndexShardSessionsTest, CreatesResetsAndDestroysSessions)
     silk::Logger::setLevel(silk::LogLevel::DEBUG);
 
     TShardFixture fx;
+    const ui64 sessionCount = 10'000;
+    fx.Config.SetSessionsPerGroup(sessionCount);
     auto error = fx.Start();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
@@ -161,7 +163,7 @@ TEST(HashTableIndexShardSessionsTest, CreatesResetsAndDestroysSessions)
     //
 
     const ui64 slotPageCount =
-        TSessionTable::CalcRequiredPageCount(PageSize) - 1;
+        TSessionTable::CalcRequiredPageCount(sessionCount, PageSize) - 1;
     EXPECT_EQ(
         slotPageCount * (PageSize / SessionSlotSize),
         fx.Stats().TotalSessionCount);
@@ -734,10 +736,13 @@ TEST(HashTableIndexShardSessionsTest, ReportsOutOfSpaceWhenFull)
     silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TShardFixture fx;
+    fx.Config.SetSessionsPerGroup(1024); // low number - to make the test
+                                         // complete faster
     auto error = fx.Start();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     const ui64 slotCount = fx.Stats().TotalSessionCount;
+    ASSERT_EQ(1024U, slotCount);
     for (ui64 i = 0; i < slotCount; ++i) {
         auto response = fx.Create("client" + ToString(i), "session");
         ASSERT_EQ(S_OK, response.GetError().GetCode())

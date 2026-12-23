@@ -17,7 +17,12 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
+constexpr ui64 DefaultMaxCachedDataSize = 1_GB; // pretty modest, makes sense to
+                                                // override, doesn't affect the
+                                                // layout
+constexpr ui64 DefaultSessionsPerGroup = 100'000; // a pretty large amount,
+                                                  // it's very unlikely that
+                                                  // we'd need this much
 
 //
 // The handle table is sized for this many handles per node the node table
@@ -239,7 +244,10 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("lock table metadata pages=%lu", lockTablePageCount);
     totalPageCount += lockTablePageCount;
 
+    const ui64 sessionCount = config.GetSessionsPerGroup()
+        ? config.GetSessionsPerGroup() : DefaultSessionsPerGroup;
     const ui64 sessionTablePageCount = TSessionTable::CalcRequiredPageCount(
+        sessionCount,
         pageSize);
     SILK_INFO("session table metadata pages=%lu", sessionTablePageCount);
     totalPageCount += sessionTablePageCount;
@@ -307,7 +315,12 @@ void THashTableIndexShardImpl::InitDataStructures()
 
     const ui64 sessionTableOffset = firstPageNo * PageSize;
     SILK_INFO("session table offset=%lu", sessionTableOffset);
-    const ui64 sessionTablePageCount = Sessions.Init(firstPageNo, PageStore);
+    const ui64 sessionCount = Config.GetSessionsPerGroup()
+        ? Config.GetSessionsPerGroup() : DefaultSessionsPerGroup;
+    const ui64 sessionTablePageCount = Sessions.Init(
+        sessionCount,
+        firstPageNo,
+        PageStore);
     firstPageNo += sessionTablePageCount;
 
     const ui64 pageIndexOffset = firstPageNo * PageSize;
@@ -442,8 +455,8 @@ NCloud::NProto::TError THashTableIndexShardImpl::ValidateConfigUpdate(
     const auto& oldPersistentConfig = oldConfig.GetPersistentConfig();
     const auto& newPersistentConfig = newConfig.GetPersistentConfig();
 
-    const auto oldNodesPerGroup = oldPersistentConfig.GetNodesPerGroup();
-    const auto newNodesPerGroup = newPersistentConfig.GetNodesPerGroup();
+    const ui64 oldNodesPerGroup = oldPersistentConfig.GetNodesPerGroup();
+    const ui64 newNodesPerGroup = newPersistentConfig.GetNodesPerGroup();
     if (newNodesPerGroup != oldNodesPerGroup) {
         return MakeError(
             E_ARGUMENT,
@@ -452,14 +465,30 @@ NCloud::NProto::TError THashTableIndexShardImpl::ValidateConfigUpdate(
                 << oldNodesPerGroup << ", new " << newNodesPerGroup);
     }
 
-    const auto oldCapacity = oldPersistentConfig.GetExpectedGroupCapacity();
-    const auto newCapacity = newPersistentConfig.GetExpectedGroupCapacity();
+    const ui64 oldCapacity = oldPersistentConfig.GetExpectedGroupCapacity();
+    const ui64 newCapacity = newPersistentConfig.GetExpectedGroupCapacity();
     if (newCapacity != oldCapacity) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
                 << "fast shard config expected group capacity mismatch: old "
                 << oldCapacity << ", new " << newCapacity);
+    }
+
+    const ui64 oldSessionsPerGroup = oldPersistentConfig.GetSessionsPerGroup();
+    const ui64 newSessionsPerGroup = newPersistentConfig.GetSessionsPerGroup();
+    const bool sessionsPerGroupMatches = oldSessionsPerGroup
+        ? oldSessionsPerGroup == newSessionsPerGroup
+        : !newSessionsPerGroup
+        || newSessionsPerGroup == DefaultSessionsPerGroup;
+    if (!sessionsPerGroupMatches) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "fast shard config expected sessions per group mismatch:"
+                << " old " << oldSessionsPerGroup
+                << ", new " << newSessionsPerGroup
+                << ", default " << DefaultSessionsPerGroup);
     }
 
     return {};

@@ -44,7 +44,9 @@ private:
     std::unique_ptr<THt> Slots;
 
 public:
-    [[nodiscard]] static ui64 CalcRequiredPageCount(ui32 pageSize);
+    [[nodiscard]] static ui64 CalcRequiredPageCount(
+        ui64 sessionCount,
+        ui32 pageSize);
 
     /**
      * Checks that a client id can be stored in the table and looked up by: it
@@ -77,7 +79,7 @@ public:
         const TString& clientId,
         const TString& sessionId);
 
-    ui64 Init(ui64 firstPageNo, IPageStorePtr pageStore);
+    ui64 Init(ui64 sessionCount, ui64 firstPageNo, IPageStorePtr pageStore);
 
     [[nodiscard]] ui64 GetSlotCount() const
     {
