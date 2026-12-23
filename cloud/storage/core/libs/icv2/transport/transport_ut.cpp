@@ -86,12 +86,12 @@ struct TTestTransportMetrics final: ITransportMetrics
     std::atomic<i64> Bytes = 0;
     std::atomic<size_t> LimitReached = 0;
 
-    void OnOutputQueueBytesChanged(i64 delta) override
+    void OnOutputQueueBytesChanged(i64 delta) noexcept override
     {
         Bytes.fetch_add(delta);
     }
 
-    void OnOutputQueueLimitReached() override
+    void OnOutputQueueLimitReached() noexcept override
     {
         ++LimitReached;
     }

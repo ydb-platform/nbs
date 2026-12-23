@@ -287,7 +287,7 @@ TTransportSwitcherCounters MakeTransportSwitcherCounters(
         .PreferredActivations =
             cellCounters->GetCounter("PreferredTransportActivations", true),
         .FallbackActivations =
-            cellCounters->GetCounter("FallbackActivations", true),
+            cellCounters->GetCounter("FallbackTransportActivations", true),
         .SetupFailures =
             cellCounters->GetCounter("PreferredTransportSetupFailures", true),
     };

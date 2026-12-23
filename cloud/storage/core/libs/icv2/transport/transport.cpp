@@ -828,12 +828,12 @@ private:
 class TTransportMetricsStub final: public ITransportMetrics
 {
 public:
-    void OnOutputQueueBytesChanged(i64 delta) override
+    void OnOutputQueueBytesChanged(i64 delta) noexcept override
     {
         Y_UNUSED(delta);
     }
 
-    void OnOutputQueueLimitReached() override
+    void OnOutputQueueLimitReached() noexcept override
     {}
 };
 

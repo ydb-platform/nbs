@@ -1159,19 +1159,10 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Service->Start();
         fixture.Connector->Start();
         const auto silent = fixture.Connect();
-        WaitCounter(
-            fixture.Counters->GetCounter("AcceptedConnections", true),
-            1);
+        WaitCounter(fixture.Counters->GetCounter("HandshakeTimeouts", true), 1);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
-        // The handshake provider uses the monotonic clock for its deadline.
-        WaitCounter(
-            fixture.Counters->GetCounter("HandshakeErrors", true),
-            1);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            fixture.Counters->GetCounter("HandshakeTimeouts", true)->Val());
+            fixture.Counters->GetCounter("HandshakeErrors", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
@@ -1192,8 +1183,11 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Connector->Start();
         auto socket = fixture.Connect();
         WaitCounter(
-            fixture.Counters->GetCounter("AcceptedConnections", true),
+            fixture.Counters->GetCounter("PendingHandshakes", false),
             1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fixture.Counters->GetCounter("AcceptedConnections", true)->Val());
         auto first =
             std::async(std::launch::async, [&] { fixture.Service->Stop(); });
         auto second =
@@ -1249,11 +1243,11 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         fixture.Connector->Start();
         auto silent = fixture.Connect();
         WaitCounter(
-            fixture.Counters->GetCounter("AcceptedConnections", true),
+            fixture.Counters->GetCounter("PendingHandshakes", false),
             1);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            fixture.Counters->GetCounter("PendingHandshakes", false)->Val());
+            fixture.Counters->GetCounter("AcceptedConnections", true)->Val());
         auto rejected = fixture.Connect();
         WaitCounter(
             fixture.Counters->GetCounter("RejectedConnections", true),

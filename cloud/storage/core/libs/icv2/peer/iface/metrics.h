@@ -8,7 +8,6 @@ namespace NCloud::NIcV2 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Why an outgoing connection attempt or an established channel ended.
 enum class EPeerFailureReason
 {
     DnsError,
@@ -19,8 +18,11 @@ enum class EPeerFailureReason
     HandshakeTimeout,
     ChannelSetupError,   // Channel creation or activation failed.
     InternalError,       // A connection step threw an exception.
+};
+
+enum class EChannelCloseReason
+{
     TransportError,
-    PeerClosed,
     ProtocolError,
     HandlerFailed,
     Local,
@@ -31,13 +33,14 @@ struct IPeerMetrics
 {
     virtual ~IPeerMetrics() = default;
 
-    virtual void OnConnectionFailed(EPeerFailureReason reason) = 0;
+    virtual void OnConnectionFailed(EPeerFailureReason reason) noexcept = 0;
 
-    // Repeated notifications of the same state are possible. Connecting means
-    // a new attempt, Connected a successful one.
-    virtual void OnStateChanged(EPeerState state) = 0;
+    // Called under the peer lock. Do not call back into the peer.
+    // Count attempts and successes only on transitions into Connecting
+    // and Connected respectively. Ignore repeated notifications.
+    virtual void OnStateChanged(EPeerState state) noexcept = 0;
 
-    virtual void OnChannelClosed(EPeerFailureReason reason) = 0;
+    virtual void OnChannelClosed(EChannelCloseReason reason) noexcept = 0;
 };
 
 using IPeerMetricsPtr = std::shared_ptr<IPeerMetrics>;

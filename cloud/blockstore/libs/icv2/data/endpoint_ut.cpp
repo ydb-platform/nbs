@@ -736,6 +736,14 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(1, f.Zeroes);
     }
 
+    Y_UNIT_TEST(RejectsOutgoingCountersForIncomingTarget)
+    {
+        TFixture f;
+        const auto result =
+            CreateDataTarget(f.Service, f.Executor, {}, f.CellCounters);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
+    }
+
     Y_UNIT_TEST(ReportsCompletedRequests)
     {
         TFixture f;
@@ -743,7 +751,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         auto write = f.Endpoint->WriteBlocksLocal(
             MakeIntrusive<TCallContext>(),
             MakeWrite(data));
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Requests->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.InflightRequests->Val());
@@ -764,17 +772,17 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         f.Run(2);
         UNIT_ASSERT(!HasError(Wait(zero)));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Zero.Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Zero->Errors->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             2 * BlockSize,
-            f.CellCounters.Read.Bytes->Val());
+            f.CellCounters.Read->Bytes->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             2 * BlockSize,
-            f.CellCounters.Write.Bytes->Val());
+            f.CellCounters.Write->Bytes->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             f.CellCounters.Tracker.InflightRequests->Val());
@@ -832,15 +840,15 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         f.Run(3);
         UNIT_ASSERT_VALUES_EQUAL(E_IO, Wait(failed).GetError().GetCode());
 
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Zero.Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Zero->Errors->Val());
         // Shared by all request kinds.
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Timeouts->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read.Rejected->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero.Unavailable->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read.Bytes->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write.Bytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Timeouts->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero->Unavailable->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read->Bytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write->Bytes->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             f.CellCounters.Tracker.InflightRequests->Val());
@@ -867,8 +875,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             Wait(rejected).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.AdmissionLimitReached->Val());
@@ -890,8 +898,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             Wait(overBudget).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.ByteBudgetExceeded->Val());
@@ -910,8 +918,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             Wait(invalid).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
     }
 
@@ -924,7 +932,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             MakeIntrusive<TCallContext>(),
             MakeWrite(data));
         f.Run(0);
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Write.Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Write->Requests->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.IncomingCounters.Tracker.InflightRequests->Val());
@@ -934,7 +942,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT(!HasError(Wait(write)));
         UNIT_ASSERT_VALUES_EQUAL(
             2 * BlockSize,
-            f.IncomingCounters.Write.Bytes->Val());
+            f.IncomingCounters.Write->Bytes->Val());
 
         TString buffer(2 * BlockSize, '?');
         auto read = f.Endpoint->ReadBlocksLocal(
@@ -947,14 +955,14 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         f.Run(2);
         UNIT_ASSERT(!HasError(Wait(zero)));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Zero.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Read.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Zero.Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Zero->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.IncomingCounters.Zero->Errors->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             2 * BlockSize,
-            f.IncomingCounters.Read.Bytes->Val());
+            f.IncomingCounters.Read->Bytes->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             f.IncomingCounters.Tracker.InflightRequests->Val());
@@ -991,8 +999,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             Wait(rejected).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Zero.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Zero->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.IncomingCounters.Tracker.AdmissionLimitReached->Val());
@@ -1015,8 +1023,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             Wait(overBudget).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.IncomingCounters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.IncomingCounters.Tracker.ByteBudgetExceeded->Val());
@@ -1038,8 +1046,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             f.Endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), MakeZero());
         f.Run(3);
         UNIT_ASSERT_VALUES_EQUAL(E_IO, Wait(failed).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Zero.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Read.Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Zero->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.IncomingCounters.Read->Rejected->Val());
     }
 
     Y_UNIT_TEST(ProtobufAndLocalRequestsUseTheSameWireFormat)
@@ -1126,9 +1134,9 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
 
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, Wait(write).GetError().GetCode());
         UNIT_ASSERT(f.Channel->Requests.empty());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write.Bytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write->Bytes->Val());
     }
 
     Y_UNIT_TEST(RejectsEmptyLocalWrite)
@@ -1146,9 +1154,9 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
 
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, Wait(write).GetError().GetCode());
         UNIT_ASSERT(f.Channel->Requests.empty());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Requests->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write.Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write.Bytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Requests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Write->Bytes->Val());
 
         request->BlocksCount = 1;
         request->Sglist = TGuardedSgList({{data.data(), data.size()}});
@@ -1927,7 +1935,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             UNIT_ASSERT(!f.Channel->Closing);
             UNIT_ASSERT_VALUES_EQUAL(
                 1,
-                f.IncomingCounters.Read.ReplyErrors->Val());
+                f.IncomingCounters.Read->ReplyErrors->Val());
             if (admissionError) {
                 f.ReadCompletion.SetValue({});
                 f.Executor->Run();

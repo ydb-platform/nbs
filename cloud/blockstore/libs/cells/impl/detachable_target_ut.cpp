@@ -59,6 +59,17 @@ Y_UNIT_TEST_SUITE(TDetachableTargetTest)
         UNIT_ASSERT_VALUES_EQUAL(0, recording->Targets.size());
     }
 
+    Y_UNIT_TEST(ShouldPropagateInnerRejection)
+    {
+        auto recording = std::make_shared<TRecordingTarget>();
+        auto inner = CreateDetachableTarget(recording);
+        auto outer = CreateDetachableTarget(inner);
+
+        inner->Detach();
+        UNIT_ASSERT(!outer->SetTarget(std::make_shared<TTestService>()));
+        UNIT_ASSERT(recording->Targets.empty());
+    }
+
     Y_UNIT_TEST(ShouldReleaseTargetOnDetach)
     {
         auto recording = std::make_shared<TRecordingTarget>();

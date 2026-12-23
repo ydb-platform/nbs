@@ -52,9 +52,9 @@ struct ITransportMetrics
     virtual ~ITransportMetrics() = default;
 
     // Signed delta of the queued outgoing bytes.
-    virtual void OnOutputQueueBytesChanged(i64 delta) = 0;
+    virtual void OnOutputQueueBytesChanged(i64 delta) noexcept = 0;
 
-    virtual void OnOutputQueueLimitReached() = 0;
+    virtual void OnOutputQueueLimitReached() noexcept = 0;
 };
 
 using ITransportMetricsPtr = std::shared_ptr<ITransportMetrics>;

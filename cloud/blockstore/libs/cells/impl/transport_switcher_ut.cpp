@@ -295,7 +295,8 @@ Y_UNIT_TEST_SUITE(TTransportSwitcherTest)
         handler->HandleDisconnected();
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Counters->GetCounter("FallbackActivations", true)->Val());
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
         handler->HandleConnected();
         UNIT_ASSERT_VALUES_EQUAL(
             2,
@@ -303,7 +304,8 @@ Y_UNIT_TEST_SUITE(TTransportSwitcherTest)
                 ->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Counters->GetCounter("FallbackActivations", true)->Val());
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             env.Counters->GetCounter("PreferredTransportSetupFailures", true)
@@ -329,7 +331,8 @@ Y_UNIT_TEST_SUITE(TTransportSwitcherTest)
         UNIT_ASSERT_VALUES_EQUAL(0, env.Initial->ReadCount);
         UNIT_ASSERT_VALUES_EQUAL(
             0,
-            env.Counters->GetCounter("FallbackActivations", true)->Val());
+            env.Counters->GetCounter("FallbackTransportActivations", true)
+                ->Val());
 
         // the link has already carried our data, so the reconnect has to
         // settle; a settle due after the detach does nothing either

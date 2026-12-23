@@ -8,6 +8,7 @@ namespace NCloud::NBlockStore::NIcV2 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+using NCloud::NIcV2::EChannelCloseReason;
 using NCloud::NIcV2::EPeerFailureReason;
 using NCloud::NIcV2::EPeerState;
 
@@ -40,8 +41,8 @@ Y_UNIT_TEST_SUITE(TIcV2MetricsTest)
             stats.PendingHandshakes ==
             counters->GetCounter("PendingHandshakes", false));
         UNIT_ASSERT(
-            stats.ChannelActivationErrors ==
-            counters->GetCounter("ChannelActivationErrors", true));
+            stats.ChannelSetupErrors ==
+            counters->GetCounter("ChannelSetupErrors", true));
         UNIT_ASSERT(
             stats.ActiveConnections ==
             counters->GetCounter("ActiveConnections", false));
@@ -98,7 +99,7 @@ Y_UNIT_TEST_SUITE(TIcV2MetricsTest)
         UNIT_ASSERT_VALUES_EQUAL(1, established->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, connected->Val());
 
-        metrics->OnChannelClosed(EPeerFailureReason::Local);
+        metrics->OnChannelClosed(EChannelCloseReason::Local);
         metrics->OnStateChanged(EPeerState::Disconnected);
         UNIT_ASSERT_VALUES_EQUAL(0, connecting->Val());
         UNIT_ASSERT_VALUES_EQUAL(0, connected->Val());
@@ -132,7 +133,6 @@ Y_UNIT_TEST_SUITE(TIcV2MetricsTest)
         const auto localCloses =
             counters->GetCounter("ChannelLocalCloses", true);
 
-        // Every reason is counted exactly once by each of the two reports.
         constexpr std::array Reasons{
             EPeerFailureReason::DnsError,
             EPeerFailureReason::DnsTimeout,
@@ -142,25 +142,29 @@ Y_UNIT_TEST_SUITE(TIcV2MetricsTest)
             EPeerFailureReason::HandshakeTimeout,
             EPeerFailureReason::ChannelSetupError,
             EPeerFailureReason::InternalError,
-            EPeerFailureReason::TransportError,
-            EPeerFailureReason::PeerClosed,
-            EPeerFailureReason::ProtocolError,
-            EPeerFailureReason::HandlerFailed,
-            EPeerFailureReason::Local,
         };
         for (const auto reason: Reasons) {
             metrics->OnConnectionFailed(reason);
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(8, failures->Val());
+        UNIT_ASSERT_VALUES_EQUAL(3, timeouts->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, connectErrors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(3, setupErrors->Val());
+
+        constexpr std::array CloseReasons{
+            EChannelCloseReason::TransportError,
+            EChannelCloseReason::ProtocolError,
+            EChannelCloseReason::HandlerFailed,
+            EChannelCloseReason::Local,
+        };
+        for (const auto reason: CloseReasons) {
             metrics->OnChannelClosed(reason);
         }
 
-        UNIT_ASSERT_VALUES_EQUAL(13, failures->Val());
-        UNIT_ASSERT_VALUES_EQUAL(3, timeouts->Val());
-        UNIT_ASSERT_VALUES_EQUAL(4, connectErrors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(6, setupErrors->Val());
-
-        UNIT_ASSERT_VALUES_EQUAL(13, closes->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, transportCloses->Val());
-        UNIT_ASSERT_VALUES_EQUAL(10, protocolCloses->Val());
+        UNIT_ASSERT_VALUES_EQUAL(4, closes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, transportCloses->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, protocolCloses->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, localCloses->Val());
     }
 }

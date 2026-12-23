@@ -11,17 +11,17 @@ namespace {
 class TPeerMetricsStub final: public IPeerMetrics
 {
 public:
-    void OnConnectionFailed(EPeerFailureReason reason) override
+    void OnConnectionFailed(EPeerFailureReason reason) noexcept override
     {
         Y_UNUSED(reason);
     }
 
-    void OnStateChanged(EPeerState state) override
+    void OnStateChanged(EPeerState state) noexcept override
     {
         Y_UNUSED(state);
     }
 
-    void OnChannelClosed(EPeerFailureReason reason) override
+    void OnChannelClosed(EChannelCloseReason reason) noexcept override
     {
         Y_UNUSED(reason);
     }

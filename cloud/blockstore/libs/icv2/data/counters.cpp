@@ -6,17 +6,17 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TRequestCounters MakeRequestCounters(
+TRequestCountersPtr MakeRequestCounters(
     const NMonitoring::TDynamicCountersPtr& counters,
     const TString& kind,
     const TRequestCounters& common,
     bool withBytes)
 {
-    TRequestCounters result = common;
-    result.Requests = counters->GetCounter(kind + "Requests", true);
-    result.Errors = counters->GetCounter(kind + "Errors", true);
+    auto result = std::make_shared<TRequestCounters>(common);
+    result->Requests = counters->GetCounter(kind + "Requests", true);
+    result->Errors = counters->GetCounter(kind + "Errors", true);
     if (withBytes) {
-        result.Bytes = counters->GetCounter(kind + "Bytes", true);
+        result->Bytes = counters->GetCounter(kind + "Bytes", true);
     }
     return result;
 }

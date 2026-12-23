@@ -297,9 +297,9 @@ public:
         const auto bytes =
             CalculateBytesCount(*request, request->GetBlockSize());
         if (!bytes) {
-            ++*Counters.Write.Requests;
+            ++*Counters.Write->Requests;
             return Fail<NProto::TWriteBlocksResponse>(
-                Counters.Write,
+                *Counters.Write,
                 MakeError(E_ARGUMENT, "empty IC V2 write payload"));
         }
 
@@ -320,9 +320,9 @@ public:
         const auto bytes =
             CalculateBytesCount(*request, request->GetBlockSize());
         if (!bytes) {
-            ++*Counters.Write.Requests;
+            ++*Counters.Write->Requests;
             return Fail<NProto::TWriteBlocksLocalResponse>(
-                Counters.Write,
+                *Counters.Write,
                 MakeError(E_ARGUMENT, "empty IC V2 write payload"));
         }
 
@@ -368,19 +368,19 @@ private:
         std::shared_ptr<TRequest> request,
         ui64 admittedBytes,
         ui64 dataBytes,
-        TRequestCounters requestCounters)
+        TRequestCountersPtr requestCounters)
     {
         Y_DEBUG_ABORT_UNLESS(request && context);
 
-        ++*requestCounters.Requests;
+        ++*requestCounters->Requests;
 
         auto [reservation, error] = Tracker->Acquire(admittedBytes);
         if (HasError(error)) {
-            return Fail<TResponse>(requestCounters, error);
+            return Fail<TResponse>(*requestCounters, error);
         }
         auto [event, preparationError] = CreateRequest(*request);
         if (HasError(preparationError)) {
-            return Fail<TResponse>(requestCounters, preparationError);
+            return Fail<TResponse>(*requestCounters, preparationError);
         }
         const auto timeout =
             TDuration::MilliSeconds(request->GetHeaders().GetRequestTimeout());
@@ -407,9 +407,9 @@ private:
                             return response;
                         });
                     if (HasError(response.GetError())) {
-                        CountError(counters, response.GetError());
+                        CountError(*counters, response.GetError());
                     } else {
-                        CountBytes(counters, dataBytes);
+                        CountBytes(*counters, dataBytes);
                     }
                     reservation.reset();
                     return response;

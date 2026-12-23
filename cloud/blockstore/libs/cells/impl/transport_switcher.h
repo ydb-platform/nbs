@@ -1,6 +1,7 @@
 #pragma once
 
 #include "endpoint_router.h"
+#include "transport_switcher_counters.h"
 
 #include <cloud/blockstore/libs/service/public.h>
 
@@ -9,7 +10,6 @@
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 
-#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/threading/future/future.h>
 
 #include <util/datetime/base.h>
@@ -28,17 +28,6 @@ struct TTransportSwitcherConfig
 
 using TEndpointFactory = std::function<TResultOrError<IBlockStorePtr>(
     NCloud::IClientConnectionHandlerPtr)>;
-
-// Counters of one cell, shared by its bindings.
-struct TTransportSwitcherCounters
-{
-    NMonitoring::TDynamicCounters::TCounterPtr PreferredActivations;
-    NMonitoring::TDynamicCounters::TCounterPtr FallbackActivations;
-    NMonitoring::TDynamicCounters::TCounterPtr SetupFailures;
-};
-
-TTransportSwitcherCounters MakeTransportSwitcherCounters(
-    const NMonitoring::TDynamicCountersPtr& cellCounters);
 
 ////////////////////////////////////////////////////////////////////////////////
 

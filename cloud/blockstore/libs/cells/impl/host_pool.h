@@ -2,7 +2,7 @@
 
 #include "bootstrap.h"
 #include "endpoint_bootstrap.h"
-#include "transport_switcher.h"
+#include "transport_switcher_counters.h"
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/cells/iface/host_endpoint.h>

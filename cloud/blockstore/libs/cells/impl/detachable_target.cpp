@@ -25,8 +25,7 @@ public:
         // through whole or stops it entirely
         with_lock (Lock) {
             if (Target) {
-                Target->SetTarget(std::move(target));
-                return true;
+                return Target->SetTarget(std::move(target));
             }
         }
         return false;

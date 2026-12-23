@@ -1032,7 +1032,7 @@ Y_UNIT_TEST_SUITE(TCellHostPoolTest)
             cell->GetCounter("PreferredTransportActivations", true));
         UNIT_ASSERT(
             switching.FallbackActivations ==
-            cell->GetCounter("FallbackActivations", true));
+            cell->GetCounter("FallbackTransportActivations", true));
         UNIT_ASSERT(
             switching.SetupFailures ==
             cell->GetCounter("PreferredTransportSetupFailures", true));

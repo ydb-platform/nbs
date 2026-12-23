@@ -119,7 +119,7 @@ private:
     void FinishAttempt(
         std::shared_ptr<TConnectionAttempt> attempt,
         TRequestChannelResult result);
-    void OnClosed(ui64 generation, NProto::TError error);
+    void OnClosed(ui64 generation, const NProto::TError& error);
     void DeliverAttemptResult(
         std::shared_ptr<TConnectionAttempt> attempt,
         TRequestChannelResult result,

@@ -6,6 +6,7 @@ namespace NCloud::NBlockStore::NIcV2 {
 
 namespace {
 
+using NCloud::NIcV2::EChannelCloseReason;
 using NCloud::NIcV2::EPeerFailureReason;
 using NCloud::NIcV2::EPeerState;
 using NCloud::NIcV2::IPeerMetrics;
@@ -23,19 +24,12 @@ const TCellPeerCounters::TCounterPtr& FailureCounter(
         case EPeerFailureReason::ConnectTimeout:
         case EPeerFailureReason::HandshakeTimeout:
             return counters.ConnectionTimeouts;
-        // The transport may drop the link during the setup; such a close is
-        // reported as a connection failure.
         case EPeerFailureReason::DnsError:
         case EPeerFailureReason::ConnectError:
-        case EPeerFailureReason::TransportError:
-        case EPeerFailureReason::PeerClosed:
             return counters.ConnectErrors;
         case EPeerFailureReason::HandshakeError:
         case EPeerFailureReason::ChannelSetupError:
         case EPeerFailureReason::InternalError:
-        case EPeerFailureReason::ProtocolError:
-        case EPeerFailureReason::HandlerFailed:
-        case EPeerFailureReason::Local:
             return counters.ConnectionSetupErrors;
     }
     Y_UNREACHABLE();
@@ -43,19 +37,18 @@ const TCellPeerCounters::TCounterPtr& FailureCounter(
 
 const TCellPeerCounters::TCounterPtr& CloseCounter(
     const TCellPeerCounters& counters,
-    EPeerFailureReason reason)
+    EChannelCloseReason reason)
 {
     switch (reason) {
-        case EPeerFailureReason::Local:
+        case EChannelCloseReason::Local:
             return counters.ChannelLocalCloses;
-        case EPeerFailureReason::TransportError:
-        case EPeerFailureReason::PeerClosed:
+        case EChannelCloseReason::TransportError:
             return counters.ChannelTransportCloses;
-        default:
-            // ProtocolError and HandlerFailed; a connect-phase reason here
-            // would be a protocol error too.
+        case EChannelCloseReason::ProtocolError:
+        case EChannelCloseReason::HandlerFailed:
             return counters.ChannelProtocolCloses;
     }
+    Y_UNREACHABLE();
 }
 
 TCellPeerCounters::TCounterPtr StateCounter(
@@ -90,12 +83,12 @@ public:
     {}
 
     // ITransportMetrics implementation
-    void OnOutputQueueBytesChanged(i64 delta) override
+    void OnOutputQueueBytesChanged(i64 delta) noexcept override
     {
         OutputQueueBytes->Add(delta);
     }
 
-    void OnOutputQueueLimitReached() override
+    void OnOutputQueueLimitReached() noexcept override
     {
         ++*OutputQueueLimitReached;
     }
@@ -122,13 +115,13 @@ public:
     }
 
     // IPeerMetrics implementation
-    void OnConnectionFailed(EPeerFailureReason reason) override
+    void OnConnectionFailed(EPeerFailureReason reason) noexcept override
     {
         ++*Counters.ConnectionFailures;
         ++*FailureCounter(Counters, reason);
     }
 
-    void OnStateChanged(EPeerState state) override
+    void OnStateChanged(EPeerState state) noexcept override
     {
         auto counter = StateCounter(Counters, state);
         if (counter == Held) {
@@ -148,7 +141,7 @@ public:
         }
     }
 
-    void OnChannelClosed(EPeerFailureReason reason) override
+    void OnChannelClosed(EChannelCloseReason reason) noexcept override
     {
         ++*Counters.ChannelCloses;
         ++*CloseCounter(Counters, reason);
@@ -182,8 +175,8 @@ TServiceCounters MakeServiceCounters(
     result.HandshakeErrors = counters->GetCounter("HandshakeErrors", true);
     result.HandshakeTimeouts = counters->GetCounter("HandshakeTimeouts", true);
     result.PendingHandshakes = counters->GetCounter("PendingHandshakes", false);
-    result.ChannelActivationErrors =
-        counters->GetCounter("ChannelActivationErrors", true);
+    result.ChannelSetupErrors =
+        counters->GetCounter("ChannelSetupErrors", true);
     result.ActiveConnections = counters->GetCounter("ActiveConnections", false);
     result.DataBindingLimitReached =
         counters->GetCounter("DataBindingLimitReached", true);

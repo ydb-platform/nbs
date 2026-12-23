@@ -61,7 +61,7 @@ struct TOperation
     TGuardedSgList Sglist;
     IIncomingRequestPtr Incoming;
     TCallContextPtr Context;
-    TRequestCounters Counters;
+    TRequestCountersPtr Counters;
 
     ~TOperation()
     {
@@ -231,16 +231,16 @@ private:
     template <typename TEventMethod, typename TMethod>
     void HandleDataRequest(
         IIncomingRequestPtr request,
-        const TRequestCounters& requestCounters)
+        const TRequestCountersPtr& requestCounters)
     {
-        ++*requestCounters.Requests;
+        ++*requestCounters->Requests;
         auto [reservation, error] =
             Tracker->Acquire(request->GetEvent().GetSize());
         if (HasError(error)) {
             ReplyError<typename TEventMethod::TResponse>(
                 *request,
                 error,
-                requestCounters);
+                *requestCounters);
             return;
         }
         auto execute = [weak = weak_from_this(),
@@ -254,7 +254,7 @@ private:
                 ReplyError<typename TEventMethod::TResponse>(
                     *request,
                     error,
-                    counters);
+                    *counters);
                 return;
             }
             NProto::TError error;
@@ -273,7 +273,7 @@ private:
                 ReplyError<typename TEventMethod::TResponse>(
                     *request,
                     error,
-                    counters);
+                    *counters);
             }
         };
         if (SyncExecute) {
@@ -287,7 +287,7 @@ private:
     NProto::TError ExecuteRequest(
         IIncomingRequestPtr& incoming,
         TReservationPtr reservation,
-        TRequestCounters& counters)
+        TRequestCountersPtr& counters)
     {
         auto event =
             incoming->GetEvent().Release<typename TEventMethod::TRequest>();
@@ -301,9 +301,8 @@ private:
         if (auto error = PrepareStorageRequest(*op, *event); HasError(error)) {
             return error;
         }
-        // Only the errors above may still need the counters.
-        op->Counters = std::move(counters);
         op->Incoming = std::move(incoming);
+        op->Counters = std::move(counters);
         ExecuteStorageRequest<TMethod>(std::move(op));
         return {};
     }
@@ -337,7 +336,7 @@ private:
             ReplyError<typename TOperation::TResponseEvent>(
                 *op->Incoming,
                 error,
-                op->Counters);
+                *op->Counters);
         }
     }
 
@@ -345,9 +344,9 @@ private:
     static void SendReply(TOperation& op, TResponse response)
     {
         if (HasError(response.GetError())) {
-            CountError(op.Counters, response.GetError());
+            CountError(*op.Counters, response.GetError());
         } else {
-            CountBytes(op.Counters, op.Payload.GetSize());
+            CountBytes(*op.Counters, op.Payload.GetSize());
         }
         auto& info = *response.MutableHeaders()->MutableThrottler();
         info.SetDelay(
@@ -357,7 +356,7 @@ private:
         auto event = std::make_unique<typename TOperation::TResponseEvent>();
         PrepareStorageResponse(*event, response, op.Payload);
         if (HasError(op.Incoming->Reply(std::move(event)))) {
-            ++*op.Counters.ReplyErrors;
+            ++*op.Counters->ReplyErrors;
         }
     }
 };
@@ -374,7 +373,11 @@ TResultOrError<IDataTargetPtr> CreateDataTarget(
     TDataConfig config,
     TDataPlaneCounters counters)
 {
-    if (!service || !executor || !config.IsValid()) {
+    if (!service || !executor || !config.IsValid() || !counters.Read ||
+        !counters.Read->ReplyErrors || !counters.Write ||
+        !counters.Write->ReplyErrors || !counters.Zero ||
+        !counters.Zero->ReplyErrors)
+    {
         return MakeError(E_ARGUMENT, "invalid IC V2 data target configuration");
     }
     return IDataTargetPtr(

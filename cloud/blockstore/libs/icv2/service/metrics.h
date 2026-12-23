@@ -23,7 +23,7 @@ struct TServiceCounters
     TCounterPtr HandshakeErrors;
     TCounterPtr HandshakeTimeouts;
     TCounterPtr PendingHandshakes;
-    TCounterPtr ChannelActivationErrors;
+    TCounterPtr ChannelSetupErrors;
     TCounterPtr ActiveConnections;
     TCounterPtr DataBindingLimitReached;
 };

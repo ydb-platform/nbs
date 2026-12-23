@@ -254,6 +254,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                 TGuard<TMutex> guard(Mutex);
                 --ConnectionCount;
             }
+            ++*Stats.ChannelSetupErrors;
             STORAGE_ERROR(
                 "IC V2 channel creation failed: " << FormatError(error));
             return;
@@ -299,7 +300,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
         if (channel->Activate()) {
             STORAGE_INFO("IC V2 connection accepted: id=" << id);
         } else {
-            ++*Stats.ChannelActivationErrors;
+            ++*Stats.ChannelSetupErrors;
         }
     }
 

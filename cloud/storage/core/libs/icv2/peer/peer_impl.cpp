@@ -53,23 +53,19 @@ void CloseChannel(IRequestChannelPtr channel) noexcept
     }
 }
 
-EPeerFailureReason ClassifyChannelClose(const NProto::TError& error)
+EChannelCloseReason ClassifyChannelClose(const NProto::TError& error)
 {
     if (!HasError(error)) {
-        return EPeerFailureReason::Local;
+        return EChannelCloseReason::Local;
     }
     switch (error.GetCode()) {
         case E_TRANSPORT_ERROR:
-            return EPeerFailureReason::TransportError;
         case E_REJECTED:
-            return EPeerFailureReason::PeerClosed;
-        case E_BADMSG:
-        case E_ABORTED:
-            return EPeerFailureReason::ProtocolError;
+            return EChannelCloseReason::TransportError;
         case E_FAIL:
-            return EPeerFailureReason::HandlerFailed;
+            return EChannelCloseReason::HandlerFailed;
         default:
-            return EPeerFailureReason::ProtocolError;
+            return EChannelCloseReason::ProtocolError;
     }
 }
 
@@ -238,7 +234,7 @@ void TPeer::Close(NProto::TError error)
     IRequestChannelPtr channel;
     std::shared_ptr<TConnectionAttempt> attempt;
     IClientConnectionHandlerPtr handler;
-    auto closeReason = EPeerFailureReason::Local;
+    auto closeReason = EChannelCloseReason::Local;
     {
         TGuard<TAdaptiveLock> guard(Lock);
         if (HasError(CloseError)) {
@@ -661,9 +657,8 @@ void TPeer::FinishAttempt(
         std::move(activity));
 }
 
-void TPeer::OnClosed(ui64 generation, NProto::TError error)
+void TPeer::OnClosed(ui64 generation, const NProto::TError& error)
 {
-    const auto reason = ClassifyChannelClose(error);
     std::shared_ptr<TActivity> activity;
     std::weak_ptr<TActivity> retryActivity;
     std::shared_ptr<TConnectionAttempt> attempt;
@@ -688,7 +683,7 @@ void TPeer::OnClosed(ui64 generation, NProto::TError error)
         }
     }
     if (attempt) {
-        Metrics->OnConnectionFailed(reason);
+        Metrics->OnConnectionFailed(EPeerFailureReason::ChannelSetupError);
         DeliverAttemptResult(
             std::move(attempt),
             MakeError(
@@ -696,7 +691,7 @@ void TPeer::OnClosed(ui64 generation, NProto::TError error)
                 "IC V2 channel closed during activation"),
             std::move(activity));
     } else if (retired) {
-        Metrics->OnChannelClosed(reason);
+        Metrics->OnChannelClosed(ClassifyChannelClose(error));
     }
     DispatchNotifications(std::move(disconnected));
     if (retryAt) {
