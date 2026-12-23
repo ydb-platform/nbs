@@ -742,11 +742,6 @@ void TIndexTabletActor::HandleUpdateCounters(
     UpdateCountersScheduled = false;
     ScheduleUpdateCounters(ctx);
 
-    RefreshCachedAggregateStats(ctx);
-}
-
-void TIndexTabletActor::RefreshCachedAggregateStats(const TActorContext& ctx)
-{
     if (CachedStatsFetchingStartTs != TInstant::Zero()) {
         const auto delay = ctx.Now() - CachedStatsFetchingStartTs;
         const auto maxDelay = TDuration::Minutes(15);

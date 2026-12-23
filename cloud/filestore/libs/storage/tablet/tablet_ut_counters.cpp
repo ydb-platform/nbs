@@ -1416,10 +1416,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         tablet.RebootTablet();
         tablet.RecoverSession();
 
-        // The restarted tablet schedules its first TEvUpdateCounters
-        // UpdateCountersInterval after the load, and the test runtime delivers
-        // a scheduled event only by moving the time to its deadline. So the
-        // counters checked below can't have been set by that event.
+        // The restarted tablet updates its counters right after the load. The
+        // next TEvUpdateCounters is scheduled UpdateCountersInterval later,
+        // and the test runtime delivers a scheduled event only by moving the
+        // time to its deadline. So the counters checked below can't have been
+        // set by a scheduled update.
         UNIT_ASSERT_LT(
             env.GetRuntime().GetCurrentTime() - restartTs,
             UpdateCountersInterval);

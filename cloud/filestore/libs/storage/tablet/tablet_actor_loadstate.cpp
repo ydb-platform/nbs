@@ -334,7 +334,10 @@ void TIndexTabletActor::CompleteTx_LoadState(
         return;
     }
 
-    ScheduleUpdateCounters(ctx);
+    // The first update runs right away and schedules the next ones, so the
+    // counters are reported without waiting for UpdateCountersInterval.
+    ctx.Send(SelfId(), new TEvIndexTabletPrivate::TEvUpdateCounters());
+    UpdateCountersScheduled = true;
 
     BecomeAux(ctx, STATE_WORK);
     LOG_INFO_S(ctx, TFileStoreComponents::TABLET,
@@ -521,7 +524,6 @@ void TIndexTabletActor::CompleteTx_LoadState(
 
     RegisterFileStore(ctx);
     RegisterStatCounters(ctx.Now());
-    RefreshCachedAggregateStats(ctx);
     ResetThrottlingPolicy();
 
     LOG_INFO_S(ctx, TFileStoreComponents::TABLET,
