@@ -418,7 +418,10 @@ void TIndexTabletActor::HandleSyncSessions(
     requestInfo->StartedTs = ctx.Now();
 
     if (Config->GetLazyShardSessionsEnabled()) {
-        StartBatchedSyncShardSessions(ctx, std::move(requestInfo));
+        StartBatchedSyncShardSessions(
+            ctx,
+            std::move(shardIds),
+            std::move(requestInfo));
         return;
     }
 
@@ -454,11 +457,14 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         sessionsSynced += shardSessionsInfo.SessionCount;
     }
 
-    LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s Synced %u sessions for %lu shards",
-        LogTag.c_str(),
-        sessionsSynced,
-        msg->ShardSessionsInfos.size());
+    // the batched sync writes what it has sent to the log by itself
+    if (msg->ShardSessionsInfos) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s Synced %u sessions for %lu shards",
+            LogTag.c_str(),
+            sessionsSynced,
+            msg->ShardSessionsInfos.size());
+    }
 
     WorkerActors.erase(ev->Sender);
     ScheduleSyncSessions(ctx);

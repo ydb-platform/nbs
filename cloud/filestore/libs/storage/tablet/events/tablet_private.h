@@ -235,6 +235,8 @@ struct TEvIndexTabletPrivate
 
     struct TSyncSessionsCompleted
     {
+        // The report of the sync which processes the shards one by one: the
+        // tablet writes it to the log. The batched sync does that by itself.
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 

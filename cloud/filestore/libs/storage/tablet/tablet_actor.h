@@ -379,6 +379,7 @@ private:
     // see tablet_actor_syncshardsessions.cpp
     void StartBatchedSyncShardSessions(
         const NActors::TActorContext& ctx,
+        TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     void CreateSessionsInShards(

@@ -119,6 +119,7 @@ namespace NCloud::NFileStore{
     xxx(AvailabilityCountersDoubleRegistration)                                \
     xxx(ForcedOperationUnexpectedState)                                        \
     xxx(RdmaDuplicateRequestCookie)                                            \
+    xxx(SyncShardSessionsBatchRequestResponseMismatch)                         \
 // FILESTORE_IMPOSSIBLE_EVENTS
 
 ////////////////////////////////////////////////////////////////////////////////

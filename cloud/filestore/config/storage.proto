@@ -1092,7 +1092,7 @@ message TStorageConfig
     // longer than this if LazyShardSessionsEnabled is set (in milliseconds).
     // It waits for them twice per batch: they describe their sessions, then
     // they get the ones which they need. When the timeout expires, the sync
-    // goes on with the shards which have responded and completes with
-    // E_TIMEOUT. 0 - no timeout.
+    // goes on with the shards which have responded and fails in the end: with
+    // E_TIMEOUT, unless something else fails after that. 0 - no timeout.
     optional uint32 SyncShardSessionsBatchTimeout = 580;
 }
