@@ -20,6 +20,8 @@
 #include <cloud/storage/core/libs/rdma/iface/protocol.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
 
+#include <contrib/ydb/library/actors/prof/tag.h>
+
 #include <library/cpp/containers/stack_vector/stack_vec.h>
 #include <library/cpp/threading/synchronized/synchronized.h>
 
@@ -141,6 +143,7 @@ private:
     THashMap<TString, TDeviceData> Devices;
 
     const ITaskQueuePtr TaskQueue;
+    const ui32 RdmaTag = NProfiling::MakeTag("STORAGE_RDMA");
 
     mutable TLogThrottler LogThrottler{LOG_THROTTLER_PERIOD};
     TLog Log;
@@ -195,6 +198,7 @@ public:
              in = in,
              out = out]() mutable
             {
+                NProfiling::TMemoryTagScope tagScope(self->RdmaTag);
                 auto error = SafeExecute<NProto::TError>(
                     [self,
                      context,
@@ -386,6 +390,7 @@ private:
                  requestDetails = std::move(requestDetails),
                  handleResponseMethod = handleResponseMethod]() mutable
                 {
+                    NProfiling::TMemoryTagScope tagScope(self->RdmaTag);
                     if (requestDetails.VolumeRequestId) {
                         const bool success = future.HasValue() &&
                                              !HasError(future.GetValueSync());
@@ -1178,6 +1183,11 @@ public:
             return;
         }
 
+        if (Config->WorkerThreads == 0) {
+            STORAGE_INFO(
+                "DiskAgentTarget.WorkerThreads is 0, handling requests "
+                "on the RDMA completion thread");
+        }
         Handler->Init(std::move(endpoint), std::move(Log));
     }
 
@@ -1211,7 +1221,9 @@ IRdmaTargetPtr CreateRdmaTarget(
     IMultiAgentWriteHandlerPtr multiAgentWriteHandler,
     TVector<TString> devices)
 {
-    auto threadPool = CreateThreadPool("RDMA", config->WorkerThreads);
+    const auto workers = config->WorkerThreads;
+    auto threadPool =
+        workers ? CreateThreadPool("RDMA", workers) : CreateTaskQueueStub();
     threadPool->Start();
 
     return std::make_shared<TRdmaTarget>(

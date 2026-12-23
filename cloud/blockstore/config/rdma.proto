@@ -13,6 +13,7 @@ message TRdmaTarget
 {
     TEndpoint Endpoint = 1;
     NCloud.NProto.TRdmaServer Server = 2;   // deprecated
+    // Defaults to one worker. An explicit zero runs handlers inline.
     optional uint32 WorkerThreads = 3;
 }
 

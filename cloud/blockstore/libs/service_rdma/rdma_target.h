@@ -17,7 +17,7 @@ struct TBlockstoreServerRdmaTargetConfig
 {
     TString Host = "localhost";
     ui32 Port = 10088;
-    ui32 WorkerThreads = 0;
+    ui32 WorkerThreads = 1;
 
     explicit TBlockstoreServerRdmaTargetConfig(
         const NProto::TRdmaTarget& target)
@@ -32,8 +32,8 @@ struct TBlockstoreServerRdmaTargetConfig
             Port = port;
         }
 
-        if (auto threads = target.GetWorkerThreads()) {
-            WorkerThreads = threads;
+        if (target.HasWorkerThreads()) {
+            WorkerThreads = target.GetWorkerThreads();
         }
     }
 };

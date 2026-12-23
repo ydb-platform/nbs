@@ -13,6 +13,39 @@ namespace NCloud::NBlockStore::NStorage {
 
 Y_UNIT_TEST_SUITE(TRdmaTargetTest)
 {
+    Y_UNIT_TEST(ShouldUseOneWorkerByDefaultAndRespectExplicitZero)
+    {
+        NProto::TRdmaTarget target;
+        auto workers = [&] {
+            return TRdmaTargetConfig(false, target).WorkerThreads;
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(1, workers());
+        target.SetWorkerThreads(0);
+        UNIT_ASSERT_VALUES_EQUAL(0, workers());
+        target.SetWorkerThreads(2);
+        UNIT_ASSERT_VALUES_EQUAL(2, workers());
+    }
+
+    Y_UNIT_TEST(ShouldProcessRequestsInlineWithZeroWorkers)
+    {
+        TRdmaTestEnvironment env(4_MB, 0);
+        const auto range = TBlockRange64::WithLength(0, 1);
+        auto write = env.Run(env.MakeWriteRequest(range, 'A', 100));
+        UNIT_ASSERT(write.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, write.GetValue().GetError().GetCode());
+
+        auto read = env.Run(env.MakeReadRequest(range));
+        UNIT_ASSERT(read.HasValue());
+        TRdmaTestEnvironment::CheckResponse(read.GetValue(), range, 'A');
+
+        auto rejected = env.Run(env.MakeZeroRequest(range, 99));
+        UNIT_ASSERT(rejected.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            rejected.GetValue().GetError().GetCode());
+    }
+
     Y_UNIT_TEST(ShouldProcessRequests)
     {
         TRdmaTestEnvironment env;

@@ -290,7 +290,9 @@ void TConfigInitializer::InitRdmaConfig()
 
             rdmaConfig.SetDiskAgentTargetEnabled(true);
             newTarget->MutableEndpoint()->CopyFrom(oldTarget.GetEndpoint());
-            newTarget->SetWorkerThreads(oldTarget.GetWorkerThreads());
+            if (oldTarget.HasWorkerThreads()) {
+                newTarget->SetWorkerThreads(oldTarget.GetWorkerThreads());
+            }
         }
     }
 

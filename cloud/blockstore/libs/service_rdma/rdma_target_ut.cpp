@@ -251,7 +251,7 @@ TReply PingAndWait(
 
 Y_UNIT_TEST_SUITE(TRequestHandlerTest)
 {
-    Y_UNIT_TEST(ShouldHandleRequestsInlineByDefaultAndForZeroWorkers)
+    Y_UNIT_TEST(ShouldHandleRequestsInlineOnlyForExplicitZeroWorkers)
     {
         const auto caller = std::this_thread::get_id();
         auto dispatch = [](const NProto::TRdmaTarget& config)
@@ -265,9 +265,9 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
 
         NProto::TRdmaTarget config;
         UNIT_ASSERT_VALUES_EQUAL(
-            0,
+            1,
             TBlockstoreServerRdmaTargetConfig(config).WorkerThreads);
-        UNIT_ASSERT(dispatch(config) == caller);
+        UNIT_ASSERT(dispatch(config) != caller);
 
         config.SetWorkerThreads(0);
         UNIT_ASSERT(dispatch(config) == caller);

@@ -152,6 +152,34 @@ void ShouldLoadKikimrFeaturesFromCms(
 
 Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 {
+    Y_UNIT_TEST(ShouldPreserveWorkerThreadsInLegacyRdmaTarget)
+    {
+        NProto::TDiskAgentConfig config;
+        auto* target = config.MutableRdmaTarget();
+        auto check = [&] {
+            TConfigInitializer ci(CreateOptions());
+            ci.DiskAgentConfig = std::make_shared<NStorage::TDiskAgentConfig>(
+                config,
+                TString{},
+                0);
+            ci.InitRdmaConfig();
+
+            const auto& migrated = ci.RdmaConfig->GetDiskAgentTarget();
+            UNIT_ASSERT_VALUES_EQUAL(
+                target->HasWorkerThreads(),
+                migrated.HasWorkerThreads());
+            UNIT_ASSERT_VALUES_EQUAL(
+                target->GetWorkerThreads(),
+                migrated.GetWorkerThreads());
+        };
+
+        check();
+        target->SetWorkerThreads(0);
+        check();
+        target->SetWorkerThreads(2);
+        check();
+    }
+
     Y_UNIT_TEST(ShouldLoadStorageConfigFromCms)
     {
         auto ci = TConfigInitializer(CreateOptions());

@@ -57,6 +57,7 @@ PEERDIR(
     contrib/ydb/core/mon
     contrib/ydb/core/tablet
     contrib/ydb/library/actors/core
+    contrib/ydb/library/actors/prof
 )
 
 END()
