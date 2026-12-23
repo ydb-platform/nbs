@@ -235,8 +235,7 @@ struct TEvIndexTabletPrivate
 
     struct TSyncSessionsCompleted
     {
-        // the number of sessions which the sync has sent, by shard: the tablet
-        // writes it to the log
+        // the sessions which the sync has sent, by shard: for the log
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
@@ -252,22 +251,18 @@ struct TEvIndexTabletPrivate
     };
 
     //
-    // SyncShardSessionsBatch: the sync of the shard sessions which processes
-    // the shards in batches, see TBatchedSyncShardSessionsActor. The request
-    // has the shards of a batch with the sessions which they have, the
-    // response has the SyncShardSessions requests for these shards: the
-    // sessions which each of them needs. The sync sends them to the shards.
+    // SyncShardSessionsBatch, see TBatchedSyncShardSessionsActor
     //
 
     struct TSyncShardSessionsBatchRequest
     {
-        // the sessions of each shard of the batch
+        // Shards[i]: the sessions which the i-th shard of the batch has
         TVector<NProtoPrivate::TDescribeSessionsResponse> Shards;
     };
 
     struct TSyncShardSessionsBatchResponse
     {
-        // for each shard of the request, in the same order
+        // ShardRequests[i]: the sessions which the i-th shard needs
         TVector<NProtoPrivate::TSyncShardSessionsRequest> ShardRequests;
     };
 

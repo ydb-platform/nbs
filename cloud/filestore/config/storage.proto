@@ -1079,20 +1079,18 @@ message TStorageConfig
 
     // Enables lazy shard sessions, see
     // doc/filestore/design/lazy_shard_sessions.md:
-    // * The sync of the shard sessions processes the shards in batches, one
-    //   by one, and sends all the sessions which a shard needs in a single
-    //   request.
+    // * The shard sessions are synced in batches of shards, and a shard gets
+    //   all the sessions which it needs in a single request.
     optional bool LazyShardSessionsEnabled = 578;
 
-    // The max number of shards in a batch of the sync of the shard sessions
-    // if LazyShardSessionsEnabled is set, 0 - all the shards.
+    // Max number of shards in a batch of the shard sessions sync, 0 - all the
+    // shards are in one batch. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsBatchSize = 579;
 
-    // The sync of the shard sessions doesn't wait for the shards of a batch
-    // longer than this if LazyShardSessionsEnabled is set (in milliseconds).
-    // It waits for them twice per batch: they describe their sessions, then
-    // they get the ones which they need. When the timeout expires, the sync
-    // goes on with the shards which have responded and fails in the end: with
-    // E_TIMEOUT, unless something else fails after that. 0 - no timeout.
+    // How long the shard sessions sync waits for the shards of a batch (in
+    // milliseconds): once for DescribeSessions, once for SyncShardSessions.
+    // The shards which haven't responded by then are skipped, and the sync
+    // completes with E_TIMEOUT or with an error which it gets later.
+    // 0 - no limit. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsBatchTimeout = 580;
 }

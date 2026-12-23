@@ -17,19 +17,14 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Syncs the sessions of the main tablet with the shards if the shard sessions
-// are created lazily (see TStorageConfig::LazyShardSessionsEnabled). The
-// shards are processed in batches, one by one. A batch is a limited number of
-// shards:
-// 1. the shards describe their sessions;
-// 2. the tablet tells which sessions each of these shards needs;
-// 3. a shard gets all its sessions in a single SyncShardSessions request.
-//
-// The sync waits for the shards at the steps 1 and 3, but not longer than the
-// timeout (E_TIMEOUT): then it goes on with the shards which have responded.
-//
-// A shard which fails or doesn't respond in time doesn't stop the sync. Such
-// a sync fails in the end, with the last of the errors.
+// The sync of the shard sessions with LazyShardSessionsEnabled. The shards are
+// processed in batches of at most BatchSize, one batch at a time:
+// 1. DescribeSessions to the shards of the batch;
+// 2. SyncShardSessionsBatch to the tablet: which sessions each shard needs;
+// 3. SyncShardSessions to the shards which need sessions.
+// The steps 1 and 3 wait for the shards for Timeout at most. A shard which
+// fails or doesn't respond in time is skipped, and the sync completes with
+// the last error.
 class TBatchedSyncShardSessionsActor final
     : public TActorBootstrapped<TBatchedSyncShardSessionsActor>
 {
@@ -37,7 +32,7 @@ private:
     using TBatchRequest =
         TEvIndexTabletPrivate::TEvSyncShardSessionsBatchRequest;
 
-    // what the sync waits for from the shards of a batch
+    // the steps which wait for the shards
     enum class EWait
     {
         DescribeSessions,
@@ -47,36 +42,30 @@ private:
     const TString LogTag;
     const TActorId Tablet;
     const TVector<TString> ShardIds;
-    // the max number of shards in a batch, 0 - all the shards
+    // 0 - all the shards are in one batch
     const ui32 BatchSize;
-    // the timeout of a wait, 0 - no timeout
+    // 0 - the waits are not limited
     const TDuration Timeout;
     const TRequestInfoPtr RequestInfo;
 
-    // The current batch: the shards [BatchBegin, BatchEnd) of ShardIds.
+    // the current batch: ShardIds[BatchBegin, BatchEnd)
     ui32 BatchBegin = 0;
     ui32 BatchEnd = 0;
-    // The shards of the batch which have described their sessions (their
-    // indices in ShardIds) and what they have described: the request to the
-    // tablet, which has them in the same order.
+    // BatchRequest->Shards[i] has the sessions of ShardIds[DescribedShards[i]]
     TVector<ui32> DescribedShards;
     std::unique_ptr<TBatchRequest> BatchRequest;
-    // The number of sessions sent to a shard, by the index of the shard: it
-    // goes to ShardSessionsInfos when the shard confirms the sessions.
+    // SentSessionCounts[shardIdx]: the sessions sent to the shard at step 3
     TVector<ui32> SentSessionCounts;
 
-    // The current wait and the requests to the shards which it still waits
-    // for.
     EWait Wait = EWait::DescribeSessions;
+    // the requests of the current wait which have no response yet
     ui32 PendingShardRequests = 0;
-    // The number of the current wait: the tag of its timeout and a part of
-    // the cookie of its requests. It changes when the wait is finished, so
-    // the timeout and the responses which come after that are ignored.
+    // Incremented when a wait ends. The requests have it in the cookie and
+    // the wakeup in the tag: the ones of an ended wait are ignored.
     ui32 WaitNo = 0;
 
-    // The result of the sync for the tablet (TEvSyncSessionsCompleted): the
-    // last error, and the shards which have got sessions with the number of
-    // these sessions, which the tablet writes to the log.
+    // The result, see TEvSyncSessionsCompleted: the last error and the shards
+    // which have confirmed their sessions (the tablet logs them).
     NProto::TError Error;
     TVector<TEvIndexTabletPrivate::TShardSessionsInfo> ShardSessionsInfos;
 
@@ -94,7 +83,7 @@ public:
 private:
     STFUNC(StateWork);
 
-    // Sends the request to the shard, the current wait is for its response.
+    // sends the request to ShardIds[shardIdx] as a request of the current wait
     template <typename TRequest>
     void SendToShard(
         const TActorContext& ctx,
@@ -102,7 +91,7 @@ private:
         std::unique_ptr<TRequest> request);
 
     void StartWait(const TActorContext& ctx, EWait wait);
-    // The cookie of a response tells its wait: false if that wait is finished.
+    // false: the response is to a request of an ended wait
     bool IsWaitInProgress(ui64 cookie) const;
     static ui32 GetShardIdx(ui64 cookie);
     void HandleWakeup(
@@ -165,7 +154,7 @@ void TBatchedSyncShardSessionsActor::SendToShard(
 {
     request->Record.SetFileSystemId(ShardIds[shardIdx]);
 
-    // the cookie tells the wait and the shard of the response
+    // WaitNo in the high 32 bits, shardIdx in the low ones
     const ui64 cookie = (static_cast<ui64>(WaitNo) << 32) | shardIdx;
     ctx.Send(
         MakeIndexTabletProxyServiceId(),
@@ -200,7 +189,7 @@ void TBatchedSyncShardSessionsActor::HandleWakeup(
     const TActorContext& ctx)
 {
     if (ev->Get()->Tag != WaitNo) {
-        // the shards have responded in time
+        // the wakeup of an ended wait
         return;
     }
 
@@ -215,7 +204,7 @@ void TBatchedSyncShardSessionsActor::HandleWakeup(
     FinishWait(ctx);
 }
 
-// All the shards have responded, or the timeout has expired.
+// all the responses have come, or the timeout has expired
 void TBatchedSyncShardSessionsActor::FinishWait(const TActorContext& ctx)
 {
     ++WaitNo;
@@ -299,7 +288,7 @@ void TBatchedSyncShardSessionsActor::HandleDescribeSessionsResponse(
 void TBatchedSyncShardSessionsActor::SyncBatch(const TActorContext& ctx)
 {
     if (DescribedShards.empty()) {
-        // none of the shards of the batch has described its sessions
+        // no shard of the batch has described its sessions
         DescribeNextBatch(ctx);
         return;
     }
@@ -321,16 +310,14 @@ void TBatchedSyncShardSessionsActor::HandleSyncShardSessionsBatchResponse(
     auto* msg = ev->Get();
 
     if (HasError(msg->GetError())) {
-        // the tablet doesn't process the requests, the next batches would
-        // get the same
+        // the tablet is not in StateWork and rejects the batches
         Error = msg->GetError();
         ReplyAndDie(ctx);
         return;
     }
 
     if (msg->ShardRequests.size() != DescribedShards.size()) {
-        // The tablet answers about each shard of the request. The sync can't
-        // tell which shard gets what otherwise.
+        // ShardRequests[i] is for the shard DescribedShards[i]
         auto message = ReportSyncShardSessionsBatchRequestResponseMismatch(
             TStringBuilder() << LogTag << " shards in the response: "
                 << msg->ShardRequests.size() << ", in the request: "
@@ -346,7 +333,7 @@ void TBatchedSyncShardSessionsActor::HandleSyncShardSessionsBatchResponse(
 
         const ui32 sessionCount = shardRequest.SessionsToCreateSize();
         if (!sessionCount) {
-            // the shard has all the sessions
+            // the shard is up to date
             continue;
         }
 
@@ -369,7 +356,7 @@ void TBatchedSyncShardSessionsActor::HandleSyncShardSessionsBatchResponse(
     if (PendingShardRequests) {
         StartWait(ctx, EWait::SyncShardSessions);
     } else {
-        // the shards of the batch have all the sessions
+        // nothing is sent: all the shards of the batch are up to date
         DescribeNextBatch(ctx);
     }
 }
@@ -394,7 +381,6 @@ void TBatchedSyncShardSessionsActor::HandleSyncShardSessionsResponse(
 
         Error = error;
     } else {
-        // only a shard which has confirmed its sessions is reported
         ShardSessionsInfos.push_back({shardId, SentSessionCounts[shardIdx]});
     }
 
@@ -488,23 +474,21 @@ void TIndexTabletActor::HandleSyncShardSessionsBatch(
     auto response = std::make_unique<TResponse>();
 
     for (const auto& shard: ev->Get()->Shards) {
-        // the sessions which the shard doesn't need
+        // the sessions which are not sent to the shard
         THashSet<TString> upToDateSessions;
         for (const auto& shardSession: shard.GetSessions()) {
             const auto* session = FindSession(shardSession.GetSessionId());
 
             if (!session) {
-                // TODO(#8091): the main tablet doesn't have the session, the
-                // shard should destroy it (SessionsToDestroy)
+                // TODO(#8091): the shard should destroy this session
+                // (SessionsToDestroy)
                 continue;
             }
 
-            // The shard doesn't need the session if it's active there and if
-            // the shard isn't behind the main tablet: it knows the latest
+            // Up to date: not an orphan, and the shard knows the latest
             // subsession which writes.
-            // TODO(#8091): the latest subsession may be one which only reads.
-            // A shard which doesn't know it is not taken for one which is
-            // behind, and such a subsession is not sent to the shards.
+            // TODO(#8091): compare MaxSeqNo too. The latest subsession may
+            // only read: a shard which doesn't know it isn't told about it.
             if (!shardSession.GetIsOrphan()
                     && shardSession.GetMaxRwSeqNo() >= session->GetMaxRwSeqNo())
             {

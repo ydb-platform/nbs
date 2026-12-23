@@ -255,8 +255,8 @@ THashMap<TString, NProtoPrivate::TTabletSessionInfo> DescribeSessionsById(
     return sessions;
 }
 
-// Makes the shard work in adapter mode. The main tablet isn't told about it:
-// the shard is still an ordinary one in its topology.
+// Sends ConfigureAsShard with IsFastShard to the shard: it switches to
+// adapter mode. The main tablet isn't told about it.
 void ConfigureShardInAdapterMode(
     TServiceClient& service,
     const TString& shardId,
@@ -280,8 +280,8 @@ void ConfigureShardInAdapterMode(
         response.GetError().GetMessage());
 }
 
-// Runs the sync of the shard sessions, waits for its completion and returns
-// its result.
+// Sends SyncSessionsRequest to the main tablet and returns the error of the
+// response, which comes when the sync has processed all the shards.
 NProto::TError TrySyncSessions(
     TTestEnv& env,
     ui32 nodeIdx,
@@ -309,7 +309,8 @@ void SyncSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
     UNIT_ASSERT_C(!HasError(error), FormatError(error));
 }
 
-// Destroys the session in the shard. The main tablet isn't told about it.
+// Sends DestroySessionInternal to the shard tablet. The main tablet keeps the
+// session.
 void DestroySessionInShard(
     TTestEnv& env,
     ui32 nodeIdx,
@@ -327,14 +328,15 @@ void DestroySessionInShard(
     shard.DestroySessionInternal();
 }
 
-// Observes how the main tablet sends the sessions to the shards.
+// An event filter which records how the sessions go to the shards. It doesn't
+// drop the events.
 struct TShardSessionRequests
 {
-    // the shards which have got CreateSession: a request per session
+    // the shards which CreateSession is sent to (a request per session)
     TSet<TString> ShardsWithCreateSession;
-    // the shards which have got SyncShardSessions: all the sessions at once
+    // the shards which SyncShardSessions is sent to (a request per shard)
     TSet<TString> ShardsWithSyncShardSessions;
-    // the batches of the sync
+    // SyncShardSessionsBatch requests: one per batch of the sync
     ui32 BatchCount = 0;
 
     bool OnEvent(const TString& mainFsId, TAutoPtr<IEventHandle>& event)
@@ -1306,7 +1308,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     SERVICE_TEST(ShouldSyncShardSessionsInBatches)
     {
         config.SetLazyShardSessionsEnabled(true);
-        // the shards are processed one by one
+        // 2 shards, 1 shard in a batch: the sync has 2 batches
         config.SetSyncShardSessionsBatchSize(1);
 
         TShardedFileSystemConfig fsConfig;
@@ -1329,7 +1331,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             UNIT_ASSERT_C(sessions.contains(headers2.SessionId), shardId);
         }
 
-        // the sessions of the first shard become orphans upon its restart
+        // Shard 1 restarts and loads its sessions as orphans: the sync should
+        // recover both.
         TIndexTabletClient shard1(
             env.GetRuntime(),
             nodeIdx,
@@ -1349,7 +1352,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             }
         }
 
-        // the second shard loses one of the sessions
+        // Shard 2 loses the session of client2: the sync should create it.
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers2);
 
         {
@@ -1359,15 +1362,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             UNIT_ASSERT(sessions.contains(headers1.SessionId));
         }
 
+        // Batch 1: shard 1 describes 2 orphans and gets both sessions.
+        // Batch 2: shard 2 describes the session of client1 and gets the one
+        // of client2.
         requests = {};
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
-        // the sessions are sent to a shard in a single request
+        // each shard gets its sessions in SyncShardSessions, not in
+        // CreateSession requests
         UNIT_ASSERT_VALUES_EQUAL(0, requests.ShardsWithCreateSession.size());
         UNIT_ASSERT_VALUES_EQUAL(
             2,
             requests.ShardsWithSyncShardSessions.size());
-        // a batch has one shard
         UNIT_ASSERT_VALUES_EQUAL(2, requests.BatchCount);
 
         {
@@ -1395,7 +1401,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        // the main tablet doesn't know that the shard works in adapter mode
+        // Shard 1 in adapter mode responds to DescribeSessions with no
+        // sessions and to SyncShardSessions with S_OK, and stores nothing.
         ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
 
         service.InitSession(fsConfig.FsId, "client");
@@ -1408,16 +1415,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
-        // Such a shard doesn't describe its sessions, so each sync sends them
-        // to it: in a single request, as to any other shard.
+        // One batch with both shards (the default batch size). Shard 1
+        // describes no sessions again, so the sync sends it the session in
+        // SyncShardSessions. Shard 2 describes the session and gets nothing.
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
-        // the other shard has the session and gets nothing
         UNIT_ASSERT_VALUES_EQUAL(
             TSet<TString>{fsConfig.Shard1Id},
             requests.ShardsWithSyncShardSessions);
         UNIT_ASSERT_VALUES_EQUAL(0, requests.ShardsWithCreateSession.size());
-        // both shards are in the same batch
         UNIT_ASSERT_VALUES_EQUAL(1, requests.BatchCount);
     }
 
@@ -1428,7 +1434,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        // the client has two mounts, the second one is the latest which writes
+        // Two mounts of one session, seqno 0 and 1, both write: MaxRwSeqNo is
+        // 1 in the main tablet and in the shards.
         auto headers = service.InitSession(fsConfig.FsId, "client");
         service.InitSession(
             fsConfig.FsId,
@@ -1437,7 +1444,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             true,   // restoreClientSession
             1);     // sessionSeqNo
 
-        // the second shard knows only the first mount
+        // Shard 2 falls behind: DestroySessionInternal with seqno 1 (the
+        // latest mount which writes) destroys the whole session there, and
+        // InitSession creates it with seqno 0, so MaxRwSeqNo is 0.
         TIndexTabletClient shard2(
             env.GetRuntime(),
             nodeIdx,
@@ -1465,9 +1474,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
+        // Shard 1 describes MaxRwSeqNo 1, as in the main tablet: it gets
+        // nothing. Shard 2 describes 0 < 1: it gets the mount with seqno 1.
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
-        // the first shard knows what the main tablet does and gets nothing
         UNIT_ASSERT_VALUES_EQUAL(
             TSet<TString>{fsConfig.Shard2Id},
             requests.ShardsWithSyncShardSessions);
@@ -1479,7 +1489,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     SERVICE_TEST(ShouldSyncOtherShardsIfShardFailsToDescribeSessions)
     {
         config.SetLazyShardSessionsEnabled(true);
-        // a batch of the sync has one shard
+        // 2 shards, 1 shard in a batch: the sync has 2 batches
         config.SetSyncShardSessionsBatchSize(1);
 
         TShardedFileSystemConfig fsConfig;
@@ -1487,11 +1497,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        // both shards lose the session
+        // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers);
 
-        // the first shard fails to describe its sessions for the sync
+        // The filter doesn't deliver DescribeSessions to shard 1 and responds
+        // to it with E_IO.
         bool failDescribeSessions = true;
         TShardSessionRequests requests;
         env.GetRuntime().SetEventFilter(
@@ -1520,7 +1531,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
-        // the sync reports the error
+        // Batch 1: shard 1 fails with E_IO, the tablet isn't asked about it,
+        // and it gets nothing. Batch 2: shard 2 describes no sessions and gets
+        // the session. The sync completes with the E_IO of the batch 1.
         {
             const auto error =
                 TrySyncSessions(env, nodeIdx, fsInfo.MainTabletId);
@@ -1531,7 +1544,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
         failDescribeSessions = false;
 
-        // the first shard gets nothing, and the second one gets the session
         UNIT_ASSERT_VALUES_EQUAL(
             TSet<TString>{fsConfig.Shard2Id},
             requests.ShardsWithSyncShardSessions);
@@ -1542,14 +1554,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             .contains(headers.SessionId));
     }
 
-    // The first shard doesn't get the requests of the given type from the
-    // sync of the shard sessions.
+    // The filter drops the requests of lostRequestType to shard 1, so the sync
+    // gets no response to them.
     void DoShouldNotWaitForShardWhichDoesNotRespondInTime(
         NProto::TStorageConfig& config,
         ui32 lostRequestType)
     {
         config.SetLazyShardSessionsEnabled(true);
-        // a batch of the sync has one shard
+        // 2 shards, 1 shard in a batch: the sync has 2 batches
         config.SetSyncShardSessionsBatchSize(1);
         config.SetSyncShardSessionsBatchTimeout(
             TDuration::Seconds(1).MilliSeconds());
@@ -1559,7 +1571,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        // both shards lose the session
+        // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers);
 
@@ -1583,7 +1595,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return type == lostRequestType && fsId == fsConfig.Shard1Id;
             });
 
-        // the sync doesn't wait for the first shard forever, and it fails
+        // Batch 1: the request to shard 1 is dropped, and the wait for its
+        // response ends in 1s with E_TIMEOUT. Batch 2: shard 2 describes no
+        // sessions and gets the session. The sync completes with E_TIMEOUT.
         {
             const auto error =
                 TrySyncSessions(env, nodeIdx, fsInfo.MainTabletId);
@@ -1593,11 +1607,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 FormatError(error));
         }
 
-        // but the second shard gets the session
         UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
             .contains(headers.SessionId));
     }
 
+    // the step 1 of the batch 1 gets no response
     SERVICE_TEST(ShouldNotWaitForShardWhichDoesNotDescribeSessionsInTime)
     {
         DoShouldNotWaitForShardWhichDoesNotRespondInTime(
@@ -1605,6 +1619,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             TEvIndexTablet::EvDescribeSessionsRequest);
     }
 
+    // the step 3 of the batch 1 gets no response
     SERVICE_TEST(ShouldNotWaitForShardWhichDoesNotCreateSessionsInTime)
     {
         DoShouldNotWaitForShardWhichDoesNotRespondInTime(
