@@ -1638,3 +1638,35 @@ message TSyncShardSessionsResponse
     // first of them. The other sessions of the request are processed anyway.
     NCloud.NProto.TError Error = 1;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// ExecuteQuery request/response.
+
+message TExecuteQueryRequest
+{
+    NProto.THeaders Headers = 1;
+    string FileSystemId = 2;
+    string Query = 3;
+}
+
+message TExecuteQueryResponse
+{
+    message TValue
+    {
+        // An unset value represents NULL
+        oneof Value
+        {
+            uint64 Uint64Value = 1;
+            bytes BytesValue = 2;
+        }
+    }
+
+    message TRow
+    {
+        repeated TValue Values = 1;
+    }
+
+    NCloud.NProto.TError Error = 1;
+    repeated string Columns = 2;
+    repeated TRow Rows = 3;
+}

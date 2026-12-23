@@ -6,7 +6,6 @@
 #include "events.h"
 
 #include <cloud/filestore/libs/service/filestore.h>
-#include <cloud/filestore/private/api/protos/actions.pb.h>
 #include <cloud/filestore/private/api/protos/fastshard.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
