@@ -1553,6 +1553,7 @@ public:
     {
         if (Config->WaitMode == EWaitMode::Poll) {
             PollHandle.Detach(session->CompletionChannel->fd);
+            PollHandle.Detach(session->RequestEvent.Handle());
         }
 
         Sessions.Delete([=](auto other) {
