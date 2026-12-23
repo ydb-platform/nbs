@@ -470,6 +470,7 @@ struct TLocalFileStore
     const ui64 TabletId;
     const ui32 Generation;
     const bool IsShard;
+    const TString MainFileSystemId;
 
     NProtoPrivate::TFileSystemConfig Config;
 
@@ -478,11 +479,13 @@ struct TLocalFileStore
             ui64 tablet,
             ui32 generation,
             bool isShard,
+            TString mainFileSystemId,
             NProtoPrivate::TFileSystemConfig config)
         : FileStoreId(std::move(id))
         , TabletId(tablet)
         , Generation(generation)
         , IsShard(isShard)
+        , MainFileSystemId(std::move(mainFileSystemId))
         , Config(std::move(config))
     {}
 };
@@ -536,6 +539,7 @@ public:
         ui64 tablet,
         ui32 generation,
         bool isShard,
+        const TString& mainFileSystemId,
         NProtoPrivate::TFileSystemConfig config);
     void UnregisterLocalFileStore(
         const TString& id,

@@ -2251,11 +2251,18 @@ void TIndexTabletActor::RegisterFileStore(const NActors::TActorContext& ctx)
     NProtoPrivate::TFileSystemConfig config;
     Convert(GetFileSystem(), config);
 
+    // Shard may have no stored main filesystem id.
+    TString mainFileSystemId = GetFileSystem().GetMainFileSystemId();
+    if (!mainFileSystemId) {
+        mainFileSystemId = GetFileSystemId();
+    }
+
     auto request = std::make_unique<TEvService::TEvRegisterLocalFileStoreRequest>(
         GetFileSystemId(),
         TabletID(),
         GetGeneration(),
         GetFileSystem().GetShardNo() > 0,
+        std::move(mainFileSystemId),
         std::move(config));
 
     ctx.Send(MakeStorageServiceId(), request.release());
