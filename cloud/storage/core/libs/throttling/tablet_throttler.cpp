@@ -136,10 +136,11 @@ public:
             rejected = true;
         } else {
             const auto nowTs = ctx.Now();
-            const auto postponeTs = callContext->GetPostponeTs();
+            // Outside of a flush, PostponeTs can only be left from an earlier
+            // attempt, e.g. the one rejected by OnShutDown.
             TDuration queueTime = TDuration::Zero();
-            if (postponeTs) {
-                queueTime = nowTs - postponeTs;
+            if (PostponedQueueFlushInProgress) {
+                queueTime = nowTs - callContext->GetPostponeTs();
             }
             const auto delay = Policy.SuggestDelay(nowTs, queueTime, requestInfo);
 
@@ -174,6 +175,7 @@ public:
         TDuration delay = TDuration::Zero();
         if (PostponedQueueFlushInProgress) {
             delay = callContext->Advance(GetCycleCount());
+            callContext->SetPostponeTs(TInstant::Zero());
         }
 
         if (rejected) {
