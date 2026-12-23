@@ -39,6 +39,9 @@ public:
 
     TChild(TChild&&) noexcept = default;
 
+    // Kills and reaps the child if it has not been waited for.
+    ~TChild();
+
     // Call only before Wait() starts or after it returns.
     [[nodiscard]] pid_t GetPid() const noexcept
     {
@@ -46,7 +49,6 @@ public:
     }
 
     int SendSignal(int sig) noexcept;
-    void Terminate() noexcept;
     void Kill() noexcept;
 
     // Only one thread may wait. Signal methods may run concurrently with

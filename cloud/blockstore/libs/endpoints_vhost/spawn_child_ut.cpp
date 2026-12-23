@@ -185,6 +185,21 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, child.Wait().GetCode());
     }
 
+    Y_UNIT_TEST(ShouldReapChildWithoutSupervisor)
+    {
+        pid_t pid = 0;
+        {
+            auto child = SpawnChild("/bin/sleep", {"5"}, {});
+            pid = child.GetPid();
+            auto owner = std::move(child);
+        }
+
+        const auto waited = ::waitpid(pid, nullptr, WNOHANG);
+        const auto waitError = errno;
+        UNIT_ASSERT_VALUES_EQUAL(-1, waited);
+        UNIT_ASSERT_VALUES_EQUAL(ECHILD, waitError);
+    }
+
     Y_UNIT_TEST(ShouldIgnoreSignalsAfterMoveAndWait)
     {
         auto child = SpawnChild("/bin/true", {}, {});

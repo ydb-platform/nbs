@@ -57,6 +57,14 @@ struct TPipe
 
 }   // namespace
 
+TChild::~TChild()
+{
+    if (GetPid() > 0) {
+        Kill();
+        Wait();
+    }
+}
+
 int TChild::SendSignal(int sig) noexcept
 {
     if (!State) {
@@ -65,11 +73,6 @@ int TChild::SendSignal(int sig) noexcept
 
     TGuard<TMutex> guard(State->Mutex);
     return State->Pid > 0 ? ::kill(State->Pid, sig) : 0;
-}
-
-void TChild::Terminate() noexcept
-{
-    SendSignal(SIGTERM);
 }
 
 void TChild::Kill() noexcept
@@ -189,9 +192,10 @@ TChild SpawnChild(
     child.StdOut = std::move(stdOut.R);
     child.StdErr = std::move(stdErr.R);
 
+    pid_t pid = 0;
     // No code of ours runs in the child process.
     const int err = ::posix_spawnp(
-        &child.State->Pid,
+        &pid,
         binaryPath.c_str(),
         &actions,
         &attrs,
@@ -203,6 +207,7 @@ TChild SpawnChild(
             << ", binary: " << binaryPath.Quote();
     }
 
+    child.State->Pid = pid;
     return child;
 }
 

@@ -10,6 +10,7 @@
 
 #include <cloud/storage/core/libs/common/random.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/logger/backend.h>
@@ -575,10 +576,11 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
         UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.c_str(), 0700));
 
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
         InitCriticalEventsCounter(counters);
         auto startErrors = counters->GetCounter(
-            GetCriticalEventForEndpointStartingError(),
+            GetCriticalEventForStartExternalEndpointError(),
             true);
         auto log = std::make_shared<TRestartLog>();
         Listener =

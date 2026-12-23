@@ -32,7 +32,6 @@
 #include <util/datetime/base.h>
 #include <util/folder/path.h>
 #include <util/generic/hash.h>
-#include <util/generic/scope.h>
 #include <util/generic/strbuf.h>
 #include <util/stream/file.h>
 #include <util/string/builder.h>
@@ -202,17 +201,11 @@ public:
               << Stats.DiskId << "] ")
     {}
 
-    ~TEndpointProcess() override
-    {
-        if (!ShouldStop) {
-            Process.Terminate();
-        }
-    }
-
     void Start(TContExecutor* e)
     {
-        e->Create<TEndpointProcess, &TEndpointProcess::ReadStats>(this, "stats");
-        e->Create<TEndpointProcess, &TEndpointProcess::ReadStdErr>(this, "err");
+        TIntrusivePtr<TEndpointProcess> self{this};
+        e->CreateOwned([self](TCont* c) { self->ReadStats(c); }, "stats");
+        e->CreateOwned([self](TCont* c) { self->ReadStdErr(c); }, "err");
     }
 
     void Stop()
@@ -229,7 +222,6 @@ public:
 private:
     void ReadStats(TCont* c)
     {
-        TIntrusivePtr<TEndpointProcess> holder{this};
         // Since it is not guaranteed that the vhost-server will receive first
         // signal to generate statistics, we need to read the response with a
         // timeout.
@@ -297,8 +289,6 @@ private:
 
     void ReadStdErr(TCont* c)
     {
-        TIntrusivePtr<TEndpointProcess> holder{this};
-
         try {
             ReadStdErrImpl(c);
         } catch (...) {
@@ -453,7 +443,20 @@ public:
     void Start() override
     {
         Process = StartProcess();
-        std::thread(&TEndpoint::ThreadProc, shared_from_this()).detach();
+        std::thread supervisor;
+        try {
+            supervisor =
+                std::thread(&TEndpoint::ThreadProc, shared_from_this());
+            supervisor.detach();
+        } catch (...) {
+            if (supervisor.joinable()) {
+                Stop();
+                supervisor.join();
+            } else {
+                Process.Reset();
+            }
+            throw;
+        }
     }
 
     TFuture<NProto::TError> Stop() override
@@ -479,6 +482,10 @@ private:
         NProto::TError error;
 
         for (;;) {
+            Executor->ExecuteSimple(
+                [ep = Process, executor = Executor]
+                { ep->Start(executor->GetContExecutor()); });
+
             error = Process->Wait();
 
             STORAGE_INFO(LogPrefix << "Child stopped: " << FormatError(error));
@@ -526,12 +533,6 @@ private:
                 SIGINT,    // Defer shutdown until sigwait().
                 SIGUSR1,   // Defer stats requests until sigwait().
             });
-        Y_SCOPE_EXIT(&process) {
-            if (process.GetPid()) {
-                process.Kill();
-                process.Wait();
-            }
-        };
 
         STORAGE_INFO(
             LogPrefix << "Endpoint process has been started, PID:"
@@ -539,17 +540,11 @@ private:
 
         AddToCGroups(process.GetPid(), Cgroups);
 
-        auto ep = MakeIntrusive<TEndpointProcess>(
+        return MakeIntrusive<TEndpointProcess>(
             ClientId,
             Logging,
             Stats,
             std::move(process));
-
-        Executor->ExecuteSimple([=, this] {
-            ep->Start(Executor->GetContExecutor());
-        });
-
-        return ep;
     }
 
     TIntrusivePtr<TEndpointProcess> TryRestartProcess()
@@ -582,7 +577,7 @@ private:
             const TString message = CurrentExceptionMessage();
             STORAGE_ERROR(
                 LogPrefix << "Can't restart external endpoint: " << message);
-            ReportEndpointStartingError(
+            ReportStartExternalEndpointError(
                 message,
                 {{"disk", Stats.DiskId}, {"client", Stats.ClientId}});
         }
