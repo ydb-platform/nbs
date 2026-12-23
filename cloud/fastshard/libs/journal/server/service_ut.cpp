@@ -119,6 +119,7 @@ struct TTestDeviceManager final: public IDeviceManager
     TVector<TAccessDeviceCall> AccessDeviceCalls;
     TVector<TZeroPagesCall> ZeroPagesCalls;
 
+    NProto::TError AcquireError = MakeError(E_BS_INVALID_SESSION, "acquire");
     NProto::TError ZeroPagesError;
 
     [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
@@ -127,7 +128,7 @@ struct TTestDeviceManager final: public IDeviceManager
         AcquireDevicesRequests.push_back(std::move(request));
 
         NProto::TAcquireDevicesResponse response;
-        *response.MutableError() = MakeError(E_BS_INVALID_SESSION, "acquire");
+        *response.MutableError() = AcquireError;
         return MakeFuture(std::move(response));
     }
 
@@ -197,6 +198,10 @@ struct TTestJournalledDevice final: public IJournalledDevice
 
     // The number of requests the device has served.
     std::atomic<ui32> RequestCount = 0;
+
+    // The generations that UpdateGeneration got, and the error it returns.
+    TVector<ui32> Generations;
+    NProto::TError UpdateGenerationError;
 
     // A read fills every requested page with this byte and returns this lsn.
     char ReadFill = 'r';
@@ -284,7 +289,24 @@ public:
         return MakeFuture<TResultOrError<ui64>>(LastAckedLsn);
     }
 
+    TFuture<NProto::TError> UpdateGeneration(ui32 generation) final
+    {
+        with_lock (Lock) {
+            Generations.push_back(generation);
+        }
+
+        return MakeFuture(UpdateGenerationError);
+    }
+
+    TVector<ui32> GetGenerations()
+    {
+        with_lock (Lock) {
+            return Generations;
+        }
+    }
+
     TFuture<NProto::TError> WriteLogRecord(
+        ui32 /*generation*/,
         TVector<TConstPageRangeView> /*ranges*/,
         ui64 /*lsn*/,
         ui64 /*prevLsn*/) final
@@ -301,13 +323,16 @@ public:
         return MakeFuture<TResultOrError<TJournalTail>>(TJournalTail());
     }
 
-    TFuture<NProto::TError> AdvanceWatermark(ui64 /*lsnLowWatermark*/) final
+    TFuture<NProto::TError> AdvanceWatermark(
+        ui32 /*generation*/,
+        ui64 /*lsnLowWatermark*/) final
     {
         ++RequestCount;
         return MakeFuture<NProto::TError>();
     }
 
     TFuture<NProto::TError> WritePages(
+        ui32 /*generation*/,
         TVector<TConstPageRangeView> /*ranges*/) final
     {
         ++RequestCount;
@@ -441,6 +466,24 @@ struct TFixture: public NUnitTest::TBaseFixture
     void StartService()
     {
         Service->Start();
+    }
+
+    NProto::TError AcquireDevices(
+        const TVector<TString>& deviceUUIDs,
+        ui32 generation,
+        NProto::EAccessMode accessMode = NProto::ACCESS_READ_WRITE)
+    {
+        NProto::TAcquireDevicesRequest request;
+        request.MutableHeaders()->SetClientId(ClientId);
+        for (const auto& deviceUUID: deviceUUIDs) {
+            *request.MutableDeviceUUIDs()->Add() = deviceUUID;
+        }
+        request.SetGeneration(generation);
+        request.SetAccessMode(accessMode);
+
+        return Service->AcquireDevices(std::move(request))
+            .GetValueSync()
+            .GetError();
     }
 
     // Creates a service over |count| devices that complete their start only
@@ -885,6 +928,119 @@ Y_UNIT_TEST_SUITE(TServiceTest)
 
         // the requests have not reached the device
         UNIT_ASSERT_VALUES_EQUAL(0, Devices[1]->RequestCount.load());
+    }
+
+    Y_UNIT_TEST_F(ShouldUpdateGenerationOfAcquiredDevices, TFixture)
+    {
+        StartService();
+        DeviceManager->AcquireError = {};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices({Configs[0].DeviceUUID}, 42).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<ui32>{42},
+            Devices[0]->GetGenerations());
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[1]->GetGenerations());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices({Configs[0].DeviceUUID, Configs[1].DeviceUUID}, 43)
+                .GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            (TVector<ui32>{42, 43}),
+            Devices[0]->GetGenerations());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<ui32>{43},
+            Devices[1]->GetGenerations());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotUpdateGenerationWhenAcquireFails, TFixture)
+    {
+        StartService();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_BS_INVALID_SESSION,
+            AcquireDevices({Configs[0].DeviceUUID}, 42).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[0]->GetGenerations());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotUpdateGenerationForReader, TFixture)
+    {
+        StartService();
+        DeviceManager->AcquireError = {};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices(
+                {Configs[0].DeviceUUID},
+                42,
+                NProto::ACCESS_READ_ONLY)
+                .GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[0]->GetGenerations());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotUpdateGenerationForWriterWithoutGeneration, TFixture)
+    {
+        StartService();
+        DeviceManager->AcquireError = {};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices({Configs[0].DeviceUUID}, 0).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            DeviceManager->AcquireDevicesRequests.size());
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[0]->GetGenerations());
+    }
+
+    Y_UNIT_TEST_F(ShouldAcquireForReaderWithoutGeneration, TFixture)
+    {
+        StartService();
+        DeviceManager->AcquireError = {};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices(
+                {Configs[0].DeviceUUID},
+                0,
+                NProto::ACCESS_READ_ONLY)
+                .GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[0]->GetGenerations());
+    }
+
+    Y_UNIT_TEST_F(ShouldFailAcquireWhenGenerationUpdateFails, TFixture)
+    {
+        StartService();
+        DeviceManager->AcquireError = {};
+        Devices[1]->UpdateGenerationError =
+            MakeError(E_INVALID_STATE, "old generation");
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            AcquireDevices({Configs[0].DeviceUUID, Configs[1].DeviceUUID}, 42)
+                .GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldAcquireDevicesThatAreNotStarted, TFixture)
+    {
+        //
+        // Acquire before the start: there are no devices to update yet
+        //
+
+        DeviceManager->AcquireError = {};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            AcquireDevices({Configs[0].DeviceUUID}, 42).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(TVector<ui32>{}, Devices[0]->GetGenerations());
     }
 
     Y_UNIT_TEST_F(ShouldRejectRequestsToDevicesThatAreNotStarted, TFixture)

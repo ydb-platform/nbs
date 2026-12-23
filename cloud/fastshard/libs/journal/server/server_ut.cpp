@@ -1058,6 +1058,9 @@ struct TServiceFixture: public NUnitTest::TBaseFixture
     const TString ClientId = "client-id";
     const TString DeviceUUID = "uuid-1";
 
+    // The generation of the client: the acquire and the writes send it.
+    const ui32 Generation = 1;
+
     TPortManager PortManager;
     ui16 Port = 0;
     ILoggingServicePtr Logging;
@@ -1124,6 +1127,7 @@ struct TServiceFixture: public NUnitTest::TBaseFixture
         auto& proto = *request.MutableAcquireDevices();
         proto.MutableHeaders()->SetClientId(clientId);
         *proto.MutableDeviceUUIDs()->Add() = DeviceUUID;
+        proto.SetGeneration(Generation);
 
         auto response = Execute(std::move(request));
         UNIT_ASSERT(response.HasAcquireDevices());
@@ -1140,6 +1144,7 @@ struct TServiceFixture: public NUnitTest::TBaseFixture
         proto.MutableHeaders()->SetClientId(clientId);
         proto.SetDeviceUUID(DeviceUUID);
         proto.SetLogSequenceNumber(1);
+        proto.SetGeneration(Generation);
 
         auto& group = *proto.MutablePageGroups()->Add();
         group.SetFirstPageNo(pageNo);

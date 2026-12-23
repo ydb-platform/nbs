@@ -25,6 +25,9 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The device does not check the generation 0.
+constexpr ui32 NoGeneration = 0;
+
 TString Content(ui64 page)
 {
     TString content = TStringBuilder() << "page" << page;
@@ -186,6 +189,7 @@ struct TJournalledDevices
         return Nodes[i]
             ->Device
             ->WriteLogRecord(
+                NoGeneration,
                 NJournalled::MakePageRangeViews(ranges),
                 lsn,
                 lsn - 1)

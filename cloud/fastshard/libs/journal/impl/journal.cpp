@@ -390,6 +390,7 @@ public:
     [[nodiscard]] TResultOrError<ui64> Restore() override;
 
     void Close() override;
+    void Reopen() override;
 
     [[nodiscard]] TFuture<NProto::TError> Write(
         TVector<TConstPageRangeView> ranges,
@@ -813,6 +814,11 @@ void TJournal::Close()
     Closed.store(true);
 
     RejectUnchainedRecords();
+}
+
+void TJournal::Reopen()
+{
+    Closed.store(false);
 }
 
 void TJournal::RejectUnchainedRecords()
