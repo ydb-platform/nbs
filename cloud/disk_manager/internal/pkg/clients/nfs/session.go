@@ -214,6 +214,17 @@ func (s *sessionWithMetrics) UnlinkNode(
 	)
 }
 
+func (s *sessionWithMetrics) SetNodeQuotaID(
+	ctx context.Context,
+	nodeID uint64,
+	quotaID uint32,
+) (err error) {
+
+	defer s.metrics.StatRequest("SetNodeQuotaID")(&err)
+
+	return wrapError(s.nfs.SetNodeQuotaID(ctx, s.session, nodeID, quotaID))
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type sessionWithReEstablish struct {
@@ -404,6 +415,18 @@ func (s *sessionWithReEstablish) UnlinkNode(
 			name,
 			unlinkDirectory,
 		)
+	})
+	return err
+}
+
+func (s *sessionWithReEstablish) SetNodeQuotaID(
+	ctx context.Context,
+	nodeID uint64,
+	quotaID uint32,
+) error {
+
+	_, err := requestWithReEstablishSession(ctx, s, func() (struct{}, error) {
+		return struct{}{}, s.impl.SetNodeQuotaID(ctx, nodeID, quotaID)
 	})
 	return err
 }

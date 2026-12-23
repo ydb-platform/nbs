@@ -133,6 +133,13 @@ type Session interface {
 		unlinkDirectory bool,
 	) error
 
+	// Attaches the node to the quota. The node should be an empty directory.
+	SetNodeQuotaID(
+		ctx context.Context,
+		nodeID uint64,
+		quotaID uint32,
+	) error
+
 	SetSession(nfsSession nfs_client.Session)
 
 	GetID() string
