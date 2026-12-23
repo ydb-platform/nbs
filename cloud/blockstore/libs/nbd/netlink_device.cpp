@@ -104,6 +104,7 @@ private:
     const TString DevicePrefix;
     const TDuration RequestTimeout;
     const TDuration ConnectionTimeout;
+    const ui64 DeviceSize;
 
     ui16 FamilyId = 0;
     TLog Log;
@@ -122,7 +123,8 @@ public:
         TString devicePrefix,
         TDuration requestTimeout,
         TDuration connectionTimeout,
-        ITaskQueuePtr executor);
+        ITaskQueuePtr executor,
+        ui64 deviceSize);
 
     ~TNetlinkDevice();
 
@@ -160,7 +162,8 @@ TNetlinkDevice::TNetlinkDevice(
         TString devicePrefix,
         TDuration requestTimeout,
         TDuration connectionTimeout,
-        ITaskQueuePtr executor)
+        ITaskQueuePtr executor,
+        ui64 deviceSize)
     : Executor(std::move(executor))
     , Logging(std::move(logging))
     , ConnectAddress(std::move(connectAddress))
@@ -168,6 +171,7 @@ TNetlinkDevice::TNetlinkDevice(
     , DevicePrefix(std::move(devicePrefix))
     , RequestTimeout(requestTimeout)
     , ConnectionTimeout(connectionTimeout)
+    , DeviceSize(deviceSize)
 {
     Log = Logging->CreateLog("BLOCKSTORE_NBD");
 }
@@ -262,7 +266,10 @@ TFuture<NProto::TError> TNetlinkDevice::Reconfigure()
                         static_cast<ui32>(Socket))))
         .Apply([self = shared_from_this()](const auto& result) {
             result.TryRethrow();
-            return self->Resize(self->Handler->GetExportInfo().Size)
+            if (!self->DeviceSize) {
+                return MakeFuture(MakeError(S_ALREADY));
+            }
+            return self->Resize(self->DeviceSize)
                 .Apply([](const auto& result) {
                     const auto& error = result.GetValue();
                     return HasError(error) ? error : MakeError(S_ALREADY);
@@ -454,9 +461,6 @@ public:
         ui64 blockCount,
         ui32 blockSize) override
     {
-        Y_UNUSED(blockCount);
-        Y_UNUSED(blockSize);
-
         return std::make_shared<TNetlinkDevice>(
             Logging,
             connectAddress,
@@ -464,7 +468,8 @@ public:
             "",
             RequestTimeout,
             ConnectionTimeout,
-            Executor);
+            Executor,
+            blockCount * blockSize);
     }
 
     IDevicePtr CreateFree(
@@ -473,9 +478,6 @@ public:
         ui64 blockCount,
         ui32 blockSize) override
     {
-        Y_UNUSED(blockCount);
-        Y_UNUSED(blockSize);
-
         return std::make_shared<TNetlinkDevice>(
             Logging,
             connectAddress,
@@ -483,49 +485,14 @@ public:
             std::move(devicePrefix),
             RequestTimeout,
             ConnectionTimeout,
-            Executor);
+            Executor,
+            blockCount * blockSize);
     }
 };
 
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
-
-IDevicePtr CreateNetlinkDevice(
-    ILoggingServicePtr logging,
-    TNetworkAddress connectAddress,
-    TString devicePath,
-    TDuration requestTimeout,
-    TDuration connectionTimeout,
-    ITaskQueuePtr executor)
-{
-    return std::make_shared<TNetlinkDevice>(
-        std::move(logging),
-        std::move(connectAddress),
-        std::move(devicePath),
-        "",
-        requestTimeout,
-        connectionTimeout,
-        std::move(executor));
-}
-
-IDevicePtr CreateFreeNetlinkDevice(
-    ILoggingServicePtr logging,
-    TNetworkAddress connectAddress,
-    TString devicePrefix,
-    TDuration requestTimeout,
-    TDuration connectionTimeout,
-    ITaskQueuePtr executor)
-{
-    return std::make_shared<TNetlinkDevice>(
-        std::move(logging),
-        std::move(connectAddress),
-        "",
-        std::move(devicePrefix),
-        requestTimeout,
-        connectionTimeout,
-        std::move(executor));
-}
 
 IDeviceFactoryPtr CreateNetlinkDeviceFactory(
     ILoggingServicePtr logging,
