@@ -39,6 +39,8 @@ RECURSE_FOR_TESTS(
     with_broken_checkpoints_nemesis_test
     without_shadow_disks_test
     snapshot_service_nemesis_test
+    snapshot_restore_nemesis_test
+    snapshot_restore_test
     snapshot_service_test
     testcommon
 )

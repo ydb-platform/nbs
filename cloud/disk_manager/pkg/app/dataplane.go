@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"os"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
@@ -9,6 +11,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
+	dataplane_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/config"
 	filesystem_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/scrubbing"
 	filesystem_snapshot "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/snapshot"
@@ -104,6 +107,16 @@ func initDataplane(
 			"Migration is configured: snapshot collection is disabled",
 		)
 		disableSnapshotCollection(config.GetTasksConfig())
+	}
+
+	if err := initSnapshotRecovery(
+		dataplaneConfig,
+		mon,
+		creds,
+		taskRegistry,
+		snapshotStorage,
+	); err != nil {
+		return err
 	}
 
 	return dataplane.RegisterForExecution(
@@ -257,5 +270,61 @@ func initFilesystemSnapshot(
 		snapshotStorage,
 		traversalStorage,
 		nodesStorage,
+	)
+}
+
+func initSnapshotRecovery(
+	config *dataplane_config.DataplaneConfig,
+	mon *monitoring.Monitoring,
+	creds auth.Credentials,
+	registry *tasks.Registry,
+	snapshotStorage snapshot_storage.Storage,
+) error {
+
+	backupConfig := config.GetRestoreBackupConfig()
+	if backupConfig == nil {
+		return nil
+	}
+
+	client, err := persistence.NewS3ClientFromConfig(
+		backupConfig.GetS3Config(),
+		mon.NewRegistry("restore_s3_client"),
+		nil,
+		creds,
+	)
+	if err != nil {
+		return err
+	}
+
+	var kek []byte
+	if backupConfig.GetKekFile() != "" || backupConfig.GetKekId() != "" {
+		if backupConfig.GetKekFile() == "" || backupConfig.GetKekId() == "" {
+			return fmt.Errorf("set kek file and kek id together")
+		}
+
+		kek, err = os.ReadFile(backupConfig.GetKekFile())
+		if err != nil {
+			return err
+		}
+	}
+
+	backupStore, err := backup.NewS3(
+		client,
+		backupConfig.GetS3Bucket(),
+		backupConfig.GetS3KeyPrefix(),
+		backupConfig.GetKekId(),
+		kek,
+		0, // Recovery only reads the backup.
+		mon.NewRegistry("restore_backup_s3"),
+	)
+	if err != nil {
+		return err
+	}
+
+	return dataplane.RegisterSnapshotRecovery(
+		registry,
+		snapshotStorage,
+		backupStore,
+		int(config.GetRestoreSnapshotDataBatchSize()),
 	)
 }

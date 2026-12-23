@@ -32,6 +32,7 @@ func NewStorage(
 	probeCompressionPercentage := config.GetProbeCompressionPercentage()
 
 	var chunkStorageS3 *chunks.StorageS3
+
 	// TODO: remove when s3 will always be initialized.
 	if s3 != nil {
 		chunkStorageS3 = chunks.NewStorageS3(
@@ -50,6 +51,7 @@ func NewStorage(
 
 	ydbMetrics := metrics.New(metricsRegistry, "ydb")
 	return &storageYDB{
+		chunkBlobsTableName:      config.GetChunkBlobsTableName(),
 		backupEnabled:            backupEnabled,
 		db:                       db,
 		tablesPath:               tablesPath,
