@@ -87,6 +87,21 @@ func (s *service) ConfigurePool(
 	return s.taskScheduler.ScheduleTask(ctx, "pools.ConfigurePool", "", req)
 }
 
+func (s *service) DeleteZonePools(
+	ctx context.Context,
+	req *protos.DeleteZonePoolsRequest,
+) (string, error) {
+
+	if len(req.ZoneId) == 0 {
+		return "", common.NewInvalidArgumentError(
+			"some of parameters are empty, req=%v",
+			req,
+		)
+	}
+
+	return s.taskScheduler.ScheduleTask(ctx, "pools.DeleteZonePools", "", req)
+}
+
 func (s *service) DeletePool(
 	ctx context.Context,
 	req *protos.DeletePoolRequest,

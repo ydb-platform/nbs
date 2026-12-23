@@ -172,6 +172,7 @@ func registerControlplaneTasks(
 		taskScheduler,
 		poolStorage,
 		nbsFactory,
+		zonePolicy,
 		resourceStorage,
 	)
 	if err != nil {
@@ -506,6 +507,7 @@ func initControlplane(
 		server,
 		taskScheduler,
 		nbsFactory,
+		zonePolicy,
 		poolService,
 		resourceStorage,
 		taskStorage,

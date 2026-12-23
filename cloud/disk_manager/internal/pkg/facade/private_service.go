@@ -15,6 +15,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
@@ -27,6 +28,7 @@ import (
 type privateService struct {
 	taskScheduler   tasks.Scheduler
 	nbsFactory      nbs.Factory
+	zonePolicy      *zones.Policy
 	poolService     pools.Service
 	resourceStorage resources.Storage
 	taskStorage     tasks_storage.Storage
@@ -216,6 +218,33 @@ func (s *privateService) DeletePool(
 		&pools_protos.DeletePoolRequest{
 			ImageId: req.ImageId,
 			ZoneId:  req.ZoneId,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return getOperation(ctx, s.taskScheduler, taskID)
+}
+
+func (s *privateService) DisableZone(
+	ctx context.Context,
+	req *api.DisableZoneRequest,
+) (*disk_manager.Operation, error) {
+
+	// The state of a zone comes from the config. Pools of a zone that is not
+	// disabled there must not be deleted.
+	if !s.zonePolicy.IsDisabled(req.ZoneId) {
+		return nil, common.NewInvalidArgumentError(
+			"zone %q is not disabled in the config",
+			req.ZoneId,
+		)
+	}
+
+	taskID, err := s.poolService.DeleteZonePools(
+		ctx,
+		&pools_protos.DeleteZonePoolsRequest{
+			ZoneId: req.ZoneId,
 		},
 	)
 	if err != nil {
@@ -537,6 +566,7 @@ func RegisterPrivateService(
 	server *grpc.Server,
 	taskScheduler tasks.Scheduler,
 	nbsFactory nbs.Factory,
+	zonePolicy *zones.Policy,
 	poolService pools.Service,
 	resourceStorage resources.Storage,
 	taskStorage tasks_storage.Storage,
@@ -545,6 +575,7 @@ func RegisterPrivateService(
 	api.RegisterPrivateServiceServer(server, &privateService{
 		taskScheduler:   taskScheduler,
 		nbsFactory:      nbsFactory,
+		zonePolicy:      zonePolicy,
 		poolService:     poolService,
 		resourceStorage: resourceStorage,
 		taskStorage:     taskStorage,

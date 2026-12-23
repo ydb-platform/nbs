@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -18,10 +19,11 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type retireBaseDisksTask struct {
-	scheduler tasks.Scheduler
-	storage   storage.Storage
-	request   *protos.RetireBaseDisksRequest
-	state     *protos.RetireBaseDisksTaskState
+	scheduler  tasks.Scheduler
+	storage    storage.Storage
+	zonePolicy *zones.Policy
+	request    *protos.RetireBaseDisksRequest
+	state      *protos.RetireBaseDisksTaskState
 }
 
 func (t *retireBaseDisksTask) Save() ([]byte, error) {
@@ -47,6 +49,18 @@ func (t *retireBaseDisksTask) Run(
 	imageID := t.request.ImageId
 	zoneID := t.request.ZoneId
 	useBaseDiskAsSrc := t.request.UseBaseDiskAsSrc
+
+	// Base disks of a disabled zone are gone together with their overlay
+	// disks, so there is nothing to replace them with and nothing to rebase.
+	if t.zonePolicy.IsDisabled(zoneID) {
+		logging.Warn(
+			ctx,
+			"Not retiring base disks of image %v: zone %v is disabled",
+			imageID,
+			zoneID,
+		)
+		return nil
+	}
 
 	// TODO: can't lock deleted pool, but useBaseDiskAsSrc should work even
 	// when pool is deleted.
