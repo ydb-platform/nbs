@@ -161,18 +161,23 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             [&](TPartitionDatabase db)
             {
                 TVector<TCleanupQueueItem> items;
-                UNIT_ASSERT(db.ReadCleanupQueue(DefaultBlockSize, items));
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
+                    DefaultBlockSize,
+                    items));
                 UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
                 UNIT_ASSERT_VALUES_EQUAL(items[0].LogicalBlocksCount, 10);
                 UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
                 TCleanupQueue queue({});
                 UNIT_ASSERT(queue.Add(items));
-                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 10);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    queue.GetQueueUncompressedBlocks(),
+                    10);
                 UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 1234);
             });
     }
 
-    Y_UNIT_TEST(ShouldReadLegacyCleanupQueueWithoutReadingBlobMeta)
+    Y_UNIT_TEST(ShouldInferCleanupQueueBlockCountWithoutReadingBlobMeta)
     {
         TTestExecutor executor;
         constexpr ui32 blockSize = 8192;
@@ -184,7 +189,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             {
                 db.InitSchema();
 
-                // Legacy rows contain only the key.
+                // Write rows without LogicalBlocksCount.
                 for (const auto& blobId: {dataBlob, deletionMarker}) {
                     db.Table<TPartitionSchema::CleanupQueue>()
                         .Key(commitId, blobId.CommitId(), blobId.UniqueId())
@@ -196,7 +201,10 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             [&](TPartitionDatabaseWithCounters db)
             {
                 TVector<TCleanupQueueItem> items;
-                UNIT_ASSERT(db.ReadCleanupQueue(blockSize, items));
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
+                    blockSize,
+                    items));
                 for (const auto& [name, _]:
                      db.GetCounters().GetMethodCallCounts()) {
                     UNIT_ASSERT_C(!name.Contains("ReadBlobMeta"), name);
@@ -206,12 +214,12 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                 UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
                 TCleanupQueue queue({});
                 UNIT_ASSERT(queue.Add(items));
-                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 2);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 2);
                 UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 2 * blockSize);
                 for (const auto& item: items) {
                     UNIT_ASSERT(queue.Remove(item));
                 }
-                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 0);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 0);
             });
     }
 

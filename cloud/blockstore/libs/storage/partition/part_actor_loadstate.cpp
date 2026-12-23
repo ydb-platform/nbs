@@ -117,7 +117,10 @@ bool TPartitionActor::PrepareLoadState(
             args.LogicalUsedBlocks,
             args.ReadLogicalUsedBlocks),
         db.ReadCheckpoints(args.Checkpoints, args.CheckpointId2CommitId),
-        db.ReadCleanupQueue(PartitionConfig.GetBlockSize(), args.CleanupQueue),
+        db.ReadCleanupQueue(
+            TabletID(),
+            PartitionConfig.GetBlockSize(),
+            args.CleanupQueue),
         db.ReadGarbageBlobs(args.GarbageBlobs),
         db.ReadUnconfirmedBlobs(args.UnconfirmedBlobs),
     };

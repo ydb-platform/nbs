@@ -50,12 +50,14 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
             mergedOnMixedChannel,
             deletion}));
         UNIT_ASSERT_VALUES_EQUAL(6144, queue.GetQueueBytes());
-        UNIT_ASSERT_VALUES_EQUAL(6, queue.GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(6, queue.GetQueueUncompressedBlocks());
         const ui64 mixedBlocks = 3;
         UNIT_ASSERT_VALUES_EQUAL(
             mixedBlocks * 1024,
             queue.GetQueueMixedBytes());
-        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks, queue.GetQueueMixedBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            mixedBlocks,
+            queue.GetQueueMixedUncompressedBlocks());
 
         UNIT_ASSERT(!queue.Add(mixed));
         auto wrongCommit = mixed;
@@ -64,7 +66,9 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         UNIT_ASSERT_VALUES_EQUAL(
             mixedBlocks * 1024,
             queue.GetQueueMixedBytes());
-        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks, queue.GetQueueMixedBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            mixedBlocks,
+            queue.GetQueueMixedUncompressedBlocks());
 
         // Callers can remove a blob without supplying its metadata or kind.
         UNIT_ASSERT(queue.Remove({mixed.BlobId, mixed.CommitId, {}, 0}));
@@ -72,14 +76,16 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         UNIT_ASSERT_VALUES_EQUAL(
             (mixedBlocks - 2) * 1024,
             queue.GetQueueMixedBytes());
-        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks - 2, queue.GetQueueMixedBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            mixedBlocks - 2,
+            queue.GetQueueMixedUncompressedBlocks());
         UNIT_ASSERT(queue.Remove(mixedOnMergedChannel));
         UNIT_ASSERT(queue.Remove(mergedOnMixedChannel));
         UNIT_ASSERT(queue.Remove(deletion));
         UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueBytes());
-        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueUncompressedBlocks());
         UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueMixedBytes());
-        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueMixedBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueMixedUncompressedBlocks());
     }
 
     Y_UNIT_TEST(ShouldTrackLogicalBlocks)
@@ -101,16 +107,16 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
             {},
             0};
 
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 0);
         UNIT_ASSERT(queue.Add(compressed));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 10);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 10);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 1234);
 
         UNIT_ASSERT(queue.Add(
             TVector<TCleanupQueueItem>{uncompressed, deletionMarker}));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 12);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 12);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 9426);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedBlocks(), 10);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedUncompressedBlocks(), 10);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedBytes(), 1234);
 
         auto duplicate = compressed;
@@ -118,20 +124,20 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         duplicate.LogicalBlocksCount = 100;
         UNIT_ASSERT(!queue.Add(duplicate));
         UNIT_ASSERT(!queue.Remove(duplicate));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 12);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 12);
 
         // Removing by key must use the count recorded at insertion.
         UNIT_ASSERT(
             queue.Remove({compressed.BlobId, compressed.CommitId, {}, 0}));
         UNIT_ASSERT(!queue.Remove(compressed));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 2);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 2);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 8192);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedBlocks(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedUncompressedBlocks(), 0);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueMixedBytes(), 0);
 
         UNIT_ASSERT(queue.Remove(uncompressed));
         UNIT_ASSERT(queue.Remove(deletionMarker));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 0);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 0);
     }
 
@@ -152,10 +158,10 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         UNIT_ASSERT(
             !queue.Add(TVector<TCleanupQueueItem>{first, first, second}));
         UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(), 1);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 10);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 10);
         UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 100);
         UNIT_ASSERT(queue.Remove(first));
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBlocks(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 0);
     }
 
     Y_UNIT_TEST(ShouldKeepItemsSorted)

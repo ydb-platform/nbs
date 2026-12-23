@@ -248,7 +248,10 @@ public:
         ui32 logicalBlocksCount);
     void DeleteCleanupQueue(const TPartialBlobId& blobId, ui64 commitId);
 
-    bool ReadCleanupQueue(ui32 blockSize, TVector<TCleanupQueueItem>& items);
+    bool ReadCleanupQueue(
+        ui64 tabletId,
+        ui32 blockSize,
+        TVector<TCleanupQueueItem>& items);
 
     //
     // GarbageBlobs

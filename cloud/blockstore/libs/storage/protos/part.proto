@@ -171,7 +171,8 @@ message TCompactionMapAdditionalData
 
 message TCleanupQueueAdditionalData
 {
-    // Absent in legacy entries; zero for deletion markers.
+    // Zero for deletion markers. If absent, the reader derives the count
+    // from the blob size and block size.
     optional uint32 LogicalBlocksCount = 1;
 }
 

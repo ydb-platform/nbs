@@ -449,8 +449,12 @@ private:
                 blob.BlobId,
                 DeletionCommitId,
                 logicalBlocksCount);
-            State.GetCleanupQueue().Add(
-                {blob.BlobId, DeletionCommitId, blobMeta, logicalBlocksCount});
+            State.GetCleanupQueue().Add({
+                .BlobId = blob.BlobId,
+                .CommitId = DeletionCommitId,
+                .BlobMeta = blobMeta,
+                .LogicalBlocksCount = logicalBlocksCount,
+            });
         }
 
         // move blocks from FreshBlocks to MixedBlocks
@@ -825,11 +829,12 @@ private:
                     }
                 }
 
-                bool inserted = State.GetCleanupQueue().Add(
-                    {kv.first,
-                     DeletionCommitId,
-                     std::move(blobMeta),
-                     logicalBlocksCount});
+                bool inserted = State.GetCleanupQueue().Add({
+                    .BlobId = kv.first,
+                    .CommitId = DeletionCommitId,
+                    .BlobMeta = std::move(blobMeta),
+                    .LogicalBlocksCount = logicalBlocksCount,
+                });
 
                 STORAGE_VERIFY_DEBUG_C(
                     inserted,

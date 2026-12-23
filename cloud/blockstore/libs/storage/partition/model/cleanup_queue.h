@@ -34,9 +34,9 @@ private:
     TVector<ui32> MixedChannels;
 
     ui64 QueueBytes = 0;
-    ui64 QueueBlocks = 0;
+    ui64 QueueUncompressedBlocks = 0;
     ui64 QueueMixedBytes = 0;
-    ui64 QueueMixedBlocks = 0;
+    ui64 QueueMixedUncompressedBlocks = 0;
 
 public:
     explicit TCleanupQueue(TVector<ui32> mixedChannels);
@@ -77,10 +77,10 @@ public:
 
     ui64 GetQueueBytes() const;
     // Sum of logical data blocks, independent of blob compression.
-    ui64 GetQueueBlocks() const;
+    ui64 GetQueueUncompressedBlocks() const;
     // Both bytes and blocks are classified by channel data kind.
     ui64 GetQueueMixedBytes() const;
-    ui64 GetQueueMixedBlocks() const;
+    ui64 GetQueueMixedUncompressedBlocks() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

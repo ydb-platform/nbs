@@ -720,6 +720,7 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
 
                 TVector<TCleanupQueueItem> cleanupQueueItems;
                 UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
                     state.GetBlockSize(),
                     cleanupQueueItems));
                 UNIT_ASSERT(cleanupQueueItems.empty());
@@ -1201,6 +1202,7 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
 
                 TVector<TCleanupQueueItem> cleanupQueueItems;
                 UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
                     state.GetBlockSize(),
                     cleanupQueueItems));
                 UNIT_ASSERT_VALUES_EQUAL(

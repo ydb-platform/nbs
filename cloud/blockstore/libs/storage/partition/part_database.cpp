@@ -2,6 +2,8 @@
 
 #include "part_schema.h"
 
+#include <cloud/storage/core/libs/common/verify.h>
+
 #include <util/generic/algorithm.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
@@ -1470,6 +1472,7 @@ void TPartitionDatabaseImpl<TCounters>::DeleteCleanupQueue(
 
 template <typename TCounters>
 bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
+    ui64 tabletId,
     ui32 blockSize,
     TVector<TCleanupQueueItem>& items)
 {
@@ -1494,14 +1497,33 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
         if (additionalData.HasLogicalBlocksCount()) {
             logicalBlocksCount = additionalData.GetLogicalBlocksCount();
         } else {
-            // Legacy rows only store the key. Deletion markers have size zero.
-            Y_DEBUG_ABORT_UNLESS(
-                blockSize && blobId.BlobSize() % blockSize == 0,
-                "Missing LogicalBlocksCount for an unaligned blob");
-            logicalBlocksCount = blobId.BlobSize() / blockSize;
+            // Deletion markers have size zero and contribute no blocks.
+            const ui32 blobSize = blobId.BlobSize();
+            STORAGE_VERIFY_C(
+                blockSize != 0,
+                TWellKnownEntityTypes::TABLET,
+                tabletId,
+                "Zero block size for cleanup queue row "
+                "without LogicalBlocksCount"
+                    << " blobId=" << blobId << " deletionCommitId=" << commitId
+                    << " blobSize=" << blobSize);
+            STORAGE_VERIFY_DEBUG_C(
+                blobSize % blockSize == 0,
+                TWellKnownEntityTypes::TABLET,
+                tabletId,
+                "Unaligned blob in cleanup queue row "
+                "without LogicalBlocksCount"
+                    << " blobId=" << blobId << " deletionCommitId=" << commitId
+                    << " blobSize=" << blobSize << " blockSize=" << blockSize);
+            logicalBlocksCount = blobSize / blockSize;
         }
 
-        items.push_back({blobId, commitId, {}, logicalBlocksCount});
+        items.push_back({
+            .BlobId = blobId,
+            .CommitId = commitId,
+            .BlobMeta = {},
+            .LogicalBlocksCount = logicalBlocksCount,
+        });
 
         if (!it.Next()) {
             return false;   // not ready

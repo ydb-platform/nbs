@@ -1082,13 +1082,17 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             1025,
-            state.GetCleanupQueue().GetQueueBlocks());
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
 
         state.GetCleanupQueue().Remove(b1);
-        UNIT_ASSERT_VALUES_EQUAL(1, state.GetCleanupQueue().GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
 
         state.GetCleanupQueue().Remove(b2);
-        UNIT_ASSERT_VALUES_EQUAL(0, state.GetCleanupQueue().GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
     }
 
     Y_UNIT_TEST(ShouldCalculateNewlyZeroedBlocks)

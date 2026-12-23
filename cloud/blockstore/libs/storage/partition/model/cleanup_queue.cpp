@@ -138,14 +138,14 @@ bool TCleanupQueue::Add(const TCleanupQueueItem& item)
     bool result = Impl->Add(item);
     if (result) {
         QueueBytes += item.BlobId.BlobSize();
-        QueueBlocks += item.LogicalBlocksCount;
+        QueueUncompressedBlocks += item.LogicalBlocksCount;
         const bool isMixed = BinarySearch(
             MixedChannels.begin(),
             MixedChannels.end(),
             item.BlobId.Channel());
         if (isMixed) {
             QueueMixedBytes += item.BlobId.BlobSize();
-            QueueMixedBlocks += item.LogicalBlocksCount;
+            QueueMixedUncompressedBlocks += item.LogicalBlocksCount;
         }
     }
     return result;
@@ -167,14 +167,14 @@ bool TCleanupQueue::Remove(const TCleanupQueueItem& item)
     const auto blocks = Impl->Remove(item);
     if (blocks) {
         QueueBytes -= item.BlobId.BlobSize();
-        QueueBlocks -= *blocks;
+        QueueUncompressedBlocks -= *blocks;
         const bool isMixed = BinarySearch(
             MixedChannels.begin(),
             MixedChannels.end(),
             item.BlobId.Channel());
         if (isMixed) {
             QueueMixedBytes -= item.BlobId.BlobSize();
-            QueueMixedBlocks -= *blocks;
+            QueueMixedUncompressedBlocks -= *blocks;
         }
     }
     return blocks.has_value();
@@ -220,9 +220,9 @@ ui64 TCleanupQueue::GetQueueBytes() const
     return QueueBytes;
 }
 
-ui64 TCleanupQueue::GetQueueBlocks() const
+ui64 TCleanupQueue::GetQueueUncompressedBlocks() const
 {
-    return QueueBlocks;
+    return QueueUncompressedBlocks;
 }
 
 ui64 TCleanupQueue::GetQueueMixedBytes() const
@@ -230,9 +230,9 @@ ui64 TCleanupQueue::GetQueueMixedBytes() const
     return QueueMixedBytes;
 }
 
-ui64 TCleanupQueue::GetQueueMixedBlocks() const
+ui64 TCleanupQueue::GetQueueMixedUncompressedBlocks() const
 {
-    return QueueMixedBlocks;
+    return QueueMixedUncompressedBlocks;
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition
