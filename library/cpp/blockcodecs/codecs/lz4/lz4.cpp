@@ -40,7 +40,12 @@ namespace {
         }
 
         inline size_t DoCompress(const TData& in, void* buf) const {
-            return LZ4_compress_HC(in.data(), (char*)buf, in.size(), LZ4_compressBound(in.size()), Level);
+            const int res = LZ4_compress_HC(in.data(), (char*)buf, in.size(), LZ4_compressBound(in.size()), Level);
+            if (res <= 0) {
+                ythrow TCompressError(res);
+            }
+
+            return res;
         }
 
         inline TString CPrefix() {
