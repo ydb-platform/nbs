@@ -521,6 +521,7 @@ bool TBootstrap::InitKikimrService()
         Configs->KikimrConfig,
         registerOpts,
         std::move(registrant),
+        *StartupMonitoring->GetBootstrapCounters(),
         Log);
 
     if (cmsConfig) {

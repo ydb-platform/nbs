@@ -23,6 +23,9 @@ namespace NCloud {
  * MarkStartupComplete() is called at the end of a successful Start(), then
  * reports 0. It stays 1 if startup fails or hangs.
  *
+ * GetBootstrapCounters() returns that subgroup. Callers can register and
+ * update their own counters in it.
+ *
  * Handover: the counter tree from GetCounters() is passed to the actor system,
  * and Kikimr serves the same tree at its own /counters, so metric values
  * survive the handover.
@@ -51,6 +54,9 @@ struct IStartupMonitoring
 
     // The counter tree that Kikimr reuses after handover.
     virtual NMonitoring::TDynamicCountersPtr GetCounters() const = 0;
+
+    // The service's component=bootstrap subgroup.
+    virtual NMonitoring::TDynamicCountersPtr GetBootstrapCounters() const = 0;
 
     // Sets StartupInProgress to 0.
     virtual void MarkStartupComplete() = 0;

@@ -7,7 +7,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
-
+#include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/protos/config_dispatcher_settings.pb.h>
 
 #include <contrib/ydb/core/config/init/init.h>
@@ -105,6 +105,7 @@ TRegisterDynamicNodeResult RegisterDynamicNode(
     NKikimrConfig::TAppConfigPtr appConfig,
     const TRegisterDynamicNodeOptions& options,
     INodeRegistrantPtr registrant,
+    NMonitoring::TDynamicCounters& bootstrapCounters,
     TLog& Log,
     ITimerPtr timer = CreateWallClockTimer());
 

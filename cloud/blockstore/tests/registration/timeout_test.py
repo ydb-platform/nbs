@@ -186,13 +186,16 @@ class DiscoverService(ydb_discovery_v1_pb2_grpc.DiscoveryServiceServicer):
                 return ydb_discovery_pb2.NodeRegistrationResponse()
 
 
-def get_startup_in_progress(mon_port):
-    sensor = get_counters(mon_port).find(
-        {"component": "bootstrap", "sensor": "StartupInProgress"})
+def get_bootstrap_counter(counters, name):
+    sensor = counters.find({"component": "bootstrap", "sensor": name})
     return sensor and sensor["value"]
 
 
-# Reads StartupInProgress from the startup monitoring listener while the first
+def get_startup_in_progress(mon_port):
+    return get_bootstrap_counter(get_counters(mon_port), "StartupInProgress")
+
+
+# Reads bootstrap counters from the startup monitoring listener while the first
 # NodeRegistration call is pending, then forwards registration to YDB.
 class StartupCountersDiscoverService(DiscoverService):
 
@@ -203,14 +206,14 @@ class StartupCountersDiscoverService(DiscoverService):
             ydb=ydb,
         )
         self.mon_port = mon_port
-        self.startup_in_progress = None
+        self.startup_counters = None
 
     def NodeRegistration(self, request, context):
-        if self.startup_in_progress is None:
+        if self.startup_counters is None:
             try:
-                self.startup_in_progress = get_startup_in_progress(self.mon_port)
+                self.startup_counters = get_counters(self.mon_port)
             except Exception as e:
-                self.startup_in_progress = f"error: {e}"
+                self.startup_counters = e
 
         return super().NodeRegistration(request, context)
 
@@ -397,6 +400,8 @@ def setup_and_run_test_for_server(node_type):
 
     r = client.get_storage_service_config().get("ManuallyPreemptedVolumesFile")
     assert r == node_type
+    registration_failures = get_bootstrap_counter(
+        nbs.counters, "NodeRegistrationFailures")
 
     nbs.kill()
 
@@ -404,6 +409,7 @@ def setup_and_run_test_for_server(node_type):
     server.stop(0)
     server_thread.join(timeout=1)
 
+    assert registration_failures is not None and registration_failures >= 2
     return True
 
 
@@ -435,7 +441,11 @@ def test_startup_counters_during_registration(node_type):
         else:
             daemons.append(start_nbs(configurator, ydb_ssl_port=port))
 
-        assert service.startup_in_progress == 1
+        counters = service.startup_counters
+        assert counters is not None and not isinstance(counters, Exception), counters
+        assert get_bootstrap_counter(counters, "StartupInProgress") == 1
+        assert get_bootstrap_counter(counters, "NodeRegistrationFailures") == 0
+        assert get_bootstrap_counter(counters, "ConfigFetchFailures") == 0
 
         # Start() resets the gauge after Kikimr monitoring is already serving.
         deadline = time.monotonic() + 60

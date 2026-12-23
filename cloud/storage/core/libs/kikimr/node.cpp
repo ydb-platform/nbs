@@ -20,6 +20,8 @@
 #include <contrib/ydb/library/actors/core/event.h>
 #include <contrib/ydb/library/yaml_config/yaml_config.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
+
 #include <util/generic/vector.h>
 #include <util/generic/yexception.h>
 #include <util/network/address.h>
@@ -531,6 +533,7 @@ TRegisterDynamicNodeResult RegisterDynamicNode(
     NKikimrConfig::TAppConfigPtr appConfig,
     const TRegisterDynamicNodeOptions& options,
     INodeRegistrantPtr registrant,
+    NMonitoring::TDynamicCounters& bootstrapCounters,
     TLog& Log,
     ITimerPtr timer)
 {
@@ -569,6 +572,13 @@ TRegisterDynamicNodeResult RegisterDynamicNode(
     TScopeId scopeId;
     TString registeredNodeBrokerAddress;
 
+    const auto registrationFailures = bootstrapCounters.GetCounter(
+        "NodeRegistrationFailures",
+        /* derivative = */ true);
+    const auto configFetchFailures = bootstrapCounters.GetCounter(
+        "ConfigFetchFailures",
+        /* derivative = */ true);
+
     ui32 attempts = 0;
     for (;;) {
         const auto& nodeBrokerAddress = addrs[attempts++ % addrs.size()];
@@ -576,6 +586,7 @@ TRegisterDynamicNodeResult RegisterDynamicNode(
         auto [result, error] = registrant->RegisterNode(nodeBrokerAddress);
 
         if (HasError(error)) {
+            ++*registrationFailures;
             const auto& msg = error.GetMessage();
             if (attempts == options.Settings.MaxAttempts) {
                 STORAGE_THROW_SERVICE_ERROR(E_FAIL)
@@ -617,6 +628,7 @@ TRegisterDynamicNodeResult RegisterDynamicNode(
             registrant->GetConfigs(registeredNodeBrokerAddress, nodeId);
 
         if (HasError(error)) {
+            ++*configFetchFailures;
             const auto& msg = error.GetMessage();
             if (deadline < timer->Now()) {
                 STORAGE_THROW_SERVICE_ERROR(E_FAIL)

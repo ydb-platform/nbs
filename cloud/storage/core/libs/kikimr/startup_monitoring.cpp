@@ -87,6 +87,7 @@ class TStartupMonitoring final: public IStartupMonitoring
 private:
     const TLog Log;
     const TDynamicCountersPtr Counters = MakeIntrusive<TDynamicCounters>();
+    const TDynamicCountersPtr BootstrapCounters;
     // Set to 1 during bootstrap and reset to 0 after Start() completes its work
     const TDynamicCounters::TCounterPtr StartupInProgress;
 
@@ -99,9 +100,10 @@ public:
             const NKikimrConfig::TMonitoringConfig& config,
             const TString& service)
         : Log(std::move(log))
-        , StartupInProgress(Counters->GetSubgroup("counters", service)
-                                ->GetSubgroup("component", "bootstrap")
-                                ->GetCounter("StartupInProgress", false))
+        , BootstrapCounters(Counters->GetSubgroup("counters", service)
+                                ->GetSubgroup("component", "bootstrap"))
+        , StartupInProgress(
+              BootstrapCounters->GetCounter("StartupInProgress", false))
     {
         *StartupInProgress = 1;
 
@@ -147,6 +149,11 @@ public:
     TDynamicCountersPtr GetCounters() const override
     {
         return Counters;
+    }
+
+    TDynamicCountersPtr GetBootstrapCounters() const override
+    {
+        return BootstrapCounters;
     }
 
     void MarkStartupComplete() override

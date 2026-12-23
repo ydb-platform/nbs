@@ -719,6 +719,7 @@ void TBootstrapYdb::InitKikimrService()
         ConfigInitializer->KikimrConfig,
         registerOpts,
         std::move(registrant),
+        *StartupMonitoring->GetBootstrapCounters(),
         Log);
 
     NProto::TBlockstoreConfig cmsBlockstoreConfig;
