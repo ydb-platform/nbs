@@ -923,6 +923,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         auto manuallyPreempted = root->GetCounter("ManuallyPreempted", false);
         auto balancerPreempted = root->GetCounter("BalancerPreempted", false);
         auto initiallyPreempted = root->GetCounter("InitiallyPreempted", false);
+        auto waitingPull = root->GetCounter("WaitingPull", false);
 
         auto diskId = RunState(
             testEnv,
@@ -938,6 +939,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
                 {.DiskId = "vol7", .Source = NProto::SOURCE_INITIAL_MOUNT},
                 {.DiskId = "vol8", .Source = NProto::SOURCE_INITIAL_MOUNT},
                 {.DiskId = "vol9", .Source = NProto::SOURCE_INITIAL_MOUNT},
+                {.DiskId = "vol10",
+                 .Source = NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL},
             },
             {{"vol0", 10}, {"vol1", 1}},
             .9,
@@ -949,6 +952,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         UNIT_ASSERT_VALUES_EQUAL(2, manuallyPreempted->Val());
         UNIT_ASSERT_VALUES_EQUAL(3, balancerPreempted->Val());
         UNIT_ASSERT_VALUES_EQUAL(4, initiallyPreempted->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, waitingPull->Val());
     }
 
     Y_UNIT_TEST(ShouldSetCpuWaitCounterReadError)
