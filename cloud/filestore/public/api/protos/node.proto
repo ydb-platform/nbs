@@ -652,6 +652,8 @@ message TSetNodeXAttrRequest
         F_NONE = 0;
         F_CREATE = 1;
         F_REPLACE = 2;
+        // Clear setgid when applying a POSIX access ACL.
+        F_CLEAR_SETGID = 3;
     }
 
     // Optional request headers.
