@@ -24,11 +24,11 @@ struct TEnvironment: public NUnitTest::TBaseFixture
 
     auto ExecuteQuery(TString query)
     {
-        Tablet.SendRequest(
-            std::make_unique<TEvIndexTabletPrivate::TEvExecuteQueryRequest>(
-                std::move(query)));
-        return Tablet
-            .RecvResponse<TEvIndexTabletPrivate::TEvExecuteQueryResponse>();
+        auto request =
+            std::make_unique<TEvIndexTablet::TEvExecuteQueryRequest>();
+        request->Record.SetQuery(std::move(query));
+        Tablet.SendRequest(std::move(request));
+        return Tablet.RecvResponse<TEvIndexTablet::TEvExecuteQueryResponse>();
     }
 };
 
@@ -46,12 +46,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
         const auto response = ExecuteQuery("SELECT ChildId FROM NodeRefs");
         UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
 
-        const TVector<TString> columns = {"ChildId"};
-        UNIT_ASSERT_VALUES_EQUAL(columns, response->Result.Columns);
-        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows.size());
-        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows[0].size());
+        const auto& result = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, result.ColumnsSize());
+        UNIT_ASSERT_VALUES_EQUAL("ChildId", result.GetColumns(0));
+        UNIT_ASSERT_VALUES_EQUAL(1, result.RowsSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.GetRows(0).ValuesSize());
         UNIT_ASSERT_VALUES_EQUAL(
-            nodeId, std::get<ui64>(response->Result.Rows[0][0]));
+            nodeId, result.GetRows(0).GetValues(0).GetUint64Value());
     }
 
     Y_UNIT_TEST_F(ShouldQueryFrozenTablet, TEnvironment)
@@ -69,10 +70,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
 
         const auto response = ExecuteQuery("SELECT ChildId FROM NodeRefs");
         UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
-        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows.size());
-        UNIT_ASSERT_VALUES_EQUAL(1, response->Result.Rows[0].size());
+        const auto& result = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, result.RowsSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.GetRows(0).ValuesSize());
         UNIT_ASSERT_VALUES_EQUAL(
-            nodeId, std::get<ui64>(response->Result.Rows[0][0]));
+            nodeId, result.GetRows(0).GetValues(0).GetUint64Value());
     }
 
     Y_UNIT_TEST_F(ShouldReturnQueryErrors, TEnvironment)
@@ -82,7 +84,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Query)
             const auto response = ExecuteQuery(query);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 E_ARGUMENT, response->GetError().GetCode(), query);
-            UNIT_ASSERT(response->Result.Rows.empty());
+            UNIT_ASSERT_VALUES_EQUAL(0, response->Record.RowsSize());
         }
     }
 }

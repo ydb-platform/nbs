@@ -1,7 +1,9 @@
 syntax = "proto3";
 
+import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/filestore/public/api/protos/ping.proto";
 import "cloud/storage/core/protos/drain.proto";
+import "cloud/storage/core/protos/error.proto";
 
 package NCloud.NFileStore.NProtoPrivate;
 
@@ -74,4 +76,36 @@ message TUpdateCertificatesRequest
 
 message TUpdateCertificatesResponse
 {
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// ExecuteQuery request/response.
+
+message TExecuteQueryRequest
+{
+    NProto.THeaders Headers = 1;
+    string FileSystemId = 2;
+    string Query = 3;
+}
+
+message TExecuteQueryResponse
+{
+    message TValue
+    {
+        // An unset value represents NULL
+        oneof Value
+        {
+            uint64 Uint64Value = 1;
+            bytes BytesValue = 2;
+        }
+    }
+
+    message TRow
+    {
+        repeated TValue Values = 1;
+    }
+
+    NCloud.NProto.TError Error = 1;
+    repeated string Columns = 2;
+    repeated TRow Rows = 3;
 }
