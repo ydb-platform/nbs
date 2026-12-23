@@ -209,9 +209,13 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
             }
             UNIT_ASSERT_VALUES_EQUAL(expectedBytesCount, completed->BytesCount);
             ReadStats = completed->ReadStats;
+            UNIT_ASSERT(ReadStats);
             UNIT_ASSERT_VALUES_EQUAL(
-                !HasError(response->GetError()),
-                ReadStats.has_value());
+                BlobOffsets.size() * BlockSize,
+                ReadStats->RequestedBytes);
+            if (HasError(response->GetError())) {
+                UNIT_ASSERT_VALUES_EQUAL(0, ReadStats->DecompressionCpuTimeUs);
+            }
             const bool contractViolationError =
                 HasError(response->GetError()) &&
                 response->ErrorSource == EErrorSource::ContractViolation;
@@ -258,6 +262,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 E_REJECTED,
                 completed->GetError().GetCode());
             UNIT_ASSERT_VALUES_EQUAL(0, completed->BytesCount);
+            UNIT_ASSERT(!completed->ReadStats);
             UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
             UNIT_ASSERT_STRING_CONTAINS(
                 response->GetError().GetMessage(),
@@ -308,9 +313,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 UNIT_ASSERT_C(
                     !HasError(response->GetError()),
                     FormatError(response->GetError()));
-                UNIT_ASSERT_VALUES_EQUAL(
-                    logicalBytes,
-                    ReadStats->RequestedBytes);
             }
         }
     }
@@ -392,9 +394,8 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     {
                         BlobOffsets = offsets;
                         const ui32 queryCount = offsets.front() == 4 ? 2 : 3;
-                        for (ui32 failed = 1; failed < (1u << queryCount);
-                             ++failed)
-                        {
+                        const ui32 allFailed = (1u << queryCount) - 1;
+                        for (ui32 failed = 1; failed <= allFailed; ++failed) {
                             StartCompressedRead(
                                 codec,
                                 checksums,
@@ -417,7 +418,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                             UNIT_ASSERT_VALUES_EQUAL(
                                 checksums ? BlobOffsets.size() : 0,
                                 response->BlockChecksums.size());
-                            ui64 requestedBytes = 0;
                             for (size_t i = 0; i < BlobOffsets.size(); ++i) {
                                 const ui32 queryIndex =
                                     queryCount == 2
@@ -431,9 +431,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                                                    BlockSize,
                                                    'a' + BlobOffsets[i]);
                                 UNIT_ASSERT_VALUES_EQUAL(expected, Blocks[i]);
-                                if (!repaired) {
-                                    requestedBytes += BlockSize;
-                                }
                                 if (checksums) {
                                     UNIT_ASSERT_VALUES_EQUAL(
                                         ComputeDefaultDigest(
@@ -441,10 +438,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                                         response->BlockChecksums[i]);
                                 }
                             }
-                            UNIT_ASSERT_VALUES_EQUAL(
-                                requestedBytes,
-                                ReadStats->RequestedBytes);
-                            if (!requestedBytes) {
+                            if (failed == allFailed) {
                                 UNIT_ASSERT_VALUES_EQUAL(
                                     0,
                                     ReadStats->DecompressionCpuTimeUs);
@@ -477,7 +471,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         UNIT_ASSERT_C(
             !HasError(response->GetError()),
             FormatError(response->GetError()));
-        UNIT_ASSERT_VALUES_EQUAL(2 * BlockSize, ReadStats->RequestedBytes);
         UNIT_ASSERT_VALUES_EQUAL(
             BlobOffsets.size(),
             response->BlockChecksums.size());
@@ -1018,7 +1011,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         NKikimrProto::OK,
                         queryCount,
                         12);
-                ui64 successfulBytes = 0;
                 for (size_t i = 0; i < queryCount; ++i) {
                     auto& response = getResult->Responses[i];
                     if (brokenMask & (1u << i)) {
@@ -1027,7 +1019,6 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         continue;
                     }
                     const auto& query = readBlob->Queries[i];
-                    successfulBytes += query.Size;
                     response.Status = NKikimrProto::OK;
                     response.Id = blobId;
                     response.Shift = query.Shift;
@@ -1057,7 +1048,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 UNIT_ASSERT(completed->ErrorSource == std::nullopt);
                 UNIT_ASSERT(completed->ReadStats);
                 UNIT_ASSERT_VALUES_EQUAL(
-                    successfulBytes,
+                    blobOffsets.size() * blockSize,
                     completed->ReadStats->RequestedBytes);
                 UNIT_ASSERT_VALUES_EQUAL(
                     checksums ? blobOffsets.size() : 0,
@@ -1162,6 +1153,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     E_ARGUMENT,
                     completed->GetError().GetCode());
                 UNIT_ASSERT(completed->ErrorSource == EErrorSource::Regular);
+                UNIT_ASSERT(!completed->ReadStats);
                 UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
                 UNIT_ASSERT_VALUES_EQUAL(
                     previousInvalidOffsets + 1,
@@ -1256,7 +1248,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         auto completed = ActorSystem.GrabEdgeEvent<
             TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
         UNIT_ASSERT(completed->ErrorSource == EErrorSource::BlobStorage);
-        UNIT_ASSERT(!completed->ReadStats);
+        UNIT_ASSERT(completed->ReadStats);
+        UNIT_ASSERT_VALUES_EQUAL(
+            blobOffsets.size() * blockSize,
+            completed->ReadStats->RequestedBytes);
     }
 
     Y_UNIT_TEST_F(ShouldReadBlobFail, TSetupEnvironment)
@@ -1331,6 +1326,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         auto completed = ActorSystem.GrabEdgeEvent<
             TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
         UNIT_ASSERT(completed->ErrorSource == EErrorSource::BlobStorage);
+        UNIT_ASSERT(completed->ReadStats);
+        UNIT_ASSERT_VALUES_EQUAL(
+            blobOffsets.size() * blockSize,
+            completed->ReadStats->RequestedBytes);
     }
 
     Y_UNIT_TEST_F(

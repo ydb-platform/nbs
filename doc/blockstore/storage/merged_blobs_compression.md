@@ -121,11 +121,12 @@ The sampled estimates `CompressedBytesWritten` and `UncompressedBytesWritten`
 remain independent.
 
 `ReadBlob.RequestBytes` is the `RequestBytes` counter in the `request=ReadBlob`
-group. It counts bytes requested from BlobStorage, including failed queries.
-`RequestedBytes` counts logical bytes from successful reads and excludes blocks
-replaced with repair markers. Failures and repairs can therefore increase the ratio.
+group. It counts bytes requested from BlobStorage. `RequestedBytes` counts
+the logical size of all requested blocks. Both counters include failed reads
+and blocks replaced with repair markers. Requests rejected before a BlobStorage
+query is issued contribute no bytes to either counter.
 
-Successful reads of uncompressed blocks contribute equally to both counters.
+Reads of uncompressed blocks contribute equally to both counters.
 Reading even one block from a compressed chunk requires the entire chunk, so
 the ratio can fall below or rise above one.
 

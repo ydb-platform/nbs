@@ -213,7 +213,8 @@ void TReadBlobActor::NotifyCompleted(
 
     request->BlobId = Request->BlobId;
     request->BytesCount = BytesCount;
-    if (!HasError(response.GetError())) {
+    // Count every issued read, including failed and repaired queries.
+    if (!Queries.empty()) {
         request->ReadStats = ReadStats;
     }
     request->RequestTime = ResponseReceived - RequestSent;
@@ -378,9 +379,6 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
         }
     }
 
-    // Exclude repair markers from the logical byte count.
-    ReadStats.RequestedBytes =
-        dataThatCanBeProcessed->BlockOffsets.size() * BlockSize;
     return true;
 }
 

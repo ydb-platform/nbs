@@ -415,7 +415,7 @@ struct TCumulativeDiskCounters
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
-    // Logical bytes from successful reads of compressed and plain blobs.
+    // Logical bytes requested across all blob read attempts.
     TCounter RequestedBytes{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
