@@ -1922,7 +1922,10 @@ message TStorageServiceConfig
     // Allows partitions to enter tidy-up mode.
     optional bool AllowTidyUpPartitionMode = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 
-    // Blob count compaction thresholds per allocation unit during tidy-up.
-    optional uint32 SSDMaxBlobsPerUnitInTidyUpMode = 585 [(NMarkers.AllowRuntimeUpdate) = true];
-    optional uint32 HDDMaxBlobsPerUnitInTidyUpMode = 586 [(NMarkers.AllowRuntimeUpdate) = true];
+    // Maximum blob count per compaction range during tidy-up.
+    optional uint32 SSDMaxBlobsPerRangeInTidyUpMode = 585 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 HDDMaxBlobsPerRangeInTidyUpMode = 586 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Disables incremental compaction during tidy-up.
+    optional bool UseFullCompactionInTidyUpMode = 587 [(NMarkers.AllowRuntimeUpdate) = true];
 }

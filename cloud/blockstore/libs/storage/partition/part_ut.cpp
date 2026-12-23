@@ -7289,7 +7289,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             GetBlockContent(4), GetBlockContent(partition.ReadBlocks(2049)));
     }
 
-    Y_UNIT_TEST(ShouldRespectMaxBlobsPerUnitInTidyUpMode)
+    Y_UNIT_TEST(ShouldRespectMaxBlobsPerRangeInTidyUpMode)
     {
         for (const auto mediaKind:
              {NCloud::NProto::STORAGE_MEDIA_SSD,
@@ -7316,10 +7316,10 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                         config.SetAllowTidyUpPartitionMode(true);
                         const bool isSSD =
                             mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD;
-                        config.SetHDDMaxBlobsPerUnitInTidyUpMode(
-                            isSSD ? 1000 : maxBlobs);
-                        config.SetSSDMaxBlobsPerUnitInTidyUpMode(
+                        config.SetSSDMaxBlobsPerRangeInTidyUpMode(
                             isSSD ? maxBlobs : 1000);
+                        config.SetHDDMaxBlobsPerRangeInTidyUpMode(
+                            isSSD ? 1000 : maxBlobs);
                         config.SetAllocationUnitHDD(1);
                         config.SetAllocationUnitSSD(1);
                         TTidyUpTestEnv env(
@@ -7359,10 +7359,10 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                         env.Reboot(partition);
                         UNIT_ASSERT_VALUES_EQUAL(true, completed);
                         UNIT_ASSERT_VALUES_EQUAL(
-                            (maxBlobs <= 1 && allocationUnits == 1) ? 1 : 2,
+                            (maxBlobs <= 1) ? 1 : 2,
                             partition.GetBlobCount());
                         UNIT_ASSERT_VALUES_EQUAL(
-                            (maxBlobs <= 1 && allocationUnits == 1),
+                            (maxBlobs <= 1),
                             compactions != 0);
                     }
                 }
@@ -7370,45 +7370,50 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldAllowIncrementalBlobSkippingDuringTidyUp)
+    Y_UNIT_TEST(ShouldSelectFullCompactionDuringTidyUp)
     {
-        auto config = DefaultConfig();
-        config.SetWriteBlobThreshold(1);
-        config.SetIncrementalCompactionEnabled(true);
-        config.SetMaxSkippedBlobsDuringCompactionHDD(1);
-        config.SetTargetCompactionBytesPerOp(DefaultBlockSize);
-        config.SetHDDCompactionType(NProto::CT_LOAD);
-        config.SetHDDMaxBlobsPerRange(1000);
-        config.SetCompactionGarbageThreshold(1000);
-        config.SetCompactionRangeGarbageThreshold(1000);
-        config.SetAllowTidyUpPartitionMode(true);
-        TTidyUpTestEnv env(config);
-        auto& runtime = env.Runtime;
-        TPartitionClient partition(*runtime);
-        partition.WaitReady();
-        partition.WriteBlocks(0, 1);
-        partition.Flush();
-        partition.WriteBlocks(1, 2);
-        partition.Flush();
+        for (const bool fullCompaction: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetWriteBlobThreshold(1);
+            config.SetIncrementalCompactionEnabled(true);
+            config.SetMaxSkippedBlobsDuringCompactionHDD(1);
+            config.SetTargetCompactionBytesPerOp(DefaultBlockSize);
+            config.SetHDDCompactionType(NProto::CT_LOAD);
+            config.SetHDDMaxBlobsPerRange(1000);
+            config.SetCompactionGarbageThreshold(1000);
+            config.SetCompactionRangeGarbageThreshold(1000);
+            config.SetAllowTidyUpPartitionMode(true);
+            config.SetUseFullCompactionInTidyUpMode(fullCompaction);
+            config.SetHDDMaxBlobsPerRangeInTidyUpMode(2);
+            TTidyUpTestEnv env(config);
+            auto& runtime = env.Runtime;
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
+            partition.WriteBlocks(0, 1);
+            partition.Flush();
+            partition.WriteBlocks(1, 2);
+            partition.Flush();
+            partition.WriteBlocks(2, 3);
+            partition.Flush();
 
-        bool completed = false;
-        ui32 compactions = 0;
-        runtime->SetEventFilter(
-            [&](auto&, auto& event)
-            {
-                compactions += event->GetTypeRewrite() ==
-                               TEvPartitionPrivate::EvCompactionRequest;
-                completed |= IsTidyUpCompleted(*event);
-                return false;
-            });
-        env.Reboot(partition);
-        UNIT_ASSERT(compactions);
-        UNIT_ASSERT(completed);
-        // One skipped blob plus one rewritten blob may exceed the tidy-up
-        // limit.
-        UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
-        UNIT_ASSERT_VALUES_EQUAL(
-            GetBlockContent(2), GetBlockContent(partition.ReadBlocks(1)));
+            bool completed = false;
+            ui32 compactions = 0;
+            runtime->SetEventFilter(
+                [&](auto&, auto& event)
+                {
+                    compactions += event->GetTypeRewrite() ==
+                                   TEvPartitionPrivate::EvCompactionRequest;
+                    completed |= IsTidyUpCompleted(*event);
+                    return false;
+                });
+            env.Reboot(partition);
+            UNIT_ASSERT(compactions);
+            UNIT_ASSERT(completed);
+            UNIT_ASSERT_VALUES_EQUAL(
+                fullCompaction ? 1 : 2, partition.GetBlobCount());
+            UNIT_ASSERT_VALUES_EQUAL(
+                GetBlockContent(2), GetBlockContent(partition.ReadBlocks(1)));
+        }
     }
 
     Y_UNIT_TEST(ShouldWaitForStartupGcBeforeReportingTidyUpCompleted)

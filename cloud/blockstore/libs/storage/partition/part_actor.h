@@ -277,7 +277,7 @@ private:
         const TStorageConfig& config,
         const NProto::TPartitionConfig& partitionConfig);
 
-    [[nodiscard]] ui32 GetMaxBlobsPerDisk() const;
+    [[nodiscard]] ui32 GetMaxBlobsPerRangeInTidyUpMode() const;
     [[nodiscard]] ui32 GetCleanupThreshold() const;
     [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
     [[nodiscard]] bool ShouldUseTidyUpThresholds() const;

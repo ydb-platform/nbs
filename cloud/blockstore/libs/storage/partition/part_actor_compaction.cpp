@@ -1,7 +1,5 @@
 #include "part_actor.h"
 
-#include "model/compaction_thresholds.h"
-
 #include "part_compaction_logic.h"
 #include "part_readblobinfo_logic.h"
 
@@ -1420,7 +1418,7 @@ class TCompactionTriggerer
 private:
     const TStorageConfigPtr Config;
     TPartitionState& State;
-    const ui32 MaxBlobsPerDisk;
+    const ui32 MaxBlobsPerRangeInTidyUpMode;
 
     TRangeStat TopRangeStat;
     TRangeStat TopByBlobCount;
@@ -1478,10 +1476,10 @@ public:
         const TStorageConfigPtr config,
         TPartitionState& state,
         TInstant now,
-        ui32 maxBlobsPerDisk)
+        ui32 maxBlobsPerRangeInTidyUpMode)
         : Config(config)
         , State(state)
-        , MaxBlobsPerDisk(maxBlobsPerDisk)
+        , MaxBlobsPerRangeInTidyUpMode(maxBlobsPerRangeInTidyUpMode)
     {
         const auto& cm = State.GetCompactionMap();
         TopRangeStat = cm.GetTop().Stat;
@@ -1592,9 +1590,12 @@ private:
         }
 
         const ui64 blobCount = State.GetTotalBlobsCount();
-        const ui32 maxBlobsPerDisk = MaxBlobsPerDisk;
-        if (!maxBlobsPerDisk ||
-            blobCount <= maxBlobsPerDisk + State.GetCleanupQueue().GetCount())
+        const ui32 maxBlobsPerDisk = State.GetMaxBlobsPerDisk();
+        const bool tidyUpCompactionNeeded = MaxBlobsPerRangeInTidyUpMode &&
+            TopByBlobCount.BlobCount > MaxBlobsPerRangeInTidyUpMode;
+        if (!tidyUpCompactionNeeded &&
+            (!maxBlobsPerDisk ||
+             blobCount <= maxBlobsPerDisk + State.GetCleanupQueue().GetCount()))
         {
             return std::nullopt;
         }
@@ -1991,25 +1992,18 @@ TDuration TPartitionActor::ComputeGarbageCompactionExecTime(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui32 TPartitionActor::GetMaxBlobsPerDisk() const
+ui32 TPartitionActor::GetMaxBlobsPerRangeInTidyUpMode() const
 {
     if (!ShouldUseTidyUpThresholds()) {
-        return State->GetMaxBlobsPerDisk();
+        return 0;
     }
 
-    const auto& partitionConfig = State->GetConfig();
-    const auto mediaKind = partitionConfig.GetStorageMediaKind();
-    const ui32 maxBlobsPerUnit =
-        mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD
-            ? Config->GetSSDMaxBlobsPerUnitInTidyUpMode()
-            : Config->GetHDDMaxBlobsPerUnitInTidyUpMode();
-
-    return Min<ui64>(
-        CalculatePerDiskThreshold(
-            partitionConfig.GetBlocksCount(),
-            partitionConfig.GetBlockSize(),
-            GetAllocationUnit(*Config, mediaKind), Max(1u, maxBlobsPerUnit)),
-        Max<ui32>());
+    const bool isSSD = State->GetConfig().GetStorageMediaKind() ==
+                       NCloud::NProto::STORAGE_MEDIA_SSD;
+    return Max(
+        1u,
+        isSSD ? Config->GetSSDMaxBlobsPerRangeInTidyUpMode()
+              : Config->GetHDDMaxBlobsPerRangeInTidyUpMode());
 }
 
 void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
@@ -2037,7 +2031,7 @@ void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
 
     auto now = ctx.Now();
     TCompactionTriggerer triggerer(
-        Config, *State, now, GetMaxBlobsPerDisk());
+        Config, *State, now, GetMaxBlobsPerRangeInTidyUpMode());
 
     auto info = triggerer.TriggerCompactionIfNeeded();
     if (!info) {
@@ -2471,7 +2465,9 @@ bool TPartitionActor::PrepareCompaction(
             PartitionConfig.GetFolderId(),
             PartitionConfig.GetDiskId());
     const bool fullCompaction =
-        args.CompactionOptions.test(ToBit(ECompactionOption::Full));
+        args.CompactionOptions.test(ToBit(ECompactionOption::Full)) ||
+        (ShouldUseTidyUpThresholds() &&
+         Config->GetUseFullCompactionInTidyUpMode());
     const ui32 maxSkippedBlobs =
         (!incrementalCompactionEnabled || fullCompaction) ? 0
         : PartitionConfig.GetStorageMediaKind() ==
