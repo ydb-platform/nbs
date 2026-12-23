@@ -222,43 +222,66 @@ func TestDeleteQuotaTaskRunInDisabledZone(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestDeleteQuotaWithoutFilesystemRecord(t *testing.T) {
-	ctx := context.Background()
-	storage := resources_mocks.NewStorageMock()
-	nfsFactory := nfs_mocks.NewFactoryMock()
-	scheduler := &tasks_mocks.SchedulerMock{}
-
-	s := &service{
-		scheduler:       scheduler,
-		factory:         nfsFactory,
-		resourceStorage: storage,
+func TestDeleteQuotaZone(t *testing.T) {
+	testCases := []struct {
+		name           string
+		filesystemMeta *resources.FilesystemMeta
+		expectedZoneID string
+	}{
+		{
+			name:           "no filesystem record",
+			filesystemMeta: nil,
+			expectedZoneID: "zone",
+		},
+		{
+			name:           "zone from filesystem record",
+			filesystemMeta: &resources.FilesystemMeta{ZoneID: "cell"},
+			expectedZoneID: "cell",
+		},
 	}
 
-	storage.On(
-		"GetFilesystemMeta",
-		ctx,
-		"filesystem",
-	).Return((*resources.FilesystemMeta)(nil), nil)
-	nfsFactory.On("HasZone", "zone").Return(true)
-	scheduler.On(
-		"ScheduleNonCancellableTask",
-		ctx,
-		"filesystem.DeleteQuota",
-		"",
-		"",
-		mock.MatchedBy(func(request *protos.DeleteQuotaRequest) bool {
-			return request.Filesystem.ZoneId == "zone"
-		}),
-	).Return("task", nil)
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := resources_mocks.NewStorageMock()
+			nfsFactory := nfs_mocks.NewFactoryMock()
+			scheduler := &tasks_mocks.SchedulerMock{}
 
-	taskID, err := s.DeleteQuota(ctx, &disk_manager.DeleteQuotaRequest{
-		FilesystemId: &disk_manager.FilesystemId{
-			ZoneId:       "zone",
-			FilesystemId: "filesystem",
-		},
-		QuotaId: "quota",
-	})
-	mock.AssertExpectationsForObjects(t, storage, nfsFactory, scheduler)
-	require.NoError(t, err)
-	require.Equal(t, "task", taskID)
+			s := &service{
+				scheduler:       scheduler,
+				factory:         nfsFactory,
+				resourceStorage: storage,
+			}
+
+			storage.On(
+				"GetFilesystemMeta",
+				ctx,
+				"filesystem",
+			).Return(testCase.filesystemMeta, nil)
+			if testCase.filesystemMeta == nil {
+				nfsFactory.On("HasZone", "zone").Return(true)
+			}
+			scheduler.On(
+				"ScheduleNonCancellableTask",
+				ctx,
+				"filesystem.DeleteQuota",
+				"",
+				"",
+				mock.MatchedBy(func(request *protos.DeleteQuotaRequest) bool {
+					return request.Filesystem.ZoneId == testCase.expectedZoneID
+				}),
+			).Return("task", nil)
+
+			taskID, err := s.DeleteQuota(ctx, &disk_manager.DeleteQuotaRequest{
+				FilesystemId: &disk_manager.FilesystemId{
+					ZoneId:       "zone",
+					FilesystemId: "filesystem",
+				},
+				QuotaId: "quota",
+			})
+			mock.AssertExpectationsForObjects(t, storage, nfsFactory, scheduler)
+			require.NoError(t, err)
+			require.Equal(t, "task", taskID)
+		})
+	}
 }
