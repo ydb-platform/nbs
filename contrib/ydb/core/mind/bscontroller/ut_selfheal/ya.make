@@ -24,6 +24,7 @@ PEERDIR(
     contrib/ydb/core/blobstorage/pdisk/mock
     contrib/ydb/core/mind/bscontroller
     contrib/ydb/core/tx/scheme_board
+    contrib/ydb/core/util/actorsys_test
     yql/essentials/minikql/comp_nodes/llvm16
     yql/essentials/public/udf/service/stub
     yql/essentials/sql/pg_dummy

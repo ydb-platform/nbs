@@ -15,10 +15,7 @@
 #include <library/cpp/threading/bounded_queue/bounded_queue.h>
 #include <library/cpp/threading/queue/mpsc_read_as_filled.h>
 
-
-
 #include <util/generic/bitops.h>
-#include <util/thread/lfqueue.h>
 #include <util/system/guard.h>
 #include <util/system/rwlock.h>
 #include <util/system/spinlock.h>
@@ -876,8 +873,6 @@ public:
             //So no need to return wr in to the queue
         }
     }
-
-
 
     void HandleWc(ibv_wc* wc, size_t sz) noexcept {
         atomic_thread_fence(std::memory_order_acquire);
