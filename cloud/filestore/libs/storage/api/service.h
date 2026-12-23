@@ -150,19 +150,23 @@ struct TEvService
     //
     // UpdateRdmaConnection is sent by IndexTabletProxy when it starts the RDMA
     // endpoint for its pipe to the tablet of the filesystem, and, with no
-    // endpoint, when it stops that endpoint.
+    // endpoint, when it stops that endpoint. FileSystemEventSourceId is the
+    // one that IndexTabletProxy sets in the requests sent through that pipe.
     //
 
     struct TUpdateRdmaConnection
     {
         const TString FileSystemId;
         const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
+        const ui64 FileSystemEventSourceId;
 
         TUpdateRdmaConnection(
                 TString fileSystemId,
-                NCloud::NStorage::NRdma::IClientEndpointPtr endpoint)
+                NCloud::NStorage::NRdma::IClientEndpointPtr endpoint,
+                ui64 fileSystemEventSourceId)
             : FileSystemId(std::move(fileSystemId))
             , Endpoint(std::move(endpoint))
+            , FileSystemEventSourceId(fileSystemEventSourceId)
         {}
     };
 

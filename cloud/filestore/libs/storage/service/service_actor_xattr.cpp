@@ -163,16 +163,11 @@ void TStorageServiceActor::ForwardXAttrRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
 
-    auto event = std::make_unique<IEventHandle>(
-        MakeIndexTabletProxyServiceId(),
-        SelfId(),
-        ev->ReleaseBase().Release(),
-        0,        // flags
-        cookie,   // cookie
-        nullptr   // forwardOnNondelivery
-    );
-
-    ctx.Send(event.release());
+    TabletSender.Send<TMethod>(
+        ctx,
+        std::unique_ptr<typename TMethod::TRequest>(ev->Release().Release()),
+        cookie,
+        MaxRdmaMetadataResponseBytes);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

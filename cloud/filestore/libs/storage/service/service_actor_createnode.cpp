@@ -31,6 +31,8 @@ private:
     const TString ShardId;
     const TString ShardNodeName;
 
+    const TTabletMultiTransportSender& TabletSender;
+
     // Filesystem-specific params
     const TString LogTag;
 
@@ -48,6 +50,7 @@ public:
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IProfileLogPtr profileLog);
 
@@ -93,12 +96,14 @@ TLinkActor::TLinkActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IProfileLogPtr profileLog)
     : RequestInfo(std::move(requestInfo))
     , CreateNodeRequest(std::move(createNodeRequest))
     , ShardId(std::move(shardId))
     , ShardNodeName(CreateGuidAsString())
+    , TabletSender(tabletSender)
     , LogTag(std::move(logTag))
     , ProfileLog(std::move(profileLog))
 {}
@@ -132,7 +137,11 @@ void TLinkActor::CreateNodeInShard(const TActorContext& ctx)
         CreateNodeRequest.GetLink().GetTargetNode(),
         ShardId.c_str());
 
-    ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+    TabletSender.Send<TEvService::TCreateNodeMethod>(
+        ctx,
+        std::move(request),
+        0 /* cookie */,
+        MaxRdmaMetadataResponseBytes);
 }
 
 void TLinkActor::HandleShardResponse(
@@ -186,7 +195,11 @@ void TLinkActor::HandleShardResponse(
 
     request->Record.CopyFrom(CreateNodeRequest);
 
-    ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+    TabletSender.Send<TEvService::TCreateNodeMethod>(
+        ctx,
+        std::move(request),
+        0 /* cookie */,
+        MaxRdmaMetadataResponseBytes);
 
     // TODO(#2667): add proper mechanism for handling dangling links for the
     // cases, when the hardlink has been created in the shard, but the
@@ -262,7 +275,11 @@ void TLinkActor::UndoShardLink(const TActorContext& ctx)
     request->Record.SetNodeId(RootNodeId);
     request->Record.SetName(ShardNodeName);
 
-    ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+    TabletSender.Send<TEvService::TUnlinkNodeMethod>(
+        ctx,
+        std::move(request),
+        0 /* cookie */,
+        MaxRdmaMetadataResponseBytes);
 }
 
 void TLinkActor::HandleUndoShardLinkResponse(
@@ -518,6 +535,7 @@ void TStorageServiceActor::HandleCreateNode(
                 std::move(requestInfo),
                 std::move(msg->Record),
                 shardId,
+                TabletSender,
                 filestore.GetFileSystemId(),
                 ProfileLog);
 

@@ -13,6 +13,7 @@ SRCS(
     system_counters.cpp
     tablet.cpp
     tablet_counters.cpp
+    tablet_multi_transport_sender.cpp
     tablet_schema.cpp
     tablet_tx_rescheduler.cpp
 )
@@ -32,6 +33,7 @@ PEERDIR(
     contrib/ydb/library/actors/core
     library/cpp/deprecated/atomic
     library/cpp/lwtrace
+    library/cpp/threading/light_rw_lock
 
     contrib/ydb/core/base
     contrib/ydb/core/engine/minikql

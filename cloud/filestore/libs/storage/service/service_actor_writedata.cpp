@@ -13,7 +13,7 @@
 #include <cloud/filestore/libs/storage/core/blob_id.h>
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
-#include <cloud/filestore/libs/storage/core/rdma_request.h>
+#include <cloud/filestore/libs/storage/core/tablet_multi_transport_sender.h>
 
 #include <cloud/storage/core/libs/common/backoff_delay_provider.h>
 #include <cloud/storage/core/libs/common/byte_range.h>
@@ -177,8 +177,7 @@ struct TWriteRequestContext
     [[maybe_unused]] const bool EnableRdmaForWrites = false;
     const std::optional<TWriteDataZeroCounters> ZeroCounters;
 
-    // Empty if the tablet requests are to be sent through IndexTabletProxy.
-    const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
+    const TTabletMultiTransportSender& TabletSender;
 
     TWriteRequestContext(
         NProto::TWriteDataRequest writeRequest,
@@ -193,7 +192,7 @@ struct TWriteRequestContext
         bool externalWriteDataPayloadEnabled,
         bool enableRdmaForWrites,
         std::optional<TWriteDataZeroCounters> zeroCounters,
-        NCloud::NStorage::NRdma::IClientEndpointPtr rdmaEndpoint)
+        const TTabletMultiTransportSender& tabletSender)
         : WriteRequest(std::move(writeRequest))
         , Range(range)
         , InFlightParams(std::move(inFlightParams))
@@ -206,7 +205,7 @@ struct TWriteRequestContext
         , ExternalWriteDataPayloadEnabled(externalWriteDataPayloadEnabled)
         , EnableRdmaForWrites(enableRdmaForWrites)
         , ZeroCounters(std::move(zeroCounters))
-        , RdmaEndpoint(std::move(rdmaEndpoint))
+        , TabletSender(tabletSender)
     {}
 };
 
@@ -425,10 +424,8 @@ private:
         const TActorContext& ctx,
         std::unique_ptr<typename TMethod::TRequest> request)
     {
-        SendTabletRequest<TMethod>(
+        GetState().RequestContext.TabletSender.Send<TMethod>(
             ctx,
-            GetState().RequestContext.RdmaEndpoint,
-            false /* skipRdma */,
             std::move(request),
             RequestGeneration,
             MaxRdmaResponseBytes);
@@ -1208,9 +1205,14 @@ private:
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
+
+        const auto rdmaConnection =
+            state.RequestContext.TabletSender.FindRdmaConnection(
+                request->Record.GetFileSystemId());
+
         if (state.RequestContext.ExternalWriteDataPayloadEnabled &&
-            state.RequestContext.RdmaEndpoint &&
-            !request->Record.GetIovecs().empty())
+            !request->Record.GetIovecs().empty() &&
+            rdmaConnection.Endpoint)
         {
             MoveIovecsToPayload(*request);
         } else {
@@ -1228,7 +1230,12 @@ private:
             *trace,
             state.MainInFlightRequest->CallContext->LWOrbit);
 
-        SendToTablet<TEvService::TWriteDataMethod>(ctx, std::move(request));
+        TTabletMultiTransportSender::Send<TEvService::TWriteDataMethod>(
+            ctx,
+            rdmaConnection,
+            std::move(request),
+            RequestGeneration,
+            MaxRdmaResponseBytes);
     }
 
     void HandleWriteDataResponse(
@@ -1497,10 +1504,6 @@ void TStorageServiceActor::HandleWriteData(
         zeroCounters = WriteDataZeroCounters;
     }
 
-    auto rdmaEndpoint = RdmaEndpoints.Value(
-        msg->Record.GetFileSystemId(),
-        nullptr /* defaultValue */);
-
     TWriteRequestContext context(
         std::move(msg->Record),
         range,
@@ -1521,7 +1524,7 @@ void TStorageServiceActor::HandleWriteData(
         filestore.GetFeatures().GetExternalWriteDataPayloadEnabled(),
         filestore.GetFeatures().GetEnableRdmaForWrites(),
         std::move(zeroCounters),
-        std::move(rdmaEndpoint));
+        TabletSender);
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {
         auto request = std::make_unique<TEvStartWriteData>(std::move(context));

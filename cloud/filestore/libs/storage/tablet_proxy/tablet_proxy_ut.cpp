@@ -166,6 +166,7 @@ struct TRdmaEnv
 
     // what the storage service gets from the proxy
     TVector<NCloud::NStorage::NRdma::IClientEndpointPtr> Connections;
+    TVector<ui64> ConnectionSourceIds;
 
     TTestActorRuntime::TEventObserverHolder RequestObserver;
     TTestActorRuntime::TEventObserverHolder ResponseObserver;
@@ -205,6 +206,8 @@ struct TRdmaEnv
             [&] (TUpdate::TPtr& ev) {
                 UNIT_ASSERT_VALUES_EQUAL(FileSystemId, ev->Get()->FileSystemId);
                 Connections.push_back(ev->Get()->Endpoint);
+                ConnectionSourceIds.push_back(
+                    ev->Get()->FileSystemEventSourceId);
             });
     }
 
@@ -591,6 +594,26 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
 
         UNIT_ASSERT(env.Client->Endpoints[0] == env.Connections[0]);
 
+        // the proxy sets the same id in the requests that it sends
+        ui64 sourceId = 0;
+        auto observer =
+            env.Runtime.AddObserver<TEvService::TEvGetNodeAttrRequest>(
+                [&] (TEvService::TEvGetNodeAttrRequest::TPtr& ev) {
+                    const auto& headers = ev->Get()->Record.GetHeaders();
+                    if (headers.GetFileSystemEventSourceId()) {
+                        sourceId = headers.GetFileSystemEventSourceId();
+                    }
+                });
+
+        auto request = std::make_unique<TEvService::TEvGetNodeAttrRequest>();
+        request->Record.SetFileSystemId(env.FileSystemId);
+        env.TabletProxy.SendRequest(
+            MakeIndexTabletProxyServiceId(),
+            std::move(request));
+        env.WaitFor([&] { return sourceId != 0; });
+
+        UNIT_ASSERT_VALUES_EQUAL(sourceId, env.ConnectionSourceIds[0]);
+
         RebootTablet(
             env.Runtime,
             env.GetTabletId(),
@@ -604,6 +627,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
         env.WaitFor([&] { return env.Connections.size() == 3; });
 
         UNIT_ASSERT(env.Client->Endpoints[1] == env.Connections[2]);
+        UNIT_ASSERT_VALUES_EQUAL(sourceId, env.ConnectionSourceIds[2]);
     }
 
     Y_UNIT_TEST(ShouldIgnoreRdmaRegistrationOfBrokenPipe)

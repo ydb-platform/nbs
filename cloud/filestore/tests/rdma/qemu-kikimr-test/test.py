@@ -37,13 +37,31 @@ TESTS = fio.generate_tests(
     sizes=[128, 4 * fio.KB, 32 * fio.KB, 1 * fio.MB],
     iodepths=[16])
 
-# the tablet requests that the service sends over RDMA
+# The requests that the service sends to the tablet over RDMA, one tablet
+# request each. A write is one WriteData request to the tablet or
+# GenerateBlobIds + AddData, a read is one ReadData or DescribeData request.
 RDMA_REQUESTS = [
     "WriteData",
-    "GenerateBlobIds",
     "AddData",
     "ReadData",
-    "DescribeData",
+    "GetNodeAttr",
+    "SetNodeAttr",
+    "GetNodeXAttr",
+    "SetNodeXAttr",
+    "ListNodeXAttr",
+    "RemoveNodeXAttr",
+    "CreateNode",
+    "UnlinkNode",
+    "RenameNode",
+    "AccessNode",
+    "ReadLink",
+    "CreateHandle",
+    "DestroyHandle",
+    "AllocateData",
+    "AcquireLock",
+    "ReleaseLock",
+    "TestLock",
+    "ResetSession",
 ]
 
 RDMA_CLIENT_COUNTERS = [
@@ -110,27 +128,25 @@ def get_counters_diff(before, timeout):
         for key in RDMA_REQUESTS + RDMA_CLIENT_COUNTERS:
             counters.setdefault(key, 0)
 
-        if (all_reads_and_writes_went_over_rdma(counters)
+        if (all_requests_went_over_rdma(counters)
                 or time.monotonic() > deadline):
             return counters
         time.sleep(1)
 
 
-# A write is one WriteData request to the tablet or GenerateBlobIds + AddData,
-# a read is one ReadData or DescribeData request. The other requests go
-# through the pipe.
-def all_reads_and_writes_went_over_rdma(counters):
+# The other requests, ListNodes and StatFileStore, go through the pipe.
+def all_requests_went_over_rdma(counters):
     return (
         counters["CompletedRdmaRequests"] ==
-        counters["WriteData"] + counters["AddData"] + counters["ReadData"])
+        sum(counters[request] for request in RDMA_REQUESTS))
 
 
 def log_rdma_requests(name, counters):
     logger.info(
-        "%s: all reads and writes went over RDMA: %s, requests: %s",
+        "%s: all requests went over RDMA: %s, requests: %s",
         name,
-        all_reads_and_writes_went_over_rdma(counters),
-        {key: counters[key] for key in RDMA_REQUESTS + RDMA_CLIENT_COUNTERS})
+        all_requests_went_over_rdma(counters),
+        {key: value for key, value in sorted(counters.items()) if value})
 
 
 def read_daemon_log(name):
@@ -147,20 +163,23 @@ def get_counters_timeout():
     return COUNTERS_TIMEOUT if is_rdma_connected() else 0
 
 
-def run_fio(test, file_name):
+def execute_in_guest(command):
     ssh = SshToGuest(
         user="qemu",
         port=int(os.getenv(env_with_guest_index("QEMU_FORWARDING_PORT", 0))),
         key=os.getenv("QEMU_SSH_KEY"))
 
+    return common.execute(ssh.get_command(command, timeout=FIO_TIMEOUT))
+
+
+def run_fio(test, file_name):
     fio_bin = common.build_path("cloud/storage/core/tools/testing/fio/bin/fio")
     command = "sudo truncate -s {} {} && sudo {}".format(
         test.size,
         shlex.quote(file_name),
         shlex.join(test.get_fio_cmd(fio_bin, file_name)))
 
-    result = common.execute(ssh.get_command(command, timeout=FIO_TIMEOUT))
-    return json.loads(result.stdout)
+    return json.loads(execute_in_guest(command).stdout)
 
 
 def test_connection():
@@ -193,7 +212,41 @@ def test_fio(name):
 
     assert counters["WriteData"] > 0, counters
     assert counters["ReadData"] > 0, counters
-    assert all_reads_and_writes_went_over_rdma(counters), counters
+    assert all_requests_went_over_rdma(counters), counters
+
+
+def test_metadata():
+    directory = shlex.quote("{}/metadata".format(os.getenv("NFS_MOUNT_PATH")))
+
+    before = get_counters()
+
+    execute_in_guest(" && ".join([
+        "sudo mkdir {0}",
+        "sudo touch {0}/file",
+        "sudo ln {0}/file {0}/link",
+        "sudo ln -s file {0}/symlink",
+        "sudo readlink {0}/symlink",
+        "sudo chmod 600 {0}/file",
+        "sudo mv {0}/file {0}/renamed",
+        "sudo stat {0}/renamed",
+        "sudo ls -l {0}",
+        "sudo rm -r {0}",
+    ]).format(directory))
+
+    counters = get_counters_diff(before, get_counters_timeout())
+    log_rdma_requests("metadata", counters)
+
+    for request in [
+        "CreateNode",
+        "GetNodeAttr",
+        "SetNodeAttr",
+        "ReadLink",
+        "RenameNode",
+        "UnlinkNode",
+    ]:
+        assert counters[request] > 0, counters
+    assert counters.get("ListNodes", 0) > 0, counters
+    assert all_requests_went_over_rdma(counters), counters
 
 
 def test_tablet_restart():
@@ -233,4 +286,4 @@ def test_tablet_restart():
 
     assert counters["WriteData"] > 0, counters
     assert counters["ReadData"] > 0, counters
-    assert all_reads_and_writes_went_over_rdma(counters), counters
+    assert all_requests_went_over_rdma(counters), counters

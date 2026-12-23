@@ -81,8 +81,10 @@ void DeepCopyIovecsToPayload(TRequest& request)
 //
 // The sender gets the response of the tablet or one of the errors:
 // E_FS_THROTTLED - the RDMA server has throttled the request;
-// E_REJECTED - any other failure of the request. It comes as the one that
-// IndexTabletProxy sends when the pipe breaks: from the id of the proxy.
+// E_REJECTED - any other failure of the request.
+// Both come as an error that IndexTabletProxy sends when the pipe breaks: from
+// the id of the proxy. The response of the tablet, its own E_FS_THROTTLED
+// included, comes from an empty id.
 template <typename TMethod>
 class TRdmaTabletRequestHandler final
     : public NCloud::NStorage::NRdma::IClientRequestHandler
@@ -112,11 +114,16 @@ public:
                 TStringBuilder() << "unexpected response " << methodId);
         }
 
-        if (!HasError(error) || error.GetCode() == E_FS_THROTTLED) {
-            if (HasError(error)) {
-                response = std::make_unique<TResponse>(error);
-            }
+        if (!HasError(error)) {
             Reply(context, NActors::TActorId(), std::move(response));
+            return;
+        }
+
+        if (error.GetCode() == E_FS_THROTTLED) {
+            Reply(
+                context,
+                MakeIndexTabletProxyServiceId(),
+                std::make_unique<TResponse>(error));
             return;
         }
 
@@ -262,42 +269,6 @@ bool SendRdmaTabletRequest(
 
     endpoint->SendRequest(std::move(clientRequest), std::move(callContext));
     return true;
-}
-
-// Sends the request of an actor to the tablet: through the RDMA endpoint, if
-// possbile and tablet proxy otherwise. A request that the RDMA endpoint does
-// not take gets a payload of its own.
-template <typename TMethod>
-void SendTabletRequest(
-    const NActors::TActorContext& ctx,
-    const NCloud::NStorage::NRdma::IClientEndpointPtr& rdmaEndpoint,
-    bool skipRdma,
-    std::unique_ptr<typename TMethod::TRequest> request,
-    ui64 cookie,
-    size_t maxRdmaResponseBytes)
-{
-    const bool useRdma = !skipRdma && rdmaEndpoint;
-    const bool sent = useRdma &&
-                      SendRdmaTabletRequest<TMethod>(
-                          ctx.ActorSystem(),
-                          rdmaEndpoint,
-                          request,
-                          ctx.SelfID,
-                          cookie,
-                          Min(maxRdmaResponseBytes,
-                              GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
-
-    if (!sent) {
-        if (useRdma) {
-            DeepCopyIovecsToPayload(*request);
-        }
-
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            cookie);
-    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
