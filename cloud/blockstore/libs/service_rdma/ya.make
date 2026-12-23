@@ -9,6 +9,8 @@ PEERDIR(
     cloud/blockstore/libs/service
     cloud/blockstore/libs/storage/protos
 
+    contrib/ydb/library/actors/prof
+
     library/cpp/lwtrace
 )
 

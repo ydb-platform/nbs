@@ -32,8 +32,8 @@ struct TBlockstoreServerRdmaTargetConfig
             Port = port;
         }
 
-        if (auto threads = target.GetWorkerThreads()) {
-            WorkerThreads = threads;
+        if (target.HasWorkerThreads()) {
+            WorkerThreads = target.GetWorkerThreads();
         }
     }
 };

@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/service/service.h>
 
 #include <cloud/storage/core/libs/common/block_data_ref.h>
+#include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/thread_pool.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -16,6 +17,8 @@
 #include <cloud/storage/core/libs/rdma/iface/protobuf.h>
 #include <cloud/storage/core/libs/rdma/iface/protocol.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
+
+#include <contrib/ydb/library/actors/prof/tag.h>
 
 #include <library/cpp/protobuf/util/pb_io.h>
 
@@ -178,6 +181,9 @@ private:
              callContext =
                  ToBlockStoreCallContext(std::move(callContext))]() mutable
             {
+                static const auto rdmaTag = NProfiling::MakeTag("STORAGE_RDMA");
+                NProfiling::TMemoryTagScope tagScope(rdmaTag);
+
                 auto error = SafeExecute<NProto::TError>(
                     [=]()
                     { return DoHandleRequest(context, callContext, in, out); });
@@ -696,6 +702,11 @@ public:
             return;
         }
 
+        if (Config->WorkerThreads == 0) {
+            STORAGE_INFO(
+                "BlockstoreServerTarget.WorkerThreads is 0, handling requests "
+                "on the RDMA completion thread");
+        }
         Handler->Init(endpoint, std::move(Log));
     }
 
@@ -715,7 +726,9 @@ IStartablePtr CreateBlockstoreServerRdmaTarget(
     NCloud::NStorage::NRdma::IServerPtr server,
     IBlockStorePtr service)
 {
-    auto threadPool = CreateThreadPool("RDMA", rdmaTargetConfig->WorkerThreads);
+    const auto workers = rdmaTargetConfig->WorkerThreads;
+    auto threadPool =
+        workers ? CreateThreadPool("RDMA", workers) : CreateTaskQueueStub();
     threadPool->Start();
 
     return std::make_shared<TRdmaTarget>(
