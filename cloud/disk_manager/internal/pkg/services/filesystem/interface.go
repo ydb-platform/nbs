@@ -38,4 +38,14 @@ type Service interface {
 		ctx context.Context,
 		req *disk_manager.DeleteQuotaRequest,
 	) (string, error)
+
+	GetQuota(
+		ctx context.Context,
+		req *disk_manager.GetQuotaRequest,
+	) (*disk_manager.Quota, error)
+
+	ListQuotas(
+		ctx context.Context,
+		req *disk_manager.ListQuotasRequest,
+	) (*disk_manager.ListQuotasResponse, error)
 }
