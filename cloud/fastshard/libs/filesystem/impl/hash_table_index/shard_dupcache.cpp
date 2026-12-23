@@ -90,11 +90,11 @@ bool THashTableIndexShardImpl::ReplayCreateHandle(
         return false;
     }
 
-    ui64 nodeId = 0;
-    auto error = Handles.GetNodeIdForUpdate(
+    THandleSlot slot{};
+    auto error = Handles.GetForUpdate(
         entry->Response.GetHandle(),
         writeContext,
-        &nodeId);
+        &slot);
     if (error.GetCode() == E_FS_BADHANDLE) {
         SILK_WARN(
             "[%s] CreateHandle request id collision: request=%lu"

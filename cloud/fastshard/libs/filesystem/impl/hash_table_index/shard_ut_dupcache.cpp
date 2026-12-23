@@ -47,7 +47,7 @@ struct TShardFixture
 
     ~TShardFixture()
     {
-        Shard->TearDown();
+        Shard->TearDown().Wait();
     }
 
     void Start()
@@ -64,7 +64,7 @@ struct TShardFixture
 
     void Restart()
     {
-        Shard->TearDown();
+        Shard->TearDown().Wait();
         Shard.reset();
         Group->LastLsn = Group->WriteLinks.back().Lsn;
         Start();

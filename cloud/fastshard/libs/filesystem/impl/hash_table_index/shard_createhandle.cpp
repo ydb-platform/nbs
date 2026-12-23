@@ -273,7 +273,6 @@ THashTableIndexShardImpl::CreateHandle(
         }
     }
 
-    // XXX safe to first commit and then to update dupcache?
     //
     // The dup cache entry is visible since it's added: a retry which comes
     // before the outcome of the log record is applied gets E_REJECTED.
