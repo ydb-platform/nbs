@@ -1771,7 +1771,7 @@ private:
     void HandleConnectRequest(
         TServerEndpoint* endpoint, rdma_cm_event* event) noexcept;
     void Accept(
-        rdma_cm_event* event,
+        NVerbs::TConnectionPtr id,
         TServerConnection connection,
         ui32 eagerBytes,
         ui32 clientEagerResponseBytes) noexcept;
@@ -2076,6 +2076,7 @@ void TServer::HandleConnectRequest(
     rdma_cm_event* event) noexcept
 {
     const rdma_conn_param* connectParams = &event->param.conn;
+    auto id = NVerbs::WrapPtr(event->id);
 
     RDMA_DEBUG("validate " << Verbs->GetPeer(event->id));
 
@@ -2156,11 +2157,15 @@ void TServer::HandleConnectRequest(
         connectMsg->MaxEagerRequestBytes,
         Config->MaxEagerRequestBytes);
 
-    Accept(event, std::move(connection), eagerBytes, clientEagerResponseBytes);
+    Accept(
+        std::move(id),
+        std::move(connection),
+        eagerBytes,
+        clientEagerResponseBytes);
 }
 
 void TServer::Accept(
-    rdma_cm_event* event,
+    NVerbs::TConnectionPtr id,
     TServerConnection connection,
     ui32 eagerBytes,
     ui32 clientEagerResponseBytes) noexcept
@@ -2171,7 +2176,7 @@ void TServer::Accept(
     auto session = std::make_shared<TServerSession>(
         Verbs,
         ConnectionPoller->GetEventChannel(),
-        NVerbs::WrapPtr(event->id),
+        std::move(id),
         PickPoller(),
         std::move(connection.RequestHandler),
         std::move(connection.ConnectionHandler),
@@ -2215,15 +2220,15 @@ void TServer::Accept(
         };
 
         if (Config->QpTimeout > 0) {
-            Verbs->SetAckTimeout(event->id, Config->QpTimeout);
+            Verbs->SetAckTimeout(session->Connection.get(), Config->QpTimeout);
         }
 
         RDMA_INFO(
-            "accept " << Verbs->GetPeer(event->id) << " (eager " << eagerBytes
-                      << "B, eager response " << eagerResponseBytes
-                      << "B, max inline data " << session->MaxInlineData
-                      << "B)");
-        Verbs->Accept(event->id, &acceptParams);
+            "accept " << Verbs->GetPeer(session->Connection.get()) << " (eager "
+                      << eagerBytes << "B, eager response "
+                      << eagerResponseBytes << "B, max inline data "
+                      << session->MaxInlineData << "B)");
+        Verbs->Accept(session->Connection.get(), &acceptParams);
 
         // transfer session ownership to the poller
         session->CompletionPoller->Acquire(session);
@@ -2231,7 +2236,7 @@ void TServer::Accept(
     } catch (const TServiceError& e) {
         RDMA_ERROR(e.what())
         Counters->Error();
-        Reject(event->id, RDMA_PROTO_FAIL);
+        Reject(session->Connection.get(), RDMA_PROTO_FAIL);
     }
 }
 

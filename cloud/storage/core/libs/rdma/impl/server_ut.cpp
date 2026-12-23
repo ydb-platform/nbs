@@ -164,6 +164,14 @@ void WaitForActiveRecv(const IMonitoringServicePtr& monitoring, ui32 count)
     }
 }
 
+// DestroyId doesn't free anything, just fills rdma_cm_id with FF's
+bool IsDestroyed(const rdma_cm_id* id)
+{
+    rdma_cm_id reference;
+    memset(&reference, 0xFF, sizeof(rdma_cm_id));
+    return memcmp(&reference, id, sizeof(rdma_cm_id)) == 0;
+}
+
 TString MakeConnectMessage(TStringBuf options)
 {
     TConnectMessage message = {};
@@ -863,7 +871,7 @@ TEST(TRdmaServerTest, ShouldRejectConnectionOnConfigMismatchInStrictValidation)
 
     context->Reject = [&](rdma_cm_id* id, const void* data, ui8 size)
     {
-        Y_UNUSED(id);
+        EXPECT_FALSE(IsDestroyed(id));
 
         EXPECT_EQ(sizeof(TRejectMessage), size);
 
@@ -920,6 +928,12 @@ TEST(TRdmaServerTest, ShouldRejectConnectionOnConfigMismatchInStrictValidation)
     done.GetFuture().Wait();
     EXPECT_EQ(3, rejectCount.load());
     EXPECT_FALSE(createQpCalled.load());
+
+    // wait for the CM thread to finish with the last request
+    server->Stop();
+    for (const auto& id: context->ClientConnections) {
+        EXPECT_TRUE(IsDestroyed(id.get()));
+    }
 }
 
 TEST(TRdmaServerTest, ShouldExecuteEagerRequestsWithoutRdmaRead)
@@ -1524,7 +1538,7 @@ TEST(TRdmaServerTest, ShouldRejectConnectionWhenHandleConnectFails)
 
     context->Reject = [&](rdma_cm_id* id, const void* data, ui8 size)
     {
-        Y_UNUSED(id);
+        EXPECT_FALSE(IsDestroyed(id));
 
         EXPECT_EQ(sizeof(TRejectMessage), size);
 
@@ -1577,6 +1591,12 @@ TEST(TRdmaServerTest, ShouldRejectConnectionWhenHandleConnectFails)
     done.GetFuture().Wait();
     EXPECT_EQ(3, rejectCount.load());
     EXPECT_FALSE(createQpCalled.load());
+
+    // wait for the CM thread to finish with the last request
+    server->Stop();
+    for (const auto& id: context->ClientConnections) {
+        EXPECT_TRUE(IsDestroyed(id.get()));
+    }
 }
 
 TEST(TRdmaServerTest, ShouldParseConnectOptions)
