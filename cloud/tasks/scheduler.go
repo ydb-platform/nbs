@@ -96,6 +96,10 @@ type Scheduler interface {
 	// Returns error if any of the given tasks finishes with error.
 	WaitAnyTasks(ctx context.Context, taskIDs []string) ([]string, error)
 
+	// Waits until at least one task is Finished or Cancelled and returns all
+	// ended IDs. Child errors do not fail the wait. Missing records are ended.
+	WaitAnyTasksEnded(ctx context.Context, taskIDs []string) ([]string, error)
+
 	// Returns the given tasks that have ended: finished, failed or cancelled,
 	// or no longer in the task storage. Does not wait.
 	GetEndedTasks(ctx context.Context, taskIDs []string) ([]string, error)

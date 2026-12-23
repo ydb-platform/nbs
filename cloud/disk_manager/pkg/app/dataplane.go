@@ -115,6 +115,7 @@ func initDataplane(
 		creds,
 		taskRegistry,
 		snapshotStorage,
+		taskScheduler,
 	); err != nil {
 		return err
 	}
@@ -279,6 +280,7 @@ func initSnapshotRecovery(
 	creds auth.Credentials,
 	registry *tasks.Registry,
 	snapshotStorage snapshot_storage.Storage,
+	taskScheduler tasks.Scheduler,
 ) error {
 
 	backupConfig := config.GetRestoreBackupConfig()
@@ -326,5 +328,7 @@ func initSnapshotRecovery(
 		snapshotStorage,
 		backupStore,
 		int(config.GetRestoreSnapshotDataBatchSize()),
+		taskScheduler,
+		int(config.GetRestoreSnapshotsDataplaneDataInflightLimit()),
 	)
 }

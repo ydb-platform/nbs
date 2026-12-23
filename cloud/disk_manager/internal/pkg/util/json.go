@@ -96,9 +96,14 @@ var requestProtoByTaskType = map[string]func() proto.Message{
 	"snapshots.CreateSnapshotFromDisk":              func() proto.Message { return &snapshot_protos.CreateSnapshotFromDiskRequest{} },
 	"snapshots.DeleteSnapshot":                      func() proto.Message { return &snapshot_protos.DeleteSnapshotRequest{} },
 	"dataplane.ScrubFilesystem":                     func() proto.Message { return &filesystem_scrubbing_protos.ScrubFilesystemRequest{} },
+
+	"dataplane.RestoreSnapshotsDataplaneData": func() proto.Message {
+		return &dataplane_protos.RestoreSnapshotsDataplaneDataRequest{}
+	},
 }
 
 var stateProtoByTaskType = map[string]func() proto.Message{
+	"dataplane.RestoreSnapshotsDataplaneData": func() proto.Message { return &dataplane_protos.RestoreSnapshotsDataplaneDataTaskState{} },
 	"images.ExportImage": func() proto.Message {
 		return &images_protos.ExportImageTaskState{}
 	},

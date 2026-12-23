@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	snapshot_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/schema"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
@@ -357,4 +358,89 @@ func restoreSnapshotForTest(
 	return st.RestoreSnapshot(ctx, meta.ID, owner, func(context.Context) (storage.SnapshotMeta, time.Time, error) {
 		return meta, at, nil
 	})
+}
+
+func TestFinalizeRestoreChunkBlobs(t *testing.T) {
+	f := createRestoreFixture(t)
+	defer f.teardown()
+
+	childStorage := f.storage.(storage.RestoreStorage)
+	for _, id := range []string{"one", "two", "failed"} {
+		_, err := restoreSnapshotForTest(
+			childStorage,
+			f.ctx,
+			storage.SnapshotMeta{ID: id, ChunkCount: 4},
+			time.Unix(10, 0),
+			id,
+		)
+		require.NoError(t, err)
+		require.NoError(t, childStorage.WriteRestoreChunkMap(
+			f.ctx, id, id, []string{"shared", "shared", "", id}, 1,
+		))
+		if id == "failed" {
+			require.NoError(t, childStorage.CancelRestore(f.ctx, id, id, 1))
+		} else {
+			require.NoError(t, childStorage.SnapshotRestored(f.ctx, id, id))
+		}
+	}
+
+	// Existing aggregate payload fields must survive count recomputation.
+	table := f.config.GetChunkBlobsTableName()
+	res, err := f.db.ExecuteRW(f.ctx, fmt.Sprintf(`
+        --!syntax_v1
+        pragma TablePathPrefix = "%s";
+        upsert into %s (shard_id, chunk_id, referer, refcnt, data)
+        select shard_id, chunk_id, Utf8(""), 99u, String("keep") from %s
+        where chunk_id = "shared" and referer = "one";
+    `, f.db.AbsolutePath(f.config.GetStorageFolder()), table, table))
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	masterStorage := f.storage.(storage.SnapshotsRestoreStorage)
+	readMetadata := func(
+		ctx context.Context, chunkID string,
+	) (chunks.ChunkBlob, error) {
+
+		return chunks.ChunkBlob{Checksum: 123, Compression: "lz4"}, nil
+	}
+	for i := 0; i != 2; i++ {
+		require.NoError(t, masterStorage.FinalizeRestoreChunkBlobs(f.ctx, 1, readMetadata))
+		actual := readChunkBlobsFromYDB(f, "shared", "one", "two", "failed")
+		counts := make(map[string]uint32)
+		for _, chunk := range actual {
+			counts[chunk.chunkID] = chunk.refcnt
+		}
+
+		require.Equal(t, map[string]uint32{
+			"shared": 2, "one": 1, "two": 1,
+		}, counts)
+		require.Zero(t, referenceCount(
+			f, f.config.GetChunkBlobsTableName(), "failed",
+		))
+	}
+
+	res, err = f.db.ExecuteRO(f.ctx, fmt.Sprintf(`
+        --!syntax_v1
+        pragma TablePathPrefix = "%s";
+        select data, checksum, compression from %s
+        where chunk_id = "shared" and referer = "";
+    `, f.db.AbsolutePath(f.config.GetStorageFolder()), table))
+	require.NoError(t, err)
+	defer res.Close()
+
+	require.True(t, res.NextResultSet(f.ctx))
+	require.True(t, res.NextRow())
+	var payload []byte
+	var checksum uint32
+	var compression string
+	require.NoError(t, res.ScanNamed(
+		persistence.OptionalWithDefault("data", &payload),
+		persistence.OptionalWithDefault("checksum", &checksum),
+		persistence.OptionalWithDefault("compression", &compression),
+	))
+	require.Equal(t, []byte("keep"), payload)
+	require.EqualValues(t, 123, checksum)
+	require.Equal(t, "lz4", compression)
+
+	require.Error(t, masterStorage.FinalizeRestoreChunkBlobs(f.ctx, 0, readMetadata))
 }
