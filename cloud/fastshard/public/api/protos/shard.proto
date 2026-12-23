@@ -43,7 +43,8 @@ message TPersistentFastShardConfig
     // Store up to this number of inodes per storage group.
     uint64 NodesPerGroup = 2;
 
-    // Expect to have this much capacity per storage group.
+    // Expected total capacity of a storage group: the metadata and the data.
+    // The data area takes what is left after the metadata.
     uint64 ExpectedGroupCapacity = 3;
 
     // Retry policy for storage node requests. Zero values mean defaults:

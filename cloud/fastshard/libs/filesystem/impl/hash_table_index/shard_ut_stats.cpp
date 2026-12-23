@@ -41,7 +41,7 @@ struct TShardFixture
     TShardFixture()
     {
         Config.SetNodesPerGroup(NodesPerGroup);
-        Config.SetExpectedGroupCapacity(64_MB);
+        Config.SetExpectedGroupCapacity(PageCount * PageSize);
         Config.SetPageSize(PageSize);
     }
 

@@ -114,7 +114,7 @@ struct TStorageFixture
         }
 
         Config.SetNodesPerGroup(NodesPerGroup);
-        Config.SetExpectedGroupCapacity(FileSize / 2);
+        Config.SetExpectedGroupCapacity(FileSize);
         Config.SetPageSize(PageSize);
 
         Shard = CreateHashTableIndexFileSystemShard(
@@ -805,7 +805,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(0ULL, stats.UsedPageCount);
-        EXPECT_EQ(16384ULL, stats.TotalPageCount);
+        EXPECT_EQ(24512ULL, stats.TotalPageCount);
     }
 
     ui64 nodeId = 0;
@@ -871,7 +871,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
-        EXPECT_EQ(16384ULL, stats.TotalPageCount);
+        EXPECT_EQ(24512ULL, stats.TotalPageCount);
     }
 
     {
@@ -895,7 +895,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
-        EXPECT_EQ(16384ULL, stats.TotalPageCount);
+        EXPECT_EQ(24512ULL, stats.TotalPageCount);
     }
 }
 
@@ -2344,7 +2344,7 @@ TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
     device->SetPort(port);
     device->SetDeviceId("device");
     persistent.SetNodesPerGroup(NodesPerGroup);
-    persistent.SetExpectedGroupCapacity(FileSize / 2);
+    persistent.SetExpectedGroupCapacity(FileSize);
     persistent.SetPageSize(PageSize);
 
     auto shard =

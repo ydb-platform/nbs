@@ -43,7 +43,7 @@ struct TStorageFixture
     TStorageFixture()
     {
         Config.SetNodesPerGroup(NodesPerGroup);
-        Config.SetExpectedGroupCapacity(64_MB);
+        Config.SetExpectedGroupCapacity(PageCount * PageSize);
         Config.SetPageSize(PageSize);
     }
 };
@@ -952,7 +952,6 @@ TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
 TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
 {
     TStorageFixture fx;
-    fx.Config.SetExpectedGroupCapacity(96_MB);
     auto shard = CreateShard(fx);
 
     //

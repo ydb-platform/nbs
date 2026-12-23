@@ -64,16 +64,8 @@ TString TLoggingContext::Describe() const
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 CalcPageClusterCount(ui64 expectedGroupCapacity, ui64 pageSize)
-{
-    const ui64 dataPageCount = expectedGroupCapacity / pageSize;
-    return RoundUp(dataPageCount, PageClusterPageCount) / PageClusterPageCount;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 /* static */ ui64 THashTablePageIndex::CalcRequiredPageCount(
-    ui64 expectedGroupCapacity,
+    ui64 pageClusterCount,
     ui32 pageSize)
 {
     ui64 totalPageCount = 0;
@@ -90,8 +82,6 @@ ui64 CalcPageClusterCount(ui64 expectedGroupCapacity, ui64 pageSize)
 
     {
         const ui64 slotsPerPage = pageSize / NodePageClusterSlotSize;
-        const ui64 pageClusterCount =
-            CalcPageClusterCount(expectedGroupCapacity, pageSize);
         const ui64 slotCount = pageClusterCount
             + pageClusterCount / PageIndexSpareSlotShare;
         const ui64 indexPageCount =
@@ -103,7 +93,7 @@ ui64 CalcPageClusterCount(ui64 expectedGroupCapacity, ui64 pageSize)
 }
 
 ui64 THashTablePageIndex::Init(
-    ui64 expectedGroupCapacity,
+    ui64 pageClusterCount,
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
@@ -121,8 +111,6 @@ ui64 THashTablePageIndex::Init(
         debuilder.RegisterOffset("Slots", firstPageNo);
 
         const ui64 slotsPerPage = pageSize / NodePageClusterSlotSize;
-        const ui64 pageClusterCount =
-            CalcPageClusterCount(expectedGroupCapacity, pageSize);
         const ui64 slotCount = pageClusterCount
             + pageClusterCount / PageIndexSpareSlotShare;
         const ui64 indexPageCount =
@@ -223,7 +211,7 @@ NProto::TError THashTablePageIndex::CollectStats(
 ////////////////////////////////////////////////////////////////////////////////
 
 /* static */ ui64 TPageAllocator::CalcRequiredPageCount(
-    ui64 expectedGroupCapacity,
+    ui64 pageClusterCount,
     ui32 pageSize)
 {
     ui64 totalPageCount = 0;
@@ -239,8 +227,6 @@ NProto::TError THashTablePageIndex::CollectStats(
     //
 
     {
-        const ui64 pageClusterCount =
-            CalcPageClusterCount(expectedGroupCapacity, pageSize);
         const ui64 pageCount =
             TPersistentBitmap::GetPageCount(pageSize, pageClusterCount);
         totalPageCount += pageCount;
@@ -250,7 +236,7 @@ NProto::TError THashTablePageIndex::CollectStats(
 }
 
 ui64 TPageAllocator::Init(
-    ui64 expectedGroupCapacity,
+    ui64 pageClusterCount,
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
@@ -273,8 +259,6 @@ ui64 TPageAllocator::Init(
         debuilder.RegisterOffset("Bitmap", firstPageNo);
 
         PageClusterSize = PageClusterPageCount * pageSize;
-        const ui64 pageClusterCount =
-            CalcPageClusterCount(expectedGroupCapacity, pageSize);
         BitCount = pageClusterCount;
         Bitmap = std::make_unique<TPersistentBitmap>(
             firstPageNo,

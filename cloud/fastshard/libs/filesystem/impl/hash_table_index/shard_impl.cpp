@@ -8,6 +8,7 @@
 #include <library/cpp/resource/resource.h>
 
 #include <util/string/cast.h>
+#include <util/system/align.h>
 
 #include <mutex>
 
@@ -30,6 +31,60 @@ constexpr ui64 DefaultSessionsPerGroup = 100'000; // a pretty large amount,
 //
 
 constexpr ui64 HandlesPerNode = 10;
+
+//
+// The page allocator bitmap uses whole bytes: the bits of the last partial
+// byte would be lost, see TPersistentBitmap.
+//
+
+constexpr ui64 DataPageClusterCountAlignment = 8;
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Finds the largest data area which fits into the expected group capacity
+// together with the metadata. The page index and the page allocator bitmap
+// grow with the data area. The data area follows the metadata, aligned to the
+// page cluster size, see TPageAllocator::Init. The page cluster count is
+// aligned to DataPageClusterCountAlignment.
+//
+
+ui64 CalcDataPageClusterCount(
+    ui64 capacityPageCount,
+    ui64 fixedMetadataPageCount,
+    ui32 pageSize)
+{
+    const auto calcTotalPageCount = [&](ui64 pageClusterCount)
+    {
+        const ui64 metadataPageCount = fixedMetadataPageCount
+            + THashTablePageIndex::CalcRequiredPageCount(
+                pageClusterCount,
+                pageSize)
+            + TPageAllocator::CalcRequiredPageCount(
+                pageClusterCount,
+                pageSize);
+        return RoundUp(metadataPageCount, PageClusterPageCount)
+            + pageClusterCount * PageClusterPageCount;
+    };
+
+    //
+    // The total page count grows with the page cluster count, so the largest
+    // page cluster count which fits is found by a binary search.
+    //
+
+    ui64 lo = 0;
+    ui64 hi = capacityPageCount / PageClusterPageCount;
+    while (lo < hi) {
+        const ui64 mid = lo + (hi - lo + 1) / 2;
+        if (calcTotalPageCount(mid) <= capacityPageCount) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    return AlignDown(lo, DataPageClusterCountAlignment);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -193,8 +248,10 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
             FileSystemId.c_str());
     }
 
-    const ui64 metadataPageCount =
-        CalcRequiredMetadataPageCount(Config, PageSize);
+    const ui64 metadataPageCount = CalcRequiredMetadataPageCount(
+        Config,
+        PageSize,
+        &DataPageClusterCount);
     const ui64 cachedPageCount = metadataPageCount + maxCachedDataPageCount;
     PageStore = CreatePageStore(Storage, {
         .PageSize = PageSize,
@@ -209,7 +266,8 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
 
 /* static */ ui64 THashTableIndexShardImpl::CalcRequiredMetadataPageCount(
     const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config,
-    ui32 pageSize)
+    ui32 pageSize,
+    ui64* dataPageClusterCount)
 {
     ui64 totalPageCount = 0;
 
@@ -252,19 +310,46 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("session table metadata pages=%lu", sessionTablePageCount);
     totalPageCount += sessionTablePageCount;
 
+    //
+    // The data area takes what is left of the expected group capacity after
+    // the metadata.
+    //
+
+    const ui64 capacityPageCount = config.GetExpectedGroupCapacity() / pageSize;
+    *dataPageClusterCount = CalcDataPageClusterCount(
+        capacityPageCount,
+        totalPageCount,
+        pageSize);
+    SILK_INFO("data page clusters=%lu", *dataPageClusterCount);
+
     const ui64 pageIndexPageCount =
         THashTablePageIndex::CalcRequiredPageCount(
-            config.GetExpectedGroupCapacity(),
+            *dataPageClusterCount,
             pageSize);
     SILK_INFO("page index metadata pages=%lu", pageIndexPageCount);
     totalPageCount += pageIndexPageCount;
 
     const ui64 pageAllocatorPageCount =
         TPageAllocator::CalcRequiredPageCount(
-            config.GetExpectedGroupCapacity(),
+            *dataPageClusterCount,
             pageSize);
     SILK_INFO("page allocator metadata pages=%lu", pageAllocatorPageCount);
     totalPageCount += pageAllocatorPageCount;
+
+    //
+    // Happens only if the metadata alone does not fit.
+    //
+
+    const ui64 layoutPageCount =
+        RoundUp(totalPageCount, PageClusterPageCount)
+        + *dataPageClusterCount * PageClusterPageCount;
+    if (layoutPageCount > capacityPageCount) {
+        SILK_WARN(
+            "layout does not fit into the expected group capacity:"
+            " capacity pages=%lu, layout pages=%lu",
+            capacityPageCount,
+            layoutPageCount);
+    }
 
     return totalPageCount;
 }
@@ -326,7 +411,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     const ui64 pageIndexOffset = firstPageNo * PageSize;
     SILK_INFO("page index offset=%lu", pageIndexOffset);
     const ui64 pageIndexPageCount = PageIndex.Init(
-        Config.GetExpectedGroupCapacity(),
+        DataPageClusterCount,
         firstPageNo,
         PageStore);
     firstPageNo += pageIndexPageCount;
@@ -334,7 +419,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     const ui64 pageAllocatorOffset = firstPageNo * PageSize;
     SILK_INFO("page allocator offset=%lu", pageAllocatorOffset);
     const ui64 pageAllocatorPageCount = PageAllocator.Init(
-        Config.GetExpectedGroupCapacity(),
+        DataPageClusterCount,
         firstPageNo,
         PageStore);
     firstPageNo += pageAllocatorPageCount;
