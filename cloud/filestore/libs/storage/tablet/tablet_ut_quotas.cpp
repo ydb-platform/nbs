@@ -212,7 +212,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         const auto quotaId =
             tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota().GetQuotaId();
 
-        tablet.AssertDeleteQuotaFailed("");
+        // a name which no quota can have is the same as a non-existent quota
+        tablet.DeleteQuota("");
+        tablet.DeleteQuota(TString(MaxQuotaName + 1, 'q'));
 
         // quotas are deleted by name, the ids are internal
         auto request = tablet.CreateDeleteQuotaRequest("");

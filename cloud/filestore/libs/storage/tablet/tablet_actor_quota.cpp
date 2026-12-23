@@ -37,7 +37,7 @@ NProto::TError ValidateQuotaKey(bool isMainTablet, const TRequest& request)
             return MakeError(E_ARGUMENT, "quota name must be set");
         }
 
-        return ValidateQuotaName(request.GetName());
+        return {};
     }
 
     if (!request.GetQuotaId()) {
@@ -57,7 +57,11 @@ void TIndexTabletActor::HandleSetQuota(
 {
     auto validator = [this](const NProto::TSetQuotaRequest& request)
     {
-        return ValidateQuotaKey(IsMainTablet(), request);
+        auto error = ValidateQuotaKey(IsMainTablet(), request);
+        if (!HasError(error) && IsMainTablet()) {
+            error = ValidateQuotaName(request.GetName());
+        }
+        return error;
     };
 
     if (!AcceptRequestNoSession<TEvService::TSetQuotaMethod>(
@@ -189,6 +193,8 @@ void TIndexTabletActor::HandleDeleteQuota(
     const TEvService::TEvDeleteQuotaRequest::TPtr& ev,
     const TActorContext& ctx)
 {
+    // the name itself is not validated: a name which no quota can have is
+    // the same as a non-existent quota
     auto validator = [this](const NProto::TDeleteQuotaRequest& request)
     {
         return ValidateQuotaKey(IsMainTablet(), request);
