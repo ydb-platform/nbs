@@ -516,6 +516,7 @@ NfsConfig: <
         >
     >
     RootCertsFile: "{root_certs_file}"
+{filestore_control_requests_timeout}
 >
 """
 
@@ -617,8 +618,16 @@ class DiskManagerLauncher:
         nbs_client_use_rand2_balancing=False,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        filestore_control_requests_timeout="",
     ):
         self.__idx = idx
+        timeout_config = (
+            '    FilestoreControlRequestsTimeout: "{}"'.format(
+                filestore_control_requests_timeout,
+            )
+            if filestore_control_requests_timeout
+            else ""
+        )
 
         self.__port_manager = yatest_common.PortManager()
         self.__port = self.__port_manager.get_port()
@@ -688,6 +697,7 @@ class DiskManagerLauncher:
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        filestore_control_requests_timeout=timeout_config,
                     ),
                 ) + extra_config)
         else:
@@ -715,6 +725,7 @@ class DiskManagerLauncher:
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        filestore_control_requests_timeout=timeout_config,
                     ),
                     nbs_port=nbs_port,
                     nbs2_port=nbs2_port,
