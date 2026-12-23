@@ -242,10 +242,16 @@ public:
     // CleanupQueue
     //
 
-    void WriteCleanupQueue(const TPartialBlobId& blobId, ui64 commitId);
+    void WriteCleanupQueue(
+        const TPartialBlobId& blobId,
+        ui64 commitId,
+        ui32 logicalBlocksCount);
     void DeleteCleanupQueue(const TPartialBlobId& blobId, ui64 commitId);
 
-    bool ReadCleanupQueue(TVector<TCleanupQueueItem>& items);
+    bool ReadCleanupQueue(
+        ui64 tabletId,
+        ui32 blockSize,
+        TVector<TCleanupQueueItem>& items);
 
     //
     // GarbageBlobs

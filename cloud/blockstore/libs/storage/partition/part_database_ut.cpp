@@ -143,6 +143,86 @@ struct TTestBlobVisitor final
 
 Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
 {
+    Y_UNIT_TEST(ShouldStoreCleanupQueueLogicalBlocks)
+    {
+        TTestExecutor executor;
+        const TPartialBlobId compressed(1, 1, 3, 1234, 0, 0);
+        const TPartialBlobId deletionMarker(1, 2, 3, 0, 0, 0);
+        const ui64 commitId = MakeCommitId(1, 10);
+        executor.WriteTx(
+            [&](TPartitionDatabase db)
+            {
+                db.InitSchema();
+                db.WriteCleanupQueue(compressed, commitId, 10);
+                db.WriteCleanupQueue(deletionMarker, commitId, 0);
+            });
+
+        executor.ReadTx(
+            [&](TPartitionDatabase db)
+            {
+                TVector<TCleanupQueueItem> items;
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
+                    DefaultBlockSize,
+                    items));
+                UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
+                UNIT_ASSERT_VALUES_EQUAL(items[0].LogicalBlocksCount, 10);
+                UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
+                TCleanupQueue queue({});
+                UNIT_ASSERT(queue.Add(items));
+                UNIT_ASSERT_VALUES_EQUAL(
+                    queue.GetQueueUncompressedBlocks(),
+                    10);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 1234);
+            });
+    }
+
+    Y_UNIT_TEST(ShouldInferCleanupQueueBlockCountWithoutReadingBlobMeta)
+    {
+        TTestExecutor executor;
+        constexpr ui32 blockSize = 8192;
+        const TPartialBlobId dataBlob(1, 1, 3, 2 * blockSize, 0, 0);
+        const TPartialBlobId deletionMarker(1, 2, 3, 0, 0, 0);
+        const ui64 commitId = MakeCommitId(1, 10);
+        executor.WriteTx(
+            [&](TPartitionDatabase db)
+            {
+                db.InitSchema();
+
+                // Write rows without LogicalBlocksCount.
+                for (const auto& blobId: {dataBlob, deletionMarker}) {
+                    db.Table<TPartitionSchema::CleanupQueue>()
+                        .Key(commitId, blobId.CommitId(), blobId.UniqueId())
+                        .Update();
+                }
+            });
+
+        executor.ReadTx(
+            [&](TPartitionDatabaseWithCounters db)
+            {
+                TVector<TCleanupQueueItem> items;
+                UNIT_ASSERT(db.ReadCleanupQueue(
+                    TTestExecutor::TabletId,
+                    blockSize,
+                    items));
+                for (const auto& [name, _]:
+                     db.GetCounters().GetMethodCallCounts()) {
+                    UNIT_ASSERT_C(!name.Contains("ReadBlobMeta"), name);
+                }
+                UNIT_ASSERT_VALUES_EQUAL(items.size(), 2);
+                UNIT_ASSERT_VALUES_EQUAL(items[0].LogicalBlocksCount, 2);
+                UNIT_ASSERT_VALUES_EQUAL(items[1].LogicalBlocksCount, 0);
+                TCleanupQueue queue({});
+                UNIT_ASSERT(queue.Add(items));
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 2);
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueBytes(), 2 * blockSize);
+                for (const auto& item: items) {
+                    UNIT_ASSERT(queue.Remove(item));
+                }
+                UNIT_ASSERT_VALUES_EQUAL(queue.GetQueueUncompressedBlocks(), 0);
+            });
+    }
+
     Y_UNIT_TEST(ShouldStorePartitionMeta)
     {
         TTestExecutor executor;

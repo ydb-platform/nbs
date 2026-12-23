@@ -1370,7 +1370,8 @@ ui64 GetDiskBlockCount(const TPartitionState& state)
 {
     const ui64 mixedAndMergedBlocks =
         state.GetMixedBlocksCount() + state.GetMergedBlocksCount();
-    const ui64 queueBlocks = state.GetCleanupQueue().GetQueueBlocks();
+    const ui64 queueBlocks =
+        state.GetCleanupQueue().GetQueueUncompressedBlocks();
     Y_DEBUG_ABORT_UNLESS(mixedAndMergedBlocks >= queueBlocks);
 
     return mixedAndMergedBlocks < queueBlocks

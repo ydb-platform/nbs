@@ -169,6 +169,15 @@ message TCompactionMapAdditionalData
 
 ////////////////////////////////////////////////////////////////////////////////
 
+message TCleanupQueueAdditionalData
+{
+    // Zero for deletion markers. If absent, the reader derives the count
+    // from the blob size and block size.
+    optional uint32 LogicalBlocksCount = 1;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // Progress marker for checkpoint-aware cleanup.
 message TCleanupMilestone
 {

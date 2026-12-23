@@ -3,7 +3,6 @@
 #include "public.h"
 
 #include <cloud/blockstore/libs/storage/partition_common/model/barrier.h>
-
 #include <cloud/blockstore/libs/storage/protos/part.pb.h>
 
 #include <cloud/storage/core/libs/tablet/model/commit.h>
@@ -20,6 +19,7 @@ struct TCleanupQueueItem
     TPartialBlobId BlobId;
     ui64 CommitId = 0;
     NProto::TBlobMeta BlobMeta;
+    ui32 LogicalBlocksCount;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -31,16 +31,15 @@ private:
     struct TImpl;
     std::unique_ptr<TImpl> Impl;
 
-    const ui64 BlockSize;
     TVector<ui32> MixedChannels;
 
     ui64 QueueBytes = 0;
-    ui64 QueueBlocks = 0;
+    ui64 QueueUncompressedBlocks = 0;
     ui64 QueueMixedBytes = 0;
-    ui64 QueueMixedBlocks = 0;
+    ui64 QueueMixedUncompressedBlocks = 0;
 
 public:
-    explicit TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels);
+    explicit TCleanupQueue(TVector<ui32> mixedChannels);
     ~TCleanupQueue();
 
     //
@@ -77,10 +76,11 @@ public:
         size_t limit) const;
 
     ui64 GetQueueBytes() const;
-    ui64 GetQueueBlocks() const;
+    // Sum of logical data blocks, independent of blob compression.
+    ui64 GetQueueUncompressedBlocks() const;
     // Both bytes and blocks are classified by channel data kind.
     ui64 GetQueueMixedBytes() const;
-    ui64 GetQueueMixedBlocks() const;
+    ui64 GetQueueMixedUncompressedBlocks() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

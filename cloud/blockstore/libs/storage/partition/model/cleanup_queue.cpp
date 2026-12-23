@@ -3,6 +3,7 @@
 #include <util/generic/algorithm.h>
 #include <util/generic/set.h>
 
+#include <optional>
 #include <utility>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
@@ -34,22 +35,23 @@ struct TCleanupQueue::TImpl
         return result;
     }
 
-    bool Remove(const TCleanupQueueItem& item)
+    std::optional<ui32> Remove(const TCleanupQueueItem& item)
     {
         auto itBlob = BlobIds.find(item.BlobId);
         if (itBlob == BlobIds.end()) {
             Y_DEBUG_ABORT_UNLESS(!Items.contains(item));
-            return false;
+            return std::nullopt;
         }
 
         auto itItem = Items.find(item);
         if (itItem == Items.end()) {
-            return false;
+            return std::nullopt;
         }
 
+        const ui32 blocks = itItem->LogicalBlocksCount;
         BlobIds.erase(itBlob);
         Items.erase(itItem);
-        return true;
+        return blocks;
     }
 
     bool HasBlob(const TPartialBlobId& blobId) const
@@ -75,7 +77,8 @@ struct TCleanupQueue::TImpl
         auto it = Items.upper_bound(TCleanupQueueItem{
             .BlobId = fromBlobId,
             .CommitId = fromCommitId,
-            .BlobMeta = {}});
+            .BlobMeta = {},
+            .LogicalBlocksCount = 0});
 
         size_t result = 0;
         for (; it != Items.end() && result < limit; ++it) {
@@ -101,7 +104,8 @@ struct TCleanupQueue::TImpl
         auto it = Items.upper_bound(TCleanupQueueItem{
             .BlobId = fromBlobId,
             .CommitId = fromCommitId,
-            .BlobMeta = {}});
+            .BlobMeta = {},
+            .LogicalBlocksCount = 0});
 
         TVector<TCleanupQueueItem> result;
         for (; it != Items.end(); ++it) {
@@ -119,9 +123,8 @@ struct TCleanupQueue::TImpl
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCleanupQueue::TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels)
+TCleanupQueue::TCleanupQueue(TVector<ui32> mixedChannels)
     : Impl(new TImpl())
-    , BlockSize(blockSize)
     , MixedChannels(std::move(mixedChannels))
 {
     Sort(MixedChannels);
@@ -135,14 +138,14 @@ bool TCleanupQueue::Add(const TCleanupQueueItem& item)
     bool result = Impl->Add(item);
     if (result) {
         QueueBytes += item.BlobId.BlobSize();
-        QueueBlocks += item.BlobId.BlobSize() / BlockSize;
+        QueueUncompressedBlocks += item.LogicalBlocksCount;
         const bool isMixed = BinarySearch(
             MixedChannels.begin(),
             MixedChannels.end(),
             item.BlobId.Channel());
         if (isMixed) {
             QueueMixedBytes += item.BlobId.BlobSize();
-            QueueMixedBlocks += item.BlobId.BlobSize() / BlockSize;
+            QueueMixedUncompressedBlocks += item.LogicalBlocksCount;
         }
     }
     return result;
@@ -161,20 +164,20 @@ bool TCleanupQueue::Add(const TVector<TCleanupQueueItem>& items)
 
 bool TCleanupQueue::Remove(const TCleanupQueueItem& item)
 {
-    bool result = Impl->Remove(item);
-    if (result) {
+    const auto blocks = Impl->Remove(item);
+    if (blocks) {
         QueueBytes -= item.BlobId.BlobSize();
-        QueueBlocks -= item.BlobId.BlobSize() / BlockSize;
+        QueueUncompressedBlocks -= *blocks;
         const bool isMixed = BinarySearch(
             MixedChannels.begin(),
             MixedChannels.end(),
             item.BlobId.Channel());
         if (isMixed) {
             QueueMixedBytes -= item.BlobId.BlobSize();
-            QueueMixedBlocks -= item.BlobId.BlobSize() / BlockSize;
+            QueueMixedUncompressedBlocks -= *blocks;
         }
     }
-    return result;
+    return blocks.has_value();
 }
 
 bool TCleanupQueue::HasBlob(const TPartialBlobId& blobId) const
@@ -217,9 +220,9 @@ ui64 TCleanupQueue::GetQueueBytes() const
     return QueueBytes;
 }
 
-ui64 TCleanupQueue::GetQueueBlocks() const
+ui64 TCleanupQueue::GetQueueUncompressedBlocks() const
 {
-    return QueueBlocks;
+    return QueueUncompressedBlocks;
 }
 
 ui64 TCleanupQueue::GetQueueMixedBytes() const
@@ -227,9 +230,9 @@ ui64 TCleanupQueue::GetQueueMixedBytes() const
     return QueueMixedBytes;
 }
 
-ui64 TCleanupQueue::GetQueueMixedBlocks() const
+ui64 TCleanupQueue::GetQueueMixedUncompressedBlocks() const
 {
-    return QueueMixedBlocks;
+    return QueueMixedUncompressedBlocks;
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

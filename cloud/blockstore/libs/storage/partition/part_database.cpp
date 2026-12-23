@@ -2,9 +2,9 @@
 
 #include "part_schema.h"
 
-#include <util/generic/algorithm.h>
+#include <cloud/storage/core/libs/common/verify.h>
 
-#include <optional>
+#include <util/generic/algorithm.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -1446,13 +1446,16 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCheckpoints(
 template <typename TCounters>
 void TPartitionDatabaseImpl<TCounters>::WriteCleanupQueue(
     const TPartialBlobId& blobId,
-    ui64 commitId)
+    ui64 commitId,
+    ui32 logicalBlocksCount)
 {
     using TTable = TPartitionSchema::CleanupQueue;
 
+    NProto::TCleanupQueueAdditionalData additionalData;
+    additionalData.SetLogicalBlocksCount(logicalBlocksCount);
     Table<TTable>()
         .Key(commitId, blobId.CommitId(), blobId.UniqueId())
-        .Update();
+        .template Update<TTable::AdditionalData>(additionalData);
 }
 
 template <typename TCounters>
@@ -1469,6 +1472,8 @@ void TPartitionDatabaseImpl<TCounters>::DeleteCleanupQueue(
 
 template <typename TCounters>
 bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
+    ui64 tabletId,
+    ui32 blockSize,
     TVector<TCleanupQueueItem>& items)
 {
     using TTable = TPartitionSchema::CleanupQueue;
@@ -1486,7 +1491,39 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
             it.template GetValue<TTable::CommitId>(),
             it.template GetValue<TTable::BlobId>());
 
-        items.emplace_back(blobId, commitId);
+        const auto additionalData =
+            it.template GetValueOrDefault<TTable::AdditionalData>();
+        ui32 logicalBlocksCount;
+        if (additionalData.HasLogicalBlocksCount()) {
+            logicalBlocksCount = additionalData.GetLogicalBlocksCount();
+        } else {
+            // Deletion markers have size zero and contribute no blocks.
+            const ui32 blobSize = blobId.BlobSize();
+            STORAGE_VERIFY_C(
+                blockSize != 0,
+                TWellKnownEntityTypes::TABLET,
+                tabletId,
+                "Zero block size for cleanup queue row "
+                "without LogicalBlocksCount"
+                    << " blobId=" << blobId << " deletionCommitId=" << commitId
+                    << " blobSize=" << blobSize);
+            STORAGE_VERIFY_DEBUG_C(
+                blobSize % blockSize == 0,
+                TWellKnownEntityTypes::TABLET,
+                tabletId,
+                "Unaligned blob in cleanup queue row "
+                "without LogicalBlocksCount"
+                    << " blobId=" << blobId << " deletionCommitId=" << commitId
+                    << " blobSize=" << blobSize << " blockSize=" << blockSize);
+            logicalBlocksCount = blobSize / blockSize;
+        }
+
+        items.push_back({
+            .BlobId = blobId,
+            .CommitId = commitId,
+            .BlobMeta = {},
+            .LogicalBlocksCount = logicalBlocksCount,
+        });
 
         if (!it.Next()) {
             return false;   // not ready

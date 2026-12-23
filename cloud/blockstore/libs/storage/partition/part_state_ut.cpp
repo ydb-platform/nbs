@@ -257,11 +257,13 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
                 const TCleanupQueueItem mixed{
                     {1, 1, 5, 40 * DefaultBlockSize, 0, 0},
                     11,
-                    {}};
+                    {},
+                    40};
                 const TCleanupQueueItem merged{
                     {1, 2, 3, 20 * DefaultBlockSize, 0, 0},
                     12,
-                    {}};
+                    {},
+                    20};
                 UNIT_ASSERT(queue.Add(mixed));
                 UNIT_ASSERT(queue.Add(merged));
                 // Active mixed/total = (60 - 40) / (100 - 60) = 50%.
@@ -286,9 +288,9 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
 
                 // Fully queued data must not cause division by zero.
                 UNIT_ASSERT(queue.Add(
-                    {{1, 3, 5, 60 * DefaultBlockSize, 0, 0}, 13, {}}));
+                    {{1, 3, 5, 60 * DefaultBlockSize, 0, 0}, 13, {}, 60}));
                 UNIT_ASSERT(queue.Add(
-                    {{1, 4, 3, 40 * DefaultBlockSize, 0, 0}, 14, {}}));
+                    {{1, 4, 3, 40 * DefaultBlockSize, 0, 0}, 14, {}, 40}));
                 UNIT_ASSERT_VALUES_EQUAL(
                     useByteCounters ? 0 : 25,
                     percentage());
@@ -731,7 +733,7 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
 
         state.AddFreshBlob(1, TPartialBlobId(1, 0), 400_KB, TInstant::Zero());
         state.GetCompactionMap().Update(0, 10, 10, 10, 0, 0, false, false);
-        state.GetCleanupQueue().Add({{1, 1, 4, 4_MB, 0, 0}, 111, {}});
+        state.GetCleanupQueue().Add({{1, 1, 4, 4_MB, 0, 0}, 111, {}, 1024});
 
         const auto marginalBackpressure = state.CalculateCurrentBackpressure();
         UNIT_ASSERT_DOUBLES_EQUAL(
@@ -762,7 +764,7 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
             300 * 4_KB,
             TInstant::Zero());
         state.GetCompactionMap().Update(0, 30, 30, 30, 0, 0, false, false);
-        state.GetCleanupQueue().Add({{1, 2, 4, 4_MB, 0, 0}, 111, {}});
+        state.GetCleanupQueue().Add({{1, 2, 4, 4_MB, 0, 0}, 111, {}, 1024});
 
         const auto maxBackpressure = state.CalculateCurrentBackpressure();
         UNIT_ASSERT_DOUBLES_EQUAL(10, maxBackpressure.FreshIndexScore, 1e-5);
@@ -1072,21 +1074,25 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
     {
         auto state = MakeState(1000);
 
-        TCleanupQueueItem b1{{1, 1, 4, 4_MB, 0, 0}, 111, {}};
-        TCleanupQueueItem b2{{1, 2, 4, 4096, 0, 0}, 112, {}};
+        TCleanupQueueItem b1{{1, 1, 4, 12345, 0, 0}, 111, {}, 1024};
+        TCleanupQueueItem b2{{1, 2, 4, 4096, 0, 0}, 112, {}, 1};
 
         state.GetCleanupQueue().Add(b2);
         state.GetCleanupQueue().Add(b1);
 
         UNIT_ASSERT_VALUES_EQUAL(
             1025,
-            state.GetCleanupQueue().GetQueueBlocks());
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
 
         state.GetCleanupQueue().Remove(b1);
-        UNIT_ASSERT_VALUES_EQUAL(1, state.GetCleanupQueue().GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
 
         state.GetCleanupQueue().Remove(b2);
-        UNIT_ASSERT_VALUES_EQUAL(0, state.GetCleanupQueue().GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            state.GetCleanupQueue().GetQueueUncompressedBlocks());
     }
 
     Y_UNIT_TEST(ShouldCalculateNewlyZeroedBlocks)
@@ -1211,11 +1217,11 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
         auto addBlobs = [](TPartitionState& state)
         {
             state.GetCleanupQueue().Add(
-                {{1, 1, 4, 4_KB, 0, 0}, MakeCommitId(0, 10), {}});
+                {{1, 1, 4, 4_KB, 0, 0}, MakeCommitId(0, 10), {}, 1});
             state.GetCleanupQueue().Add(
-                {{1, 2, 4, 4_KB, 0, 0}, MakeCommitId(0, 20), {}});
+                {{1, 2, 4, 4_KB, 0, 0}, MakeCommitId(0, 20), {}, 1});
             state.GetCleanupQueue().Add(
-                {{1, 3, 4, 4_KB, 0, 0}, MakeCommitId(0, 30), {}});
+                {{1, 3, 4, 4_KB, 0, 0}, MakeCommitId(0, 30), {}, 1});
         };
 
         auto enabled = MakeState(
@@ -1278,7 +1284,8 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
 
             TVector<TCleanupQueueItem> items;
             for (ui32 i = 1; i <= 3; ++i) {
-                items.push_back({{1, i, 4, 4_KB, 0, 0}, deletionCommitId, {}});
+                items.push_back(
+                    {{1, i, 4, 4_KB, 0, 0}, deletionCommitId, {}, 1});
                 state.GetCleanupQueue().Add(items.back());
             }
 

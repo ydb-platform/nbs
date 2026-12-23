@@ -437,9 +437,18 @@ private:
         if (IsBlockMaskFull(blockMask, MaxBlocksInBlob)) {
             // blob already could be garbage, but we should keep it
             // as there could be active readers (or even checkpoint)
-            db.WriteCleanupQueue(blob.BlobId, DeletionCommitId);
-            State.GetCleanupQueue().Add(
-                {blob.BlobId, DeletionCommitId, blobMeta});
+            const ui32 logicalBlocksCount =
+                IsDeletionMarker(blob.BlobId) ? 0 : blob.Blocks.size();
+            db.WriteCleanupQueue(
+                blob.BlobId,
+                DeletionCommitId,
+                logicalBlocksCount);
+            State.GetCleanupQueue().Add({
+                .BlobId = blob.BlobId,
+                .CommitId = DeletionCommitId,
+                .BlobMeta = blobMeta,
+                .LogicalBlocksCount = logicalBlocksCount,
+            });
         }
 
         // move blocks from FreshBlocks to MixedBlocks
@@ -800,8 +809,26 @@ private:
                     blobMeta = kv.second.RecreatedBlobMeta.GetRef();
                 }
 
-                bool inserted = State.GetCleanupQueue().Add(
-                    {kv.first, DeletionCommitId, std::move(blobMeta)});
+                ui32 logicalBlocksCount = 0;
+                if (!IsDeletionMarker(kv.first)) {
+                    if (kv.second.MergedBlobsSpecificInfo) {
+                        const auto& info = *kv.second.MergedBlobsSpecificInfo;
+                        logicalBlocksCount =
+                            info.BlockRange.Size() - info.SkippedBlocksCount;
+                    } else {
+                        // Mixed blobs are not compressed. Recreated mixed
+                        // metadata may contain only the remaining blocks.
+                        logicalBlocksCount =
+                            kv.first.BlobSize() / State.GetBlockSize();
+                    }
+                }
+
+                bool inserted = State.GetCleanupQueue().Add({
+                    .BlobId = kv.first,
+                    .CommitId = DeletionCommitId,
+                    .BlobMeta = std::move(blobMeta),
+                    .LogicalBlocksCount = logicalBlocksCount,
+                });
 
                 STORAGE_VERIFY_DEBUG_C(
                     inserted,
@@ -809,7 +836,10 @@ private:
                     TabletId,
                     "Cleanup queue: blob already in cleanup queue");
                 if (inserted) {
-                    db.WriteCleanupQueue(kv.first, DeletionCommitId);
+                    db.WriteCleanupQueue(
+                        kv.first,
+                        DeletionCommitId,
+                        logicalBlocksCount);
                 }
             }
         }

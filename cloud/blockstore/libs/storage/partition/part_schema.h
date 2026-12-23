@@ -271,12 +271,15 @@ struct TPartitionSchema
         {
         };
 
+        struct AdditionalData
+            : public Column<4, NKikimr::NScheme::NTypeIds::String>
+        {
+            using Type = NProto::TCleanupQueueAdditionalData;
+        };
+
         using TKey = TableKey<DeletionCommitId, CommitId, BlobId>;
-        using TColumns = TableColumns<
-            DeletionCommitId,
-            CommitId,
-            BlobId
-        >;
+        using TColumns =
+            TableColumns<DeletionCommitId, CommitId, BlobId, AdditionalData>;
 
         using StoragePolicy = TStoragePolicy<IndexChannel>;
     };
