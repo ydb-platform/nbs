@@ -26,9 +26,9 @@ namespace NCloud::NFileStore::NStorage {
 // IndexTabletProxy has started for the tablet, and
 // through IndexTabletProxy if there is no such connection.
 //
-// The storage service owns the client and keeps it up to date. The actors that
+// The storage service owns the sender and keeps it up to date. The actors that
 // the service starts use it by reference.
-class TTabletClient
+class TTabletMultiTransportSender
 {
 public:
     struct TRdmaConnection

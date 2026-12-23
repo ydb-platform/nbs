@@ -13,7 +13,7 @@
 #include <cloud/filestore/libs/storage/core/blob_id.h>
 #include <cloud/filestore/libs/storage/core/compressed_blob_read.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
-#include <cloud/filestore/libs/storage/core/tablet_client.h>
+#include <cloud/filestore/libs/storage/core/tablet_multi_transport_sender.h>
 #include <cloud/filestore/libs/storage/model/block_buffer.h>
 #include <cloud/filestore/libs/storage/tablet/model/sparse_segment.h>
 
@@ -89,7 +89,7 @@ struct TReadRequestContext
     // supported over direct tablet RDMA.
     const bool ExternalReadDataPayload;
 
-    const TTabletClient& TabletClient;
+    const TTabletMultiTransportSender& TabletSender;
 
     TReadRequestContext(
         NProto::TReadDataRequest readRequest,
@@ -110,7 +110,7 @@ struct TReadRequestContext
         bool useCustomReadDataResponseParser,
         bool zeroCopyReadEnabled,
         bool externalReadDataPayload,
-        const TTabletClient& tabletClient)
+        const TTabletMultiTransportSender& tabletSender)
         : ReadRequest(std::move(readRequest))
         , LogTag(std::move(logTag))
         , BlockSize(blockSize)
@@ -129,7 +129,7 @@ struct TReadRequestContext
         , UseCustomReadDataResponseParser(useCustomReadDataResponseParser)
         , ZeroCopyReadEnabled(zeroCopyReadEnabled)
         , ExternalReadDataPayload(externalReadDataPayload)
-        , TabletClient(tabletClient)
+        , TabletSender(tabletSender)
     {}
 };
 
@@ -446,7 +446,7 @@ void TReadDataActor::DescribeData(const TActorContext& ctx)
     const ui64 maxResponseBytes =
         length + length / DataToMetadataRatio + MaxRdmaResponseHeaderBytes;
 
-    state.RequestContext.TabletClient.Send<TEvIndexTablet::TDescribeDataMethod>(
+    state.RequestContext.TabletSender.Send<TEvIndexTablet::TDescribeDataMethod>(
         ctx,
         std::move(request),
         GetCookie(RequestGeneration, 0),
@@ -1055,7 +1055,7 @@ void TReadDataActor::ReadData(
         return;
     }
 
-    state.RequestContext.TabletClient.Send<TEvService::TReadDataMethod>(
+    state.RequestContext.TabletSender.Send<TEvService::TReadDataMethod>(
         ctx,
         std::move(request),
         GetCookie(RequestGeneration, 0),
@@ -1602,7 +1602,7 @@ void TStorageServiceActor::HandleReadData(
             !filestore.GetFeatures().GetExternalReadDataPayload(),
         zeroCopyReadEnabled,
         filestore.GetFeatures().GetExternalReadDataPayload(),
-        TabletClient);
+        TabletSender);
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {
         auto request = std::make_unique<TEvStartReadData>(std::move(context));

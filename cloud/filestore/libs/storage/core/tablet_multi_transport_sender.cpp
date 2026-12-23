@@ -1,10 +1,10 @@
-#include "tablet_client.h"
+#include "tablet_multi_transport_sender.h"
 
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TTabletClient::UpdateRdmaConnection(
+void TTabletMultiTransportSender::UpdateRdmaConnection(
     const TString& fileSystemId,
     NCloud::NStorage::NRdma::IClientEndpointPtr endpoint,
     ui64 fileSystemEventSourceId)
@@ -35,12 +35,13 @@ void TTabletClient::UpdateRdmaConnection(
     }
 }
 
-size_t TTabletClient::GetShardIndex(const TString& fileSystemId)
+size_t TTabletMultiTransportSender::GetShardIndex(const TString& fileSystemId)
 {
     return THash<TString>()(fileSystemId) % ShardCount;
 }
 
-TTabletClient::TRdmaConnection TTabletClient::FindRdmaConnection(
+TTabletMultiTransportSender::TRdmaConnection
+TTabletMultiTransportSender::FindRdmaConnection(
     const TString& fileSystemId) const
 {
     if (!RdmaConnectionCount.load(std::memory_order_relaxed)) {

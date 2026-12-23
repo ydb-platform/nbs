@@ -30,7 +30,7 @@ private:
     const TRequestInfoPtr RequestInfo;
     NProto::TGetNodeAttrRequest GetNodeAttrRequest;
 
-    const TTabletClient& TabletClient;
+    const TTabletMultiTransportSender& TabletSender;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -52,7 +52,7 @@ public:
     TGetNodeAttrActor(
         TRequestInfoPtr requestInfo,
         NProto::TGetNodeAttrRequest getNodeAttrRequest,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         ITraceSerializerPtr traceSerializer,
@@ -100,7 +100,7 @@ private:
 TGetNodeAttrActor::TGetNodeAttrActor(
         TRequestInfoPtr requestInfo,
         NProto::TGetNodeAttrRequest getNodeAttrRequest,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         ITraceSerializerPtr traceSerializer,
@@ -108,7 +108,7 @@ TGetNodeAttrActor::TGetNodeAttrActor(
         TDuration shardPhaseDelay)
     : RequestInfo(std::move(requestInfo))
     , GetNodeAttrRequest(std::move(getNodeAttrRequest))
-    , TabletClient(tabletClient)
+    , TabletSender(tabletSender)
     , LogTag(GetNodeAttrRequest.GetFileSystemId())
     , RequestStats(std::move(requestStats))
     , ProfileLog(std::move(profileLog))
@@ -146,7 +146,7 @@ void TGetNodeAttrActor::GetNodeAttrInLeader(const TActorContext& ctx)
         *request->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         request->CallContext->LWOrbit);
 
-    TabletClient.Send<TEvService::TGetNodeAttrMethod>(
+    TabletSender.Send<TEvService::TGetNodeAttrMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -180,7 +180,7 @@ void TGetNodeAttrActor::GetNodeAttrInShard(const TActorContext& ctx)
         *request->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         request->CallContext->LWOrbit);
 
-    TabletClient.Send<TEvService::TGetNodeAttrMethod>(
+    TabletSender.Send<TEvService::TGetNodeAttrMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -300,7 +300,7 @@ void TGetNodeAttrActor::CheckNodeRefInLeader(const TActorContext& ctx)
     request->Record = GetNodeAttrRequest;
     request->CallContext = RequestInfo->CallContext;
 
-    TabletClient.Send<TEvService::TGetNodeAttrMethod>(
+    TabletSender.Send<TEvService::TGetNodeAttrMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -526,7 +526,7 @@ void TStorageServiceActor::HandleGetNodeAttr(
     auto actor = std::make_unique<TGetNodeAttrActor>(
         std::move(requestInfo),
         std::move(msg->Record),
-        TabletClient,
+        TabletSender,
         session->RequestStats,
         ProfileLog,
         TraceSerializer,

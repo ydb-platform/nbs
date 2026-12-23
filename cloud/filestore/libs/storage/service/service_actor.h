@@ -13,7 +13,7 @@
 #include <cloud/filestore/libs/storage/api/service.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
-#include <cloud/filestore/libs/storage/core/tablet_client.h>
+#include <cloud/filestore/libs/storage/core/tablet_multi_transport_sender.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 
 #include <cloud/storage/core/libs/diagnostics/public.h>
@@ -80,7 +80,7 @@ private:
     TReadDataActorPool ReadDataActorPool;
     TWriteDataActorPool WriteDataActorPool;
 
-    TTabletClient TabletClient;
+    TTabletMultiTransportSender TabletSender;
 
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 

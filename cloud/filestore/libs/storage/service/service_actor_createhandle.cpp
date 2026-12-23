@@ -24,7 +24,7 @@ private:
     const TRequestInfoPtr RequestInfo;
     NProto::TCreateHandleRequest CreateHandleRequest;
 
-    const TTabletClient& TabletClient;
+    const TTabletMultiTransportSender& TabletSender;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -43,7 +43,7 @@ public:
     TCreateHandleActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateHandleRequest createHandleRequest,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
@@ -81,14 +81,14 @@ private:
 TCreateHandleActor::TCreateHandleActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateHandleRequest createHandleRequest,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
         TDuration shardPhaseDelay)
     : RequestInfo(std::move(requestInfo))
     , CreateHandleRequest(std::move(createHandleRequest))
-    , TabletClient(tabletClient)
+    , TabletSender(tabletSender)
     , LogTag(std::move(logTag))
     , RequestStats(std::move(requestStats))
     , ProfileLog(std::move(profileLog))
@@ -116,7 +116,7 @@ void TCreateHandleActor::CreateHandleInLeader(const TActorContext& ctx)
     auto request = std::make_unique<TEvService::TEvCreateHandleRequest>();
     request->Record = CreateHandleRequest;
 
-    TabletClient.Send<TEvService::TCreateHandleMethod>(
+    TabletSender.Send<TEvService::TCreateHandleMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -159,7 +159,7 @@ void TCreateHandleActor::CreateHandleInShard(const TActorContext& ctx)
         headers.SetRequestId(Max<ui64>() - headers.GetRequestId());
     }
 
-    TabletClient.Send<TEvService::TCreateHandleMethod>(
+    TabletSender.Send<TEvService::TCreateHandleMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -371,7 +371,7 @@ void TStorageServiceActor::HandleCreateHandle(
     auto actor = std::make_unique<TCreateHandleActor>(
         std::move(requestInfo),
         std::move(msg->Record),
-        TabletClient,
+        TabletSender,
         filestore.GetFileSystemId(),
         session->RequestStats,
         ProfileLog,

@@ -31,7 +31,7 @@ private:
     const TString ShardId;
     const TString ShardNodeName;
 
-    const TTabletClient& TabletClient;
+    const TTabletMultiTransportSender& TabletSender;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -50,7 +50,7 @@ public:
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IProfileLogPtr profileLog);
 
@@ -96,14 +96,14 @@ TLinkActor::TLinkActor(
         TRequestInfoPtr requestInfo,
         NProto::TCreateNodeRequest createNodeRequest,
         TString shardId,
-        const TTabletClient& tabletClient,
+        const TTabletMultiTransportSender& tabletSender,
         TString logTag,
         IProfileLogPtr profileLog)
     : RequestInfo(std::move(requestInfo))
     , CreateNodeRequest(std::move(createNodeRequest))
     , ShardId(std::move(shardId))
     , ShardNodeName(CreateGuidAsString())
-    , TabletClient(tabletClient)
+    , TabletSender(tabletSender)
     , LogTag(std::move(logTag))
     , ProfileLog(std::move(profileLog))
 {}
@@ -137,7 +137,7 @@ void TLinkActor::CreateNodeInShard(const TActorContext& ctx)
         CreateNodeRequest.GetLink().GetTargetNode(),
         ShardId.c_str());
 
-    TabletClient.Send<TEvService::TCreateNodeMethod>(
+    TabletSender.Send<TEvService::TCreateNodeMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -195,7 +195,7 @@ void TLinkActor::HandleShardResponse(
 
     request->Record.CopyFrom(CreateNodeRequest);
 
-    TabletClient.Send<TEvService::TCreateNodeMethod>(
+    TabletSender.Send<TEvService::TCreateNodeMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -275,7 +275,7 @@ void TLinkActor::UndoShardLink(const TActorContext& ctx)
     request->Record.SetNodeId(RootNodeId);
     request->Record.SetName(ShardNodeName);
 
-    TabletClient.Send<TEvService::TUnlinkNodeMethod>(
+    TabletSender.Send<TEvService::TUnlinkNodeMethod>(
         ctx,
         std::move(request),
         0 /* cookie */,
@@ -535,7 +535,7 @@ void TStorageServiceActor::HandleCreateNode(
                 std::move(requestInfo),
                 std::move(msg->Record),
                 shardId,
-                TabletClient,
+                TabletSender,
                 filestore.GetFileSystemId(),
                 ProfileLog);
 

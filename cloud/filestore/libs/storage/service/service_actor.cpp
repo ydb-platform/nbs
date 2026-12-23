@@ -281,7 +281,7 @@ void TStorageServiceActor::HandleUpdateRdmaConnection(
         msg->FileSystemId.c_str(),
         msg->Endpoint ? "set" : "removed");
 
-    TabletClient.UpdateRdmaConnection(
+    TabletSender.UpdateRdmaConnection(
         msg->FileSystemId,
         msg->Endpoint,
         msg->FileSystemEventSourceId);

@@ -220,7 +220,7 @@ void TStorageServiceActor::ForwardRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
 
-    TabletClient.Send<TMethod>(
+    TabletSender.Send<TMethod>(
         ctx,
         std::unique_ptr<typename TMethod::TRequest>(ev->Release().Release()),
         cookie,
@@ -349,7 +349,7 @@ void TStorageServiceActor::ForwardRequestToShard(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
 
-    TabletClient.Send<TMethod>(
+    TabletSender.Send<TMethod>(
         ctx,
         std::unique_ptr<typename TMethod::TRequest>(ev->Release().Release()),
         cookie,
