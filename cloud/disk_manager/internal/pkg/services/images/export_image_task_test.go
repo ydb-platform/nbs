@@ -291,7 +291,6 @@ func TestImageExportRegistrationRequiresConfig(t *testing.T) {
 		err := RegisterForExecution(
 			context.Background(),
 			&service_config.ImagesConfig{},
-			nil, // disabledZones
 			registry,
 			scheduler,
 			nil, // storage

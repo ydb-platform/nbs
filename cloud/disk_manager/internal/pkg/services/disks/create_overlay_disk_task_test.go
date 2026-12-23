@@ -293,7 +293,7 @@ func TestCancelCreateOverlayDiskTask(t *testing.T) {
 	scheduler := tasks_mocks.NewSchedulerMock()
 	poolService := pools_mocks.NewServiceMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	request := &protos.CreateOverlayDiskRequest{
@@ -333,8 +333,8 @@ func TestCancelCreateOverlayDiskTask(t *testing.T) {
 	}, nil)
 	storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil)
 
-	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
-	nbsClient.On("Delete", ctx, "disk").Return(nil)
+	nbsFactory.On("GetDeleter", ctx, "zone").Return(nbsDeleter, nil)
+	nbsDeleter.On("Delete", ctx, "disk").Return(nil)
 
 	poolService.On(
 		"ReleaseBaseDisk",
@@ -348,7 +348,7 @@ func TestCancelCreateOverlayDiskTask(t *testing.T) {
 	scheduler.On("WaitTask", ctx, execCtx, "release").Return(nil, nil)
 
 	err := task.Cancel(ctx, execCtx)
-	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsClient, execCtx)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, poolService, nbsFactory, nbsDeleter, execCtx)
 	require.NoError(t, err)
 }
 

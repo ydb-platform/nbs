@@ -16,6 +16,7 @@ import (
 	pools_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/mocks"
 	pools_storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
@@ -172,6 +173,7 @@ func TestMigrateDiskTaskFinishesWithLockOwnerID(t *testing.T) {
 			scheduler := tasks_mocks.NewSchedulerMock()
 			nbsFactory := nbs_mocks.NewFactoryMock()
 			source := nbs_mocks.NewClientMock()
+			sourceDeleter := nbs_mocks.NewDeleterMock()
 			target := nbs_mocks.NewClientMock()
 			exec := tasks_mocks.NewExecutionContextMock()
 			exec.On("GetTaskID").Return("migration-task")
@@ -202,10 +204,10 @@ func TestMigrateDiskTaskFinishesWithLockOwnerID(t *testing.T) {
 				"target-cell",
 			).Return(target, nil).Twice()
 			nbsFactory.On(
-				"GetClient",
+				"GetDeleter",
 				ctx,
 				"source-cell",
-			).Return(source, nil).Once()
+			).Return(sourceDeleter, nil).Once()
 			target.On(
 				"FinishFillDisk",
 				ctx,
@@ -215,7 +217,7 @@ func TestMigrateDiskTaskFinishesWithLockOwnerID(t *testing.T) {
 			).Run(func(args mock.Arguments) {
 				require.NoError(t, args.Get(1).(func() error)())
 			}).Return(nil).Once()
-			source.On("Delete", ctx, "disk").Return(nil).Once()
+			sourceDeleter.On("Delete", ctx, "disk").Return(nil).Once()
 			target.On(
 				"ModifyTags",
 				ctx,
@@ -318,9 +320,52 @@ func TestMigrateDiskTaskFinishesWithLockOwnerID(t *testing.T) {
 				scheduler,
 				nbsFactory,
 				source,
+				sourceDeleter,
 				target,
 				exec,
 			)
 		})
 	}
+}
+
+// Migration into a disabled zone fails before anything is reserved for the
+// disk. With a pool configured in the destination zone the task would
+// otherwise wait for a base disk that is never going to be created.
+func TestMigrateDiskTaskToDisabledZone(t *testing.T) {
+	ctx := newContext()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	poolService := pools_mocks.NewServiceMock()
+	resourceStorage := storage_mocks.NewStorageMock()
+	poolStorage := pools_storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	execCtx := newExecutionContextMock()
+
+	nbsFactory.On("GetMultiZoneClient", "zone", "other").
+		Return(nil, zones.NewZoneError("other", zones.Disabled)).Once()
+
+	task := &migrateDiskTask{
+		scheduler:       scheduler,
+		poolService:     poolService,
+		resourceStorage: resourceStorage,
+		poolStorage:     poolStorage,
+		nbsFactory:      nbsFactory,
+		request: &protos.MigrateDiskRequest{
+			Disk:      &types.Disk{ZoneId: "zone", DiskId: "disk"},
+			DstZoneId: "other",
+		},
+		state: &protos.MigrateDiskTaskState{},
+	}
+
+	err := task.Run(ctx, execCtx)
+	require.True(t, zones.IsDisabledError(err), "%v", err)
+	require.Zero(t, task.state.FillGeneration)
+	require.Nil(t, task.state.RelocateInfo)
+	mock.AssertExpectationsForObjects(
+		t,
+		scheduler,
+		poolService,
+		resourceStorage,
+		poolStorage,
+		nbsFactory,
+	)
 }

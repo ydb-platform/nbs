@@ -224,7 +224,17 @@ func (t *migrateDiskTask) start(
 
 	t.logInfo(ctx, execCtx, "starting")
 
-	err := t.ensureNonLocalDisk(ctx)
+	// Fails right away, if one of the zones is not available: nothing is
+	// reserved for the disk in the destination zone yet.
+	multiZoneClient, err := t.nbsFactory.GetMultiZoneClient(
+		t.request.Disk.ZoneId,
+		t.request.DstZoneId,
+	)
+	if err != nil {
+		return err
+	}
+
+	err = t.ensureNonLocalDisk(ctx)
 	if err != nil {
 		return err
 	}
@@ -284,14 +294,6 @@ func (t *migrateDiskTask) start(
 	}
 
 	if !t.state.IsDiskCloned {
-		multiZoneClient, err := t.nbsFactory.GetMultiZoneClient(
-			t.request.Disk.ZoneId,
-			t.request.DstZoneId,
-		)
-		if err != nil {
-			return err
-		}
-
 		err = multiZoneClient.Clone(
 			ctx,
 			t.request.Disk.DiskId,
@@ -384,13 +386,13 @@ func (t *migrateDiskTask) deleteDstDisk(
 
 	t.logInfo(ctx, execCtx, "delete dst disk")
 
-	dstZoneClient, err := t.nbsFactory.GetClient(ctx, t.request.DstZoneId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.DstZoneId)
 	if err != nil {
 		return err
 	}
 
 	if t.state.FillGeneration > 0 {
-		err := dstZoneClient.DeleteWithFillGeneration(
+		err := deleter.DeleteWithFillGeneration(
 			ctx,
 			t.request.Disk.DiskId,
 			t.state.FillGeneration,
@@ -544,12 +546,12 @@ func (t *migrateDiskTask) finishMigration(
 		logging.Info(ctx, "Overlay disk rebased for RebaseInfo %+v", rebaseInfo)
 	}
 
-	srcZoneClient, err := t.nbsFactory.GetClient(ctx, t.request.Disk.ZoneId)
+	deleter, err := t.nbsFactory.GetDeleter(ctx, t.request.Disk.ZoneId)
 	if err != nil {
 		return err
 	}
 
-	err = srcZoneClient.Delete(ctx, t.request.Disk.DiskId)
+	err = deleter.Delete(ctx, t.request.Disk.DiskId)
 	if err != nil {
 		return err
 	}

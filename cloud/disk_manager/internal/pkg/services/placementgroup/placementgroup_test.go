@@ -2,24 +2,23 @@ package placementgroup
 
 import (
 	"context"
-	"github.com/stretchr/testify/assert"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
-	placement_group_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/config"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
-	"github.com/ydb-platform/nbs/cloud/tasks"
-	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells"
+	cells_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/config"
 	cells_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
 
@@ -58,11 +57,10 @@ func TestAlterPlacementGroupMembershipUsesStoredCell(t *testing.T) {
 			ID:     "pg-1",
 			ZoneID: "zone-a-shard1",
 		}, nil,
-	).Once()
-
-	cellSelector.On("ResolveCells", "zone-a").Return(
-		[]string{"zone-a", "zone-a-shard1"}, nil,
 	)
+
+	cellSelector.On("ZoneContainsCell", "zone-a", "zone-a-shard1").
+		Return(true)
 
 	nbsFactory.On("GetClient", ctx, "zone-a-shard1").Return(nbsClient, nil)
 
@@ -103,7 +101,7 @@ func TestAlterPlacementGroupMembershipFallsBackToRequestZone(t *testing.T) {
 
 	storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(
 		(*resources.PlacementGroupMeta)(nil), nil,
-	).Twice()
+	)
 
 	nbsFactory.On("GetClient", ctx, "zone-a").Return(nbsClient, nil)
 
@@ -122,6 +120,47 @@ func TestAlterPlacementGroupMembershipFallsBackToRequestZone(t *testing.T) {
 	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsClient)
 }
 
+// Removal of disks from a placement group is a deletion: it is made with the
+// deleter of the cell and does not need its client.
+func TestAlterPlacementGroupMembershipRemovesDisksWithDeleter(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	deleter := nbs_mocks.NewDeleterMock()
+	cellSelector := cells_mocks.NewCellSelectorMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	task := &alterPlacementGroupMembershipTask{
+		storage:      storage,
+		nbsFactory:   nbsFactory,
+		cellSelector: cellSelector,
+		request: &protos.AlterPlacementGroupMembershipRequest{
+			ZoneId:                  "zone-a",
+			GroupId:                 "pg-1",
+			PlacementPartitionIndex: 2,
+			DisksToRemove:           []string{"disk-1"},
+		},
+		state: &protos.AlterPlacementGroupMembershipTaskState{},
+	}
+
+	storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(
+		(*resources.PlacementGroupMeta)(nil), nil,
+	)
+	nbsFactory.On("GetDeleter", ctx, "zone-a").Return(deleter, nil)
+	deleter.On(
+		"RemoveDisksFromPlacementGroup",
+		ctx,
+		mock.AnythingOfType("func() error"),
+		"pg-1",
+		uint32(2),
+		[]string{"disk-1"},
+	).Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	require.NoError(t, err)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, deleter)
+}
+
 func TestAlterPlacementGroupMembershipZoneMismatch(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
@@ -129,10 +168,9 @@ func TestAlterPlacementGroupMembershipZoneMismatch(t *testing.T) {
 	execCtx := tasks_mocks.NewExecutionContextMock()
 
 	task := &alterPlacementGroupMembershipTask{
-		storage:       storage,
-		nbsFactory:    nbs_mocks.NewFactoryMock(),
-		cellSelector:  cellSelector,
-		disabledZones: common.NewDisabledZones([]string{"zone-c"}),
+		storage:      storage,
+		nbsFactory:   nbs_mocks.NewFactoryMock(),
+		cellSelector: cellSelector,
 		request: &protos.AlterPlacementGroupMembershipRequest{
 			ZoneId:     "zone-b",
 			GroupId:    "pg-1",
@@ -148,9 +186,9 @@ func TestAlterPlacementGroupMembershipZoneMismatch(t *testing.T) {
 		}, nil,
 	)
 
-	cellSelector.On("ResolveCells", "zone-b").Return(
-		[]string{"zone-b"}, nil,
-	)
+	cellSelector.On("ZoneContainsCell", "zone-b", "zone-a-shard1").
+		Return(false)
+	cellSelector.On("IsCellDisabled", "zone-a-shard1").Return(false)
 
 	err := task.Run(ctx, execCtx)
 	require.Error(t, err)
@@ -210,7 +248,7 @@ func TestDeletePlacementGroupEmptyZoneIDFallback(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
 	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
+	nbsDeleter := nbs_mocks.NewDeleterMock()
 	execCtx := newExecutionContextMock()
 
 	task := &deletePlacementGroupTask{
@@ -232,7 +270,7 @@ func TestDeletePlacementGroupEmptyZoneIDFallback(t *testing.T) {
 		}, nil,
 	)
 
-	nbsFactory.On("GetClient", ctx, "zone-a").Return(nbsClient, nil)
+	nbsFactory.On("GetDeleter", ctx, "zone-a").Return(nbsDeleter, nil)
 
 	storage.On("DeletePlacementGroup", ctx, "pg-1", "toplevel_task_id",
 		mock.AnythingOfType("time.Time"),
@@ -240,7 +278,7 @@ func TestDeletePlacementGroupEmptyZoneIDFallback(t *testing.T) {
 		ID: "pg-1",
 	}, nil)
 
-	nbsClient.On("DeletePlacementGroup", ctx, "pg-1").Return(nil)
+	nbsDeleter.On("DeletePlacementGroup", ctx, "pg-1").Return(nil)
 
 	storage.On("PlacementGroupDeleted", ctx, "pg-1",
 		mock.AnythingOfType("time.Time"),
@@ -248,7 +286,7 @@ func TestDeletePlacementGroupEmptyZoneIDFallback(t *testing.T) {
 
 	err := task.Run(ctx, execCtx)
 	require.NoError(t, err)
-	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsClient)
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory, nbsDeleter)
 }
 
 func TestDeletePlacementGroupZoneMismatch(t *testing.T) {
@@ -275,9 +313,9 @@ func TestDeletePlacementGroupZoneMismatch(t *testing.T) {
 		}, nil,
 	)
 
-	cellSelector.On("ResolveCells", "zone-b").Return(
-		[]string{"zone-b"}, nil,
-	)
+	cellSelector.On("ZoneContainsCell", "zone-b", "zone-a-shard1").
+		Return(false)
+	cellSelector.On("IsCellDisabled", "zone-a-shard1").Return(false)
 
 	err := task.Run(ctx, execCtx)
 	require.Error(t, err)
@@ -361,9 +399,9 @@ func TestDescribePlacementGroupZoneMismatch(t *testing.T) {
 		}, nil,
 	)
 
-	cellSelector.On("ResolveCells", "zone-b").Return(
-		[]string{"zone-b"}, nil,
-	)
+	cellSelector.On("ZoneContainsCell", "zone-b", "zone-a-shard1").
+		Return(false)
+	cellSelector.On("IsCellDisabled", "zone-a-shard1").Return(false)
 
 	_, err := svc.DescribePlacementGroup(ctx, &disk_manager.DescribePlacementGroupRequest{
 		GroupId: &disk_manager.GroupId{
@@ -396,9 +434,8 @@ func TestDescribePlacementGroupUsesStoredCell(t *testing.T) {
 		}, nil,
 	)
 
-	cellSelector.On("ResolveCells", "zone-a").Return(
-		[]string{"zone-a", "zone-a-shard1"}, nil,
-	)
+	cellSelector.On("ZoneContainsCell", "zone-a", "zone-a-shard1").
+		Return(true)
 
 	nbsFactory.On("GetClient", ctx, "zone-a-shard1").Return(nbsClient, nil)
 
@@ -485,163 +522,157 @@ func TestListPlacementGroupsSingleCell(t *testing.T) {
 	mock.AssertExpectationsForObjects(t, nbsFactory, cellSelector, nbsClient)
 }
 
-////////////////////////////////////////////////////////////////////////////////
+// Placement groups of a disabled cell are gone together with it, so the list
+// of a zone is made of its other cells.
+func TestListPlacementGroupsSkipsDisabledCell(t *testing.T) {
+	ctx := context.Background()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	cellSelector := cells_mocks.NewCellSelectorMock()
+	nbsClient := nbs_mocks.NewClientMock()
 
-func TestAlterPlacementGroupMembershipRunDisabledZones(t *testing.T) {
+	svc := &service{
+		nbsFactory:      nbsFactory,
+		resourceStorage: storage_mocks.NewStorageMock(),
+		cellSelector:    cellSelector,
+	}
+
+	cellSelector.On("ResolveCells", "zone-a").Return(
+		[]string{"zone-a", "zone-a-shard1"}, nil,
+	)
+	nbsFactory.On("GetClient", ctx, "zone-a").Return(nbsClient, nil)
+	nbsFactory.On("GetClient", ctx, "zone-a-shard1").
+		Return(nil, zones.NewZoneError("zone-a-shard1", zones.Disabled))
+	nbsClient.On("ListPlacementGroups", ctx).Return([]string{"pg-1"}, nil)
+
+	resp, err := svc.ListPlacementGroups(ctx, &disk_manager.ListPlacementGroupsRequest{
+		ZoneId: "zone-a",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"pg-1"}, resp.GroupIds)
+	mock.AssertExpectationsForObjects(t, nbsFactory, cellSelector, nbsClient)
+}
+
+// The placement group of a disabled cell is deleted with the deleter of the
+// cell, even if the cell is already removed from the cells config.
+func TestDeletePlacementGroupInDisabledCell(t *testing.T) {
 	testCases := []struct {
-		name              string
-		metadata          *resources.PlacementGroupMeta
-		disabledZones     []string
-		metadataReadError error
-		zoneDisabled      bool
-		removalOnly       bool
+		name      string
+		reqZoneID string
+		cellID    string
 	}{
-		// Reject the disabled stored cell before resolving cells or calling NBS.
 		{
-			name:          "disabled stored cell",
-			metadata:      &resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-a-shard1"},
-			disabledZones: []string{"zone-a-shard1"},
-			zoneDisabled:  true,
-		},
-
-		// With no metadata, reject the disabled zone from the request.
-		{
-			name:          "missing metadata uses disabled request zone",
-			disabledZones: []string{"zone-a"},
-			zoneDisabled:  true,
-		},
-
-		// Use the enabled stored cell even when the original request zone is disabled.
-		{
-			name:          "enabled stored cell in disabled request zone",
-			metadata:      &resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-a-shard1"},
-			disabledZones: []string{"zone-a"},
-		},
-
-		// Preserve a metadata lookup failure instead of falling back to the request zone.
-		{
-			name:              "metadata read fails",
-			disabledZones:     []string{"zone-a"},
-			metadataReadError: assert.AnError,
+			name:      "zone without cells that is absent from the config",
+			reqZoneID: "zone-b",
+			cellID:    "zone-b",
 		},
 		{
-			name:          "removal skips disabled stored cell",
-			metadata:      &resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-a-shard1"},
-			disabledZones: []string{"zone-a-shard1"},
-			zoneDisabled:  true,
-			removalOnly:   true,
-		},
-		{
-			name:          "removal without metadata skips disabled request zone",
-			disabledZones: []string{"zone-a"},
-			zoneDisabled:  true,
-			removalOnly:   true,
-		},
-		{
-			name:          "removal in enabled stored cell calls NBS",
-			metadata:      &resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-a-shard1"},
-			disabledZones: []string{"zone-a"},
-			removalOnly:   true,
+			name:      "cell that is removed from the config of its zone",
+			reqZoneID: "zone-a",
+			cellID:    "zone-a-shard1",
 		},
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := logging.SetLogger(
+				context.Background(),
+				logging.NewStderrLogger(logging.DebugLevel),
+			)
 			storage := storage_mocks.NewStorageMock()
 			nbsFactory := nbs_mocks.NewFactoryMock()
-			nbsClient := nbs_mocks.NewClientMock()
-			cellSelector := cells_mocks.NewCellSelectorMock()
-			execCtx := tasks_mocks.NewExecutionContextMock()
-			scheduler := tasks_mocks.NewSchedulerMock()
+			execCtx := newExecutionContextMock()
 
-			for _, m := range []*mock.Mock{
-				&storage.Mock, &nbsFactory.Mock, &nbsClient.Mock,
-				&cellSelector.Mock, &execCtx.Mock, &scheduler.Mock,
-			} {
-				m.Test(t)
-				t.Cleanup(func() { m.AssertExpectations(t) })
+			zonePolicy := zones.NewPolicy(&server_config.DisabledZonesConfig{
+				Zones: []string{testCase.cellID},
+			})
+			deleter := nbs_mocks.NewDeleterMock()
+			nbsFactory.On("GetDeleter", ctx, testCase.cellID).
+				Return(deleter, nil).Once()
+			deleter.On("DeletePlacementGroup", ctx, "pg-1").Return(nil).Once()
+			cellsConfig := &cells_config.CellsConfig{
+				Cells: map[string]*cells_config.ZoneCells{
+					"zone-a": {Cells: []string{"zone-a"}},
+				},
 			}
 
-			registry := tasks.NewRegistry()
-			scheduler.On("ScheduleRegularTasks", ctx, "placement_groups.ClearDeletedPlacementGroups", mock.Anything).
-				Once()
+			task := &deletePlacementGroupTask{
+				storage:    storage,
+				nbsFactory: nbsFactory,
+				cellSelector: cells.NewCellSelector(
+					cellsConfig,
+					zonePolicy,
+					nil, // storage
+					nbsFactory,
+					nil, // nfsFactory
+				),
+				request: &protos.DeletePlacementGroupRequest{
+					ZoneId:  testCase.reqZoneID,
+					GroupId: "pg-1",
+				},
+				state: &protos.DeletePlacementGroupTaskState{},
+			}
 
-			require.NoError(t, RegisterForExecution(
-				ctx, &placement_group_config.Config{}, common.NewDisabledZones(tc.disabledZones),
-				registry, scheduler, storage, nbsFactory, cellSelector,
-			))
+			storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(
+				&resources.PlacementGroupMeta{
+					ID:     "pg-1",
+					ZoneID: testCase.cellID,
+				},
+				nil,
+			)
+			storage.On("DeletePlacementGroup", ctx, "pg-1", "toplevel_task_id",
+				mock.AnythingOfType("time.Time"),
+			).Return(&resources.PlacementGroupMeta{ID: "pg-1"}, nil)
+			storage.On("PlacementGroupDeleted", ctx, "pg-1",
+				mock.AnythingOfType("time.Time"),
+			).Return(nil)
 
-			registeredTask, err := registry.NewTask("placement_group.AlterPlacementGroupMembership")
+			err := task.Run(ctx, execCtx)
 			require.NoError(t, err)
-
-			task := registeredTask.(*alterPlacementGroupMembershipTask)
-			disksToAdd := []string{"disk-to-add-1", "disk-to-add-2"}
-			if tc.removalOnly {
-				disksToAdd = nil
-			}
-			task.request = &protos.AlterPlacementGroupMembershipRequest{
-				ZoneId:                  "zone-a",
-				GroupId:                 "pg-1",
-				PlacementPartitionIndex: 2,
-				DisksToAdd:              disksToAdd,
-				DisksToRemove:           []string{"disk-to-remove"},
-			}
-			task.state = &protos.AlterPlacementGroupMembershipTaskState{}
-
-			storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(tc.metadata, tc.metadataReadError).Once()
-
-			if tc.metadata != nil && !tc.zoneDisabled && tc.metadataReadError == nil {
-				cellSelector.On("ResolveCells", "zone-a").
-					Return([]string{"zone-a", "zone-a-shard1"}, nil).Once()
-			}
-
-			if !tc.zoneDisabled && tc.metadataReadError == nil {
-				nbsFactory.On("GetClient", ctx, "zone-a-shard1").Return(nbsClient, nil).Once()
-				execCtx.On("SaveState", ctx).Return(nil).Once()
-
-				nbsClient.On(
-					"AlterPlacementGroupMembership",
-					ctx,
-					mock.AnythingOfType("func() error"),
-					"pg-1",
-					uint32(2),
-					disksToAdd,
-					[]string{"disk-to-remove"},
-				).Run(func(args mock.Arguments) {
-					// The NBS operation must retain the task-generation check.
-					require.NoError(t, args.Get(1).(func() error)())
-				}).Return(nil).Once()
-			}
-
-			err = task.Run(ctx, execCtx)
-
-			switch {
-			case tc.metadataReadError != nil:
-				require.ErrorIs(t, err, tc.metadataReadError)
-
-			case tc.zoneDisabled && !tc.removalOnly:
-				require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
-				require.NotErrorIs(t, err, errors.NewEmptyNonCancellableError())
-				require.NotErrorIs(t, err, errors.NewEmptyAbortedError())
-
-				var detailed *errors.DetailedError
-				require.ErrorAs(t, err, &detailed)
-				require.NotNil(t, detailed.Details)
-				require.Equal(t, int64(codes.Aborted), detailed.Details.Code)
-				require.True(t, detailed.Details.Internal)
-				require.Contains(t, detailed.Details.Message, tc.disabledZones[0])
-
-			default:
-				require.NoError(t, err)
-			}
-
-			if tc.zoneDisabled || tc.metadataReadError != nil {
-				cellSelector.AssertNumberOfCalls(t, "ResolveCells", 0)
-				nbsFactory.AssertNumberOfCalls(t, "GetClient", 0)
-				nbsClient.AssertNumberOfCalls(t, "AlterPlacementGroupMembership", 0)
-				execCtx.AssertNumberOfCalls(t, "SaveState", 0)
-			}
+			mock.AssertExpectationsForObjects(t, storage, nbsFactory, deleter)
 		})
 	}
+}
+
+// The placement group of an available cell is not deleted by the ID of
+// another zone, when some other cell is disabled.
+func TestDeletePlacementGroupZoneMismatchWithDisabledCell(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+
+	zonePolicy := zones.NewPolicy(&server_config.DisabledZonesConfig{
+		Zones: []string{"zone-a-shard1"},
+	})
+
+	task := &deletePlacementGroupTask{
+		storage:    storage,
+		nbsFactory: nbsFactory,
+		cellSelector: cells.NewCellSelector(
+			&cells_config.CellsConfig{
+				Cells: map[string]*cells_config.ZoneCells{
+					"zone-a": {Cells: []string{"zone-a"}},
+					"zone-b": {Cells: []string{"zone-b"}},
+				},
+			},
+			zonePolicy,
+			nil, // storage
+			nbsFactory,
+			nil, // nfsFactory
+		),
+		request: &protos.DeletePlacementGroupRequest{
+			ZoneId:  "zone-b",
+			GroupId: "pg-1",
+		},
+		state: &protos.DeletePlacementGroupTaskState{},
+	}
+
+	storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(
+		&resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-a"},
+		nil,
+	)
+
+	err := task.Run(ctx, newExecutionContextMock())
+	require.ErrorContains(t, err,
+		"placement group pg-1 is in zone zone-a, not in requested zone zone-b")
+	mock.AssertExpectationsForObjects(t, storage, nbsFactory)
 }

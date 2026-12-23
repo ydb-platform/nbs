@@ -14,6 +14,7 @@ import (
 	nbs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"golang.org/x/sync/errgroup"
@@ -23,6 +24,7 @@ import (
 
 type testingClient struct {
 	client
+	zoneDeleter
 }
 
 func newFactory(
@@ -33,6 +35,7 @@ func newFactory(
 	return newFactoryWithCreds(
 		ctx,
 		client_config,
+		zones.NewPolicy(nil),
 		nil, // creds
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
@@ -56,7 +59,9 @@ func NewTestingClient(
 		return nil, err
 	}
 
-	return &testingClient{client: *c}, nil
+	testingClient := &testingClient{client: *c}
+	testingClient.zoneDeleter = zoneDeleter{client: &testingClient.client}
+	return testingClient, nil
 }
 
 ////////////////////////////////////////////////////////////////////////////////

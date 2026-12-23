@@ -70,6 +70,7 @@ type fixture struct {
 	traversalStorage traversal_storage.Storage
 	nodesStorage     nodes_storage.Storage
 	client           nfs.Client
+	deleter          nfs.Deleter
 	factory          nfs.Factory
 }
 
@@ -78,13 +79,14 @@ func newFixture(t *testing.T) *fixture {
 	client := nfs_testing.NewClient(t, ctx)
 	factory := nfs_testing.NewFactory(ctx)
 
-	return newFixtureWithFactory(t, ctx, client, factory)
+	return newFixtureWithFactory(t, ctx, client, client, factory)
 }
 
 func newFixtureWithFactory(
 	t *testing.T,
 	ctx context.Context,
 	client nfs.Client,
+	deleter nfs.Deleter,
 	factory nfs.Factory,
 ) *fixture {
 	db, err := newYDB(ctx)
@@ -111,6 +113,7 @@ func newFixtureWithFactory(
 		traversalStorage: traversal_storage.NewStorage(db, traversalStorageFolder, 100),
 		nodesStorage:     nodes_storage.NewStorage(db, nodesStorageFolder, 100),
 		client:           client,
+		deleter:          deleter,
 		factory:          factory,
 	}
 }
@@ -156,7 +159,7 @@ func (f *fixture) prepareMultishardFilesystem(
 }
 
 func (f *fixture) cleanupFilesystem(t *testing.T, filesystemID string) {
-	err := f.client.Delete(f.ctx, filesystemID, true /*force*/)
+	err := f.deleter.Delete(f.ctx, filesystemID, true /*force*/)
 	require.NoError(t, err)
 }
 
@@ -746,6 +749,7 @@ func TestCreateSnapshotFromFilesystemSkipsInvalidNodeIDs(t *testing.T) {
 		t,
 		nfs_testing.NewContext(),
 		clientMock,
+		nfs_mocks.NewDeleterMock(),
 		factoryMock,
 	)
 	defer f.close(t)

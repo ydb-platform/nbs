@@ -26,6 +26,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -99,7 +100,7 @@ func run(
 	logger := logging.NewLogger(config.LoggingConfig)
 	ctx = logging.SetLogger(ctx, logger)
 
-	disabledZones := common.NewDisabledZones(config.GetDisabledZonesConfig().GetZones())
+	zonePolicy := zones.NewPolicy(config.GetDisabledZonesConfig())
 
 	logging.Info(ctx, "Locking process memory")
 
@@ -221,6 +222,7 @@ func run(
 	nbsFactory, err := nbs.NewFactoryWithCreds(
 		ctx,
 		nbsConfig,
+		zonePolicy,
 		creds,
 		nbsClientMetricsRegistry,
 		nbsSessionMetricsRegistry,
@@ -431,7 +433,6 @@ func run(
 		err = initDataplane(
 			ctx,
 			config,
-			disabledZones,
 			mon,
 			creds,
 			newSnapshotStorageQuotaReporter,
@@ -464,6 +465,7 @@ func run(
 			nfsFactory := nfs.NewFactoryWithCreds(
 				ctx,
 				config.GetNfsConfig(),
+				zonePolicy,
 				creds,
 				nfsDataplaneClientMetricsRegistry,
 				nfsSessionMetricsRegistry,
@@ -513,7 +515,7 @@ func run(
 		serve, err = initControlplane(
 			ctx,
 			config,
-			disabledZones,
+			zonePolicy,
 			mon,
 			creds,
 			newAuthorizer,

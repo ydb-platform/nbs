@@ -18,6 +18,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -96,6 +97,7 @@ func newFactory(
 	factory, err := nbs.NewFactoryWithCreds(
 		ctx,
 		clientConfig,
+		zones.NewPolicy(nil),
 		creds,
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
@@ -106,6 +108,13 @@ func newFactory(
 	return factory
 }
 
+// The client of a zone together with its deleter: tests both create and
+// delete resources.
+type testClient struct {
+	nbs.Client
+	nbs.Deleter
+}
+
 func newClientFull(
 	t *testing.T,
 	ctx context.Context,
@@ -113,7 +122,7 @@ func newClientFull(
 	creds auth.Credentials,
 	sessionRediscoverPeriodMin string,
 	sessionRediscoverPeriodMax string,
-) nbs.Client {
+) testClient {
 
 	factory := newFactory(
 		t,
@@ -126,10 +135,13 @@ func newClientFull(
 	client, err := factory.GetClient(ctx, zone)
 	require.NoError(t, err)
 
-	return client
+	deleter, err := factory.GetDeleter(ctx, zone)
+	require.NoError(t, err)
+
+	return testClient{Client: client, Deleter: deleter}
 }
 
-func newClient(t *testing.T, ctx context.Context) nbs.Client {
+func newClient(t *testing.T, ctx context.Context) testClient {
 	return newClientFull(
 		t,
 		ctx,
@@ -153,7 +165,7 @@ func newTestingClient(t *testing.T, ctx context.Context) nbs.TestingClient {
 	return client
 }
 
-func newOtherZoneClient(t *testing.T, ctx context.Context) nbs.Client {
+func newOtherZoneClient(t *testing.T, ctx context.Context) testClient {
 	return newClientFull(t, ctx, otherZoneID, nil, "10s", "20s")
 }
 
@@ -282,7 +294,7 @@ func createStandardSSDNonreplDisk(
 func deleteSyncWithReties(
 	t *testing.T,
 	ctx context.Context,
-	client nbs.Client,
+	deleter nbs.Deleter,
 	diskID string,
 ) {
 
@@ -290,7 +302,7 @@ func deleteSyncWithReties(
 	var err error
 
 	for attempt := 1; attempt <= attemptsCount; attempt++ {
-		err = client.DeleteSync(ctx, diskID)
+		err = deleter.DeleteSync(ctx, diskID)
 		if err == nil {
 			return
 		}

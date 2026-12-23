@@ -134,7 +134,7 @@ func (s *service) getZoneIDForExistingFilesystem(
 			!s.cellSelector.ZoneContainsCell(
 				filesystemID.ZoneId,
 				filesystemMeta.ZoneID,
-			)) {
+			) && !s.cellSelector.IsCellDisabled(filesystemMeta.ZoneID)) {
 
 		return "", common.NewInvalidArgumentError(
 			"provided zone ID %v does not match with an actual zone ID %v",

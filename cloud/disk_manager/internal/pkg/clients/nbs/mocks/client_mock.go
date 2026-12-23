@@ -39,34 +39,6 @@ func (c *ClientMock) CreateProxyOverlayDisk(
 	return args.Bool(0), args.Error(1)
 }
 
-func (c *ClientMock) Delete(
-	ctx context.Context,
-	diskID string,
-) error {
-
-	args := c.Called(ctx, diskID)
-	return args.Error(0)
-}
-
-func (c *ClientMock) DeleteSync(
-	ctx context.Context,
-	diskID string,
-) error {
-
-	args := c.Called(ctx, diskID)
-	return args.Error(0)
-}
-
-func (c *ClientMock) DeleteWithFillGeneration(
-	ctx context.Context,
-	diskID string,
-	fillGeneration uint64,
-) error {
-
-	args := c.Called(ctx, diskID, fillGeneration)
-	return args.Error(0)
-}
-
 func (c *ClientMock) CreateCheckpoint(
 	ctx context.Context,
 	params nbs.CheckpointParams,
@@ -84,16 +56,6 @@ func (c *ClientMock) GetCheckpointStatus(
 
 	args := c.Called(ctx, diskID, checkpointID)
 	return args.Get(0).(nbs.CheckpointStatus), args.Error(1)
-}
-
-func (c *ClientMock) DeleteCheckpoint(
-	ctx context.Context,
-	diskID string,
-	checkpointID string,
-) error {
-
-	args := c.Called(ctx, diskID, checkpointID)
-	return args.Error(0)
 }
 
 func (c *ClientMock) DeleteCheckpointData(
@@ -206,15 +168,6 @@ func (c *ClientMock) CreatePlacementGroup(
 ) error {
 
 	args := c.Called(ctx, groupID, placementStrategy, placementPartitionCount)
-	return args.Error(0)
-}
-
-func (c *ClientMock) DeletePlacementGroup(
-	ctx context.Context,
-	groupID string,
-) error {
-
-	args := c.Called(ctx, groupID)
 	return args.Error(0)
 }
 
@@ -378,16 +331,6 @@ func (c *ClientMock) Freeze(
 	return args.Error(0)
 }
 
-func (c *ClientMock) Unfreeze(
-	ctx context.Context,
-	saveState func() error,
-	diskID string,
-) error {
-
-	args := c.Called(ctx, saveState, diskID)
-	return args.Error(0)
-}
-
 func (c *ClientMock) ScanDisk(
 	ctx context.Context,
 	diskID string,
@@ -465,14 +408,6 @@ func (c *ClientMock) DescribeWithoutCopyFallback(
 
 	args := c.Called(ctx, diskID)
 	return args.Get(0).(nbs.DiskParams), args.Error(1)
-}
-
-func (c *ClientMock) DeleteWithoutCopyFallback(
-	ctx context.Context,
-	diskID string,
-) error {
-
-	return c.Called(ctx, diskID).Error(0)
 }
 
 func (c *ClientMock) ModifyTagsWithoutCopyFallback(
