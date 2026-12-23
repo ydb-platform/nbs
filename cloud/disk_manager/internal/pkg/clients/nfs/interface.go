@@ -133,7 +133,6 @@ type Session interface {
 		unlinkDirectory bool,
 	) error
 
-	// Attaches the node to the quota. The node should be an empty directory.
 	SetNodeQuotaID(
 		ctx context.Context,
 		nodeID uint64,
