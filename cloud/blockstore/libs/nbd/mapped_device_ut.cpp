@@ -181,7 +181,8 @@ struct TFixture
     IDeviceFactoryPtr Factory(
         bool mapNewDevices,
         TString nbdDevicePrefix = "/dev/nbd",
-        TString mappedDevicePrefix = "/dev/dm-nbd")
+        TString mappedDevicePrefix = "/dev/dm-nbd",
+        bool temporaryServer = false)
     {
         return CreateMappedDeviceFactory(
             Logging->CreateLog("BLOCKSTORE_NBD"),
@@ -190,12 +191,13 @@ struct TFixture
             NbdFactory,
             std::move(nbdDevicePrefix),
             std::move(mappedDevicePrefix),
-            mapNewDevices);
+            mapNewDevices,
+            temporaryServer);
     }
 
-    IDevicePtr Create()
+    IDevicePtr Create(bool temporaryServer = false)
     {
-        return Factory(true)->Create(
+        return Factory(true, "/dev/nbd", "/dev/dm-nbd", temporaryServer)->Create(
             TNetworkAddress("localhost", 1234),
             "/dev/dm-nbd7",
             1024,
@@ -345,6 +347,49 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         f.Nbd->StartResult = MakeFuture(MakeError(E_FAIL));
         UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(f.Create()->Start()));
         f.CheckEvents({"nbd-start"});
+    }
+
+    Y_UNIT_TEST(ShouldNotChangeMappingFromTemporaryServer)
+    {
+        for (auto nbdStatus: {S_OK, S_ALREADY}) {
+            TFixture f;
+            f.Nbd->StartResult = MakeFuture(MakeError(nbdStatus));
+            auto device = f.Create(true);
+            UNIT_ASSERT_VALUES_EQUAL(nbdStatus, GetCode(device->Start()));
+            UNIT_ASSERT_VALUES_EQUAL("/dev/dm-nbd7", device->GetPath());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                GetCode(device->Resize(8192)));
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(device->Stop(true)));
+            f.CheckEvents({"nbd-start"});
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
+            f.CheckEvents({"nbd-start", "nbd-stop"});
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectNewMappedDevicesFromTemporaryServer)
+    {
+        for (bool mapNewDevices: {false, true}) {
+            TFixture f;
+            f.Nbd->Path.clear();
+            auto device =
+                f.Factory(mapNewDevices, "/dev/nbd", "/dev/dm-nbd", true)
+                    ->CreateFree(
+                        TNetworkAddress("localhost", 1234),
+                        "/dev/nbd",
+                        1024,
+                        4096);
+            UNIT_ASSERT_VALUES_EQUAL("", device->GetPath());
+            const auto error = GetCode(device->Start());
+            if (mapNewDevices) {
+                UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error);
+                UNIT_ASSERT_VALUES_EQUAL("", device->GetPath());
+                f.CheckEvents({});
+            } else {
+                UNIT_ASSERT_VALUES_EQUAL(S_OK, error);
+                f.CheckEvents({"nbd-start"});
+            }
+        }
     }
 
     Y_UNIT_TEST(ShouldCleanUpFailedMapping)

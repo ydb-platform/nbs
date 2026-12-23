@@ -76,6 +76,7 @@ private:
     const IDevicePtr NbdDevice;
     const TString NbdDevicePrefix;
     const TString MappedDevicePrefix;
+    const bool TemporaryServer;
 
     TFuture<NProto::TError> StartResult;
     bool Stopped = false;
@@ -88,7 +89,8 @@ public:
         std::shared_ptr<TMappingQueue> mappingQueue,
         IDevicePtr nbdDevice,
         TString nbdDevicePrefix,
-        TString mappedDevicePrefix)
+        TString mappedDevicePrefix,
+        bool temporaryServer)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
@@ -96,6 +98,7 @@ public:
         , NbdDevice(std::move(nbdDevice))
         , NbdDevicePrefix(std::move(nbdDevicePrefix))
         , MappedDevicePrefix(std::move(mappedDevicePrefix))
+        , TemporaryServer(temporaryServer)
     {}
 
     TFuture<NProto::TError> Start() override
@@ -137,6 +140,9 @@ public:
     TString GetPath() const override
     {
         const auto path = NbdDevice->GetPath();
+        if (!path) {
+            return {};
+        }
         Y_ENSURE(
             path.StartsWith(NbdDevicePrefix),
             "Unexpected NBD device path: " << path);
@@ -177,6 +183,13 @@ private:
 
     NProto::TError DoStart()
     {
+        // Refuse to start new mapped devices. Falling back to NBD here would
+        // persist the raw path and leave the device unmapped.
+        if (TemporaryServer && !NbdDevice->GetPath()) {
+            return MakeError(
+                E_REJECTED,
+                "Temporary server can't create mapped devices");
+        }
         STORAGE_INFO("Start backing device " << NbdDevice->GetPath());
         const auto nbdStart = WaitFor(NbdDevice->Start());
         if (HasError(nbdStart)) {
@@ -184,6 +197,10 @@ private:
         }
         const auto path = NbdDevice->GetPath();
         const auto mappedPath = GetPath();
+        if (TemporaryServer) {
+            STORAGE_INFO("Leave mapped device " << mappedPath << " unchanged");
+            return nbdStart;
+        }
         STORAGE_INFO("Start mapped device " << mappedPath);
         auto error = WaitFor(MappingQueue->Execute(
             mappedPath,
@@ -202,6 +219,11 @@ private:
 
     NProto::TError DoStop(bool deleteDevice)
     {
+        if (TemporaryServer && deleteDevice) {
+            return MakeError(
+                E_REJECTED,
+                "Temporary server can't delete mapped devices");
+        }
         if (!deleteDevice) {
             Stopped = true;
         }
@@ -238,6 +260,11 @@ private:
 
     NProto::TError DoResize(ui64 bytes)
     {
+        if (TemporaryServer) {
+            return MakeError(
+                E_REJECTED,
+                "Temporary server can't resize mapped devices");
+        }
         if (Stopped) {
             return MakeError(E_REJECTED, "Mapped device is stopped");
         }
@@ -304,6 +331,7 @@ private:
     const TString NbdDevicePrefix;
     const TString MappedDevicePrefix;
     const bool MapNewDevices;
+    const bool TemporaryServer;
 
 public:
     TMappedDeviceFactory(
@@ -313,7 +341,8 @@ public:
         IDeviceFactoryPtr nbdFactory,
         TString nbdDevicePrefix,
         TString mappedDevicePrefix,
-        bool mapNewDevices)
+        bool mapNewDevices,
+        bool temporaryServer)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
@@ -322,6 +351,7 @@ public:
         , NbdDevicePrefix(std::move(nbdDevicePrefix))
         , MappedDevicePrefix(std::move(mappedDevicePrefix))
         , MapNewDevices(mapNewDevices)
+        , TemporaryServer(temporaryServer)
     {
         Y_ENSURE(NbdDevicePrefix, "Empty NBD device prefix");
         Y_ENSURE(MappedDevicePrefix, "Empty mapped device prefix");
@@ -356,7 +386,8 @@ public:
             MappingQueue,
             std::move(device),
             NbdDevicePrefix,
-            MappedDevicePrefix);
+            MappedDevicePrefix,
+            TemporaryServer);
     }
 
     IDevicePtr CreateFree(
@@ -380,7 +411,8 @@ public:
             MappingQueue,
             std::move(device),
             std::move(devicePrefix),
-            MappedDevicePrefix);
+            MappedDevicePrefix,
+            TemporaryServer);
     }
 };
 
@@ -395,7 +427,8 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
     TString mappedDevicePrefix,
-    bool mapNewDevices)
+    bool mapNewDevices,
+    bool temporaryServer)
 {
     return std::make_shared<TMappedDeviceFactory>(
         std::move(log),
@@ -404,7 +437,8 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
         std::move(nbdFactory),
         std::move(nbdDevicePrefix),
         std::move(mappedDevicePrefix),
-        mapNewDevices);
+        mapNewDevices,
+        temporaryServer);
 }
 
 }   // namespace NCloud::NBlockStore::NBD

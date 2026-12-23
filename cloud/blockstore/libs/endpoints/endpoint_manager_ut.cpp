@@ -1606,7 +1606,8 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             std::make_shared<TTestDeviceFactory>(),
             prefix,
             dmPrefix,
-            true);
+            true,    // mapNewDevices
+            false);  // temporaryServer
         bootstrap.Options.NbdDevicePrefix = prefix;
         bootstrap.Options.AutomaticNbdDeviceManagement = true;
 
@@ -1660,7 +1661,8 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             factory,
             prefix,
             dmPrefix,
-            false);
+            false,   // mapNewDevices
+            false);  // temporaryServer
         bootstrap.Options.NbdDevicePrefix = prefix;
         bootstrap.Options.AutomaticNbdDeviceManagement = true;
 
