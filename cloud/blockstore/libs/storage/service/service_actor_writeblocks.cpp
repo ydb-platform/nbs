@@ -3,9 +3,7 @@
 #include <cloud/blockstore/libs/common/block_range.h>
 #include <cloud/blockstore/libs/common/iovector.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
-#include <cloud/blockstore/libs/storage/api/undelivered.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
-#include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/core/block_handler.h>
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
@@ -27,17 +25,14 @@ class TWriteBlocksRemoteRequestActor final
 {
 private:
     const TEvService::TEvWriteBlocksLocalRequest::TPtr Request;
-    const ui64 BlockSize;
-    const TActorId VolumeClient;
+    const TVolumePipeRequest PipeRequest;
 
 public:
     TWriteBlocksRemoteRequestActor(
             TEvService::TEvWriteBlocksLocalRequest::TPtr request,
-            ui64 blockSize,
-            TActorId volumeClient)
+            TVolumePipeRequest pipeRequest)
         : Request(request)
-        , BlockSize(blockSize)
-        , VolumeClient(volumeClient)
+        , PipeRequest(pipeRequest)
     {}
 
     void Bootstrap(const TActorContext& ctx)
@@ -55,7 +50,13 @@ private:
 
         auto request = CreateRemoteRequest();
         if (!request) {
-            ReplyAndDie(ctx, MakeError(E_REJECTED, "failed to create remote request"));
+            // Complete the registered request even if we could not send it.
+            NCloud::Send(
+                ctx,
+                PipeRequest.VolumeClient,
+                std::make_unique<TEvService::TEvWriteBlocksResponse>(
+                    MakeError(E_REJECTED, "failed to create remote request")),
+                PipeRequest.RequestId);
             return;
         }
 
@@ -64,17 +65,7 @@ private:
             clientId.Quote().data(),
             diskId.Quote().data());
 
-        auto undeliveredActor = SelfId();
-
-        auto event = std::make_unique<IEventHandle>(
-            VolumeClient,
-            SelfId(),
-            request.release(),
-            Request->Flags | IEventHandle::FlagForwardOnNondelivery,  // flags
-            Request->Cookie,  // cookie
-            &undeliveredActor    // forwardOnNondelivery
-        );
-        ctx.Send(event.release());
+        PipeRequest.Send(ctx, std::move(request));
     }
 
     std::unique_ptr<TEvService::TEvWriteBlocksRequest> CreateRemoteRequest()
@@ -85,27 +76,19 @@ private:
             msg->CallContext,
             msg->Record);
 
+        const auto blockSize = msg->Record.GetBlockSize();
         auto dst = ResizeIOVector(
             *request->Record.MutableBlocks(),
             msg->Record.BlocksCount,
-            BlockSize);
+            blockSize);
 
         if (auto guard = msg->Record.Sglist.Acquire()) {
             size_t bytesWritten = SgListCopy(guard.Get(), dst);
-            Y_ABORT_UNLESS(bytesWritten == msg->Record.BlocksCount * BlockSize);
+            Y_ABORT_UNLESS(bytesWritten == msg->Record.BlocksCount * blockSize);
             return request;
         }
 
         return nullptr;
-    }
-
-    void ReplyAndDie(const TActorContext& ctx, const NProto::TError& error)
-    {
-        auto response = std::make_unique<TEvService::TEvWriteBlocksLocalResponse>(error);
-
-        NCloud::Reply(ctx, *Request, std::move(response));
-
-        Die(ctx);
     }
 
 private:
@@ -114,8 +97,6 @@ private:
         switch (ev->GetTypeRewrite()) {
             HFunc(TEvService::TEvWriteBlocksResponse, HandleWriteBlocksResponse);
 
-            HFunc(TEvService::TEvWriteBlocksRequest, HandleUndelivery);
-
             default:
                 HandleUnexpectedEvent(
                     ev,
@@ -123,13 +104,6 @@ private:
                     __PRETTY_FUNCTION__);
                 break;
         }
-    }
-
-    void HandleUndelivery(
-        const TEvService::TEvWriteBlocksRequest::TPtr&,
-        const TActorContext& ctx)
-    {
-        ReplyAndDie(ctx, MakeTabletIsDeadError(E_REJECTED, __LOCATION__));
     }
 
     void HandleWriteBlocksResponse(
@@ -153,13 +127,11 @@ private:
 
 IActorPtr CreateWriteBlocksRemoteActor(
     TEvService::TEvWriteBlocksLocalRequest::TPtr request,
-    ui64 blockSize,
-    TActorId volumeClient)
+    TVolumePipeRequest pipeRequest)
 {
     return std::make_unique<TWriteBlocksRemoteRequestActor>(
         std::move(request),
-        blockSize,
-        volumeClient);
+        pipeRequest);
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
