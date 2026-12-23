@@ -40,10 +40,8 @@ public:
     ui32 GetXAttrCacheSize() const;
     TDuration GetXAttrCacheTimeout() const;
 
-    TString GetHandleOpsQueuePath() const;
     ui32 GetHandleOpsQueueSize() const;
 
-    TString GetWriteBackCachePath() const;
     TDuration GetWriteBackCacheAutomaticFlushPeriod() const;
     TDuration GetWriteBackCacheFlushRetryPeriod() const;
     ui32 GetWriteBackCacheFlushMaxWriteRequestSize() const;
@@ -52,11 +50,12 @@ public:
     ui32 GetWriteBackCacheMaxQueuedFlushBatchesPerNode() const;
     NProto::EWriteBackCacheLockMethod GetWriteBackCacheLockMethod() const;
 
-    TString GetDirectoryHandlesStoragePath() const;
     ui64 GetDirectoryHandlesInitialDataSize() const;
     ui64 GetDirectoryHandlesMaxDataAreaStepSize() const;
 
     bool GetGuestKeepCacheAllowed() const;
+
+    TString GetPersistentStateDirectoryPath() const;
 
     void Dump(IOutputStream& out) const;
     void DumpHtml(IOutputStream& out) const;

@@ -25,10 +25,8 @@ namespace {
     xxx(MountSeqNumber,         ui64,           0                             )\
     xxx(VhostQueuesCount,       ui32,           0                             )\
                                                                                \
-    xxx(HandleOpsQueuePath,     TString,        ""                            )\
     xxx(HandleOpsQueueSize,     ui32,           100_MB                        )\
                                                                                \
-    xxx(WriteBackCachePath,                 TString,   ""                     )\
     xxx(WriteBackCacheAutomaticFlushPeriod, TDuration,                         \
                                             TDuration::MilliSeconds(100)      )\
     xxx(WriteBackCacheFlushRetryPeriod,     TDuration,                         \
@@ -42,9 +40,9 @@ namespace {
         NProto::EWriteBackCacheLockMethod,                                     \
         NProto::WBC_LOCK_ADAPTIVE                                             )\
                                                                                \
-    xxx(DirectoryHandlesStoragePath,        TString,   ""                     )\
     xxx(DirectoryHandlesInitialDataSize,    ui64,      16_MB                  )\
     xxx(DirectoryHandlesMaxDataAreaStepSize,ui64,      1_GB                   )\
+    xxx(PersistentStateDirectoryPath,       TString,   ""                     )\
 // FILESTORE_VFS_CONFIG
 
 #define FILESTORE_VFS_DECLARE_CONFIG(name, type, value)                        \

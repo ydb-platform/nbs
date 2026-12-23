@@ -2,6 +2,7 @@
 
 #include "config_initializer.h"
 #include "options.h"
+#include "persistent_state_config.h"
 
 #include <cloud/filestore/libs/client/client.h>
 #include <cloud/filestore/libs/client/config.h>
@@ -531,8 +532,13 @@ void TBootstrapVhost::InitComponents()
 
 void TBootstrapVhost::InitEndpoints()
 {
-    const auto* localServiceConfig =
-        Configs->VhostServiceConfig->GetLocalServiceConfig();
+    const auto& vhostConfig = *Configs->VhostServiceConfig;
+    const auto resolvedStatePath =
+        ResolvePersistentStateDirectoryPath(vhostConfig);
+    CheckError(resolvedStatePath);
+    const auto& persistentStateDirectoryPath = resolvedStatePath.GetResult();
+
+    const auto* localServiceConfig = vhostConfig.GetLocalServiceConfig();
     if (localServiceConfig) {
         auto serviceConfig = std::make_shared<TLocalFileStoreConfig>(
             *localServiceConfig);
@@ -597,18 +603,14 @@ void TBootstrapVhost::InitEndpoints()
     // Shared by all the filesystem loops
     // The per-session sizes of the components are what their state files
     // are created with and what a new file is assumed to add to the total
-    const auto& vhostConfig = *Configs->VhostServiceConfig;
     auto persistentState = NFuse::CreatePersistentStateManager({
-        .HandleOpsQueueBasePath = vhostConfig.GetHandleOpsQueuePath(),
+        .PersistentStateDirectoryPath = persistentStateDirectoryPath,
         .HandleOpsQueueTotalSizeLimit =
             vhostConfig.GetHandleOpsQueueTotalSizeLimit(),
-        .WriteBackCacheBasePath = vhostConfig.GetWriteBackCachePath(),
         .WriteBackCacheMinStateFileSize =
             vhostConfig.GetWriteBackCacheMinStateFileSize(),
         .WriteBackCacheTotalSizeLimit =
             vhostConfig.GetWriteBackCacheTotalSizeLimit(),
-        .DirectoryHandlesStorageBasePath =
-            vhostConfig.GetDirectoryHandlesStoragePath(),
     });
 
     EndpointListener = NVhost::CreateEndpointListener(
@@ -626,13 +628,12 @@ void TBootstrapVhost::InitEndpoints()
             ProfileLog,
             std::move(persistentState),
             MultiFileSystemEventHandler),
+        persistentStateDirectoryPath,
         THandleOpsQueueConfig{
-            .PathPrefix = Configs->VhostServiceConfig->GetHandleOpsQueuePath(),
             .StateFileSize =
                 Configs->VhostServiceConfig->GetHandleOpsQueueSize(),
         },
         TWriteBackCacheConfig{
-            .PathPrefix = Configs->VhostServiceConfig->GetWriteBackCachePath(),
             .AutomaticFlushPeriod =
                 Configs->VhostServiceConfig
                     ->GetWriteBackCacheAutomaticFlushPeriod(),
@@ -654,8 +655,6 @@ void TBootstrapVhost::InitEndpoints()
                 Configs->VhostServiceConfig->GetWriteBackCacheLockMethod(),
         },
         TDirectoryHandleStorageConfig{
-            .PathPrefix =
-                Configs->VhostServiceConfig->GetDirectoryHandlesStoragePath(),
             .InitialDataSize = Configs->VhostServiceConfig
                                    ->GetDirectoryHandlesInitialDataSize(),
             .MaxDataAreaStepSize =

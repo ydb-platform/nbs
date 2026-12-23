@@ -18,7 +18,6 @@ namespace NCloud::NFileStore::NVhost {
 
 struct THandleOpsQueueConfig
 {
-    TString PathPrefix;
     ui32 StateFileSize = 0;
 };
 
@@ -26,7 +25,6 @@ struct THandleOpsQueueConfig
 
 struct TWriteBackCacheConfig
 {
-    TString PathPrefix;
     TDuration AutomaticFlushPeriod;
     TDuration FlushRetryPeriod;
     ui32 FlushMaxWriteRequestSize = 0;
@@ -40,7 +38,6 @@ struct TWriteBackCacheConfig
 
 struct TDirectoryHandleStorageConfig
 {
-    TString PathPrefix;
     ui64 InitialDataSize = 0;
     ui64 MaxDataAreaStepSize = 0;
 };
@@ -53,6 +50,7 @@ IEndpointListenerPtr CreateEndpointListener(
     ISchedulerPtr scheduler,
     IFileStoreEndpointsPtr filestoreEndpoints,
     NVFS::IFileSystemLoopFactoryPtr loopFactory,
+    TString persistentStateDirectoryPath,
     THandleOpsQueueConfig handleOpsQueueConfig,
     TWriteBackCacheConfig writeBackCacheConfig,
     TDirectoryHandleStorageConfig directoryHandleStorageConfig,

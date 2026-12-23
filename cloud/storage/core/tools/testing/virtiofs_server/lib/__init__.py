@@ -64,7 +64,11 @@ class VirtioFsServer:
         sockets = sorted(os.path.abspath(socket_path) for _, _, socket_path in self.mount_paths)
         statePath = Path(common.work_path("virtiofs-state-" + hashlib.sha256(
             "\n".join(sockets).encode()).hexdigest()[:16]))
-        paths = ("root", "sessions", "endpoints", "handles", "cache", "directories")
+        # TODO(#8613): CI downloads a pinned filestore-vhost package for
+        # repeatable test runs without rebuilding vhost each time. Keep the
+        # legacy paths equal until the package supports
+        # PersistentStateDirectoryPath (see VIRTIOFS_FILESTORE_RESOURCE).
+        paths = ("root", "sessions", "endpoints", "persistent_state")
         for name in paths:
             (statePath / name).mkdir(parents=True, exist_ok=True)
 
@@ -96,9 +100,9 @@ class VirtioFsServer:
   }
   EndpointStorageType: ENDPOINT_STORAGE_FILE
   EndpointStorageDir: %(endpoints)s
-  HandleOpsQueuePath: %(handles)s
-  WriteBackCachePath: %(cache)s
-  DirectoryHandlesStoragePath: %(directories)s
+  HandleOpsQueuePath: %(persistent_state)s
+  WriteBackCachePath: %(persistent_state)s
+  DirectoryHandlesStoragePath: %(persistent_state)s
   DirectoryHandlesInitialDataSize: 1048576
 }
 ''' % {name: json.dumps(str(statePath / name)) for name in paths})

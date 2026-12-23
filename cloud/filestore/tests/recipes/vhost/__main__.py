@@ -89,17 +89,14 @@ def start(argv):
     config.VhostServiceConfig.EndpointStorageType = EEndpointStorageType.ENDPOINT_STORAGE_FILE
     config.VhostServiceConfig.EndpointStorageDir = endpoint_storage_dir
 
-    handle_ops_queue_path = common.work_path() + "/handleopsqueue-" + uid
-    pathlib.Path(handle_ops_queue_path).mkdir(parents=True, exist_ok=True)
-    config.VhostServiceConfig.HandleOpsQueuePath = handle_ops_queue_path
-
-    write_back_cache_path = common.work_path() + "/writebackcache-" + uid
-    pathlib.Path(write_back_cache_path).mkdir(parents=True, exist_ok=True)
-    config.VhostServiceConfig.WriteBackCachePath = write_back_cache_path
-
-    directory_handles_storage_path = common.work_path() + "/directoryhandlesstorage-" + uid
-    pathlib.Path(directory_handles_storage_path).mkdir(parents=True, exist_ok=True)
-    config.VhostServiceConfig.DirectoryHandlesStoragePath = directory_handles_storage_path
+    persistent_state_path = common.work_path() + "/persistentstate-" + uid
+    pathlib.Path(persistent_state_path).mkdir(parents=True, exist_ok=True)
+    config.VhostServiceConfig.PersistentStateDirectoryPath = persistent_state_path
+    # The legacy paths are kept for the older vhost binaries (see
+    # --vhost-package-path), which know nothing of PersistentStateDirectoryPath
+    config.VhostServiceConfig.HandleOpsQueuePath = persistent_state_path
+    config.VhostServiceConfig.WriteBackCachePath = persistent_state_path
+    config.VhostServiceConfig.DirectoryHandlesStoragePath = persistent_state_path
     config.VhostServiceConfig.DirectoryHandlesInitialDataSize = 1048576
 
     service_type = args.service or "local"

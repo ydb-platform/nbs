@@ -48,17 +48,15 @@ message TVhostServiceConfig
     // Causes LocalService to be used if service != null and service != kikimr.
     optional TLocalServiceConfig LocalServiceConfig = 9;
 
-    // Path to the directory where HandleOpsQueue is stored for all sessions.
-    // Will create a directory with the filesystemId
-    // and a subdirectory with the sessionId if not present.
+    // Deprecated: use PersistentStateDirectoryPath instead. All non-empty
+    // persistent state paths must match.
     optional string HandleOpsQueuePath = 10;
 
     // HandleOpsQueue state file size in bytes per session.
     optional uint32 HandleOpsQueueSize = 11;
 
-    // Path to the directory where WriteBackCache is stored for all
-    // sessions. Will create a directory with filesystem id as name
-    // (and a subdirectory with session id as name) if not present.
+    // Deprecated: use PersistentStateDirectoryPath instead. All non-empty
+    // persistent state paths must match.
     optional string WriteBackCachePath = 12;
 
     // WriteBackCache automatic flush period (in milliseconds).
@@ -82,9 +80,8 @@ message TVhostServiceConfig
     // a sequence of multiple flush operations.
     optional uint64 WriteBackCacheFlushMaxSumWriteRequestsSize = 18;
 
-    // Path to the directory where DirectoryHandles storage is stored for all sessions.
-    // Will create a directory with filesystem id as name
-    // (and a subdirectory with session id as name) if not present.
+    // Deprecated: use PersistentStateDirectoryPath instead. All non-empty
+    // persistent state paths must match.
     optional string DirectoryHandlesStoragePath = 19;
 
     // Initial data area size for DirectoryHandles persistent table. Should be power of 2
@@ -117,14 +114,14 @@ message TVhostServiceConfig
     optional uint32 WriteBackCacheMaxQueuedFlushBatchesPerNode = 25;
 
     // Limit of the total size (in bytes) of the HandleOpsQueue state files of
-    // all sessions under HandleOpsQueuePath. Once it is reached, a session
-    // which has no state file yet is started without HandleOpsQueue.
+    // all sessions under PersistentStateDirectoryPath. Once it is reached, a
+    // session which has no state file yet is started without HandleOpsQueue.
     // 0 disables the limiting.
     optional uint64 HandleOpsQueueTotalSizeLimit = 26;
 
     // Limit of the total size (in bytes) of the WriteBackCache state files of
-    // all sessions under WriteBackCachePath. Once it is reached, a session
-    // which has no state file yet is started without WriteBackCache.
+    // all sessions under PersistentStateDirectoryPath. Once it is reached, a
+    // session which has no state file yet is started without WriteBackCache.
     // A nonzero limit below WriteBackCacheMinStateFileSize prevents new files
     // from being created; existing files can still be restored.
     // 0 disables the limiting.
@@ -138,6 +135,12 @@ message TVhostServiceConfig
 
     // Lock acquisition method for WriteBackCache.
     optional EWriteBackCacheLockMethod WriteBackCacheLockMethod = 29;
+
+    // Path to the directory where the persistent state files (HandleOpsQueue,
+    // WriteBackCache, DirectoryHandles storage) are stored for all sessions,
+    // following the layout <path>/<fileSystemId>/<sessionId>/<stateFileName>.
+    // Must match any non-empty legacy per-component path.
+    optional string PersistentStateDirectoryPath = 30;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
