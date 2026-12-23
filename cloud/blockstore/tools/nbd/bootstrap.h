@@ -50,6 +50,9 @@ private:
     IServerPtr NbdServer;
     IDevicePtr NbdDevice;
 
+    ui64 BlocksCount = 0;
+    ui32 BlockSize = 0;
+
 public:
     TBootstrap(TOptionsPtr options);
     ~TBootstrap();

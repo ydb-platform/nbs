@@ -64,15 +64,21 @@ struct TTestFactory final
 {
     std::shared_ptr<TTestDevice> Device;
     TString RequestedPath;
+    ui64 RequestedBlockCount = 0;
     bool Free = false;
 
     explicit TTestFactory(std::shared_ptr<TTestDevice> device)
         : Device(std::move(device))
     {}
 
-    IDevicePtr Create(const TNetworkAddress&, TString path, ui64, ui32) override
+    IDevicePtr Create(
+        const TNetworkAddress&,
+        TString path,
+        ui64 blockCount,
+        ui32) override
     {
         RequestedPath = std::move(path);
+        RequestedBlockCount = blockCount;
         return Device;
     }
 
@@ -341,6 +347,52 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldResizeExistingDeviceUnderSuspend)
+    {
+        for (auto nbdStatus: {S_OK, S_ALREADY}) {
+            for (ui64 blockCount: {0, 1024}) {
+                TFixture f;
+                f.Nbd->StartResult = MakeFuture(MakeError(nbdStatus));
+                auto device = f.Factory(true)->Create(
+                    TNetworkAddress("localhost", 1234),
+                    "/dev/dm-nbd7",
+                    blockCount,
+                    4096);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    0,
+                    f.NbdFactory->RequestedBlockCount);
+                UNIT_ASSERT_VALUES_EQUAL(nbdStatus, GetCode(device->Start()));
+                if (nbdStatus == S_ALREADY && blockCount) {
+                    f.CheckEvents(
+                        {"nbd-start",
+                         "dm-create:/dev/nbd7",
+                         "dm-suspend:/dev/dm-nbd7",
+                         "nbd-resize:4194304",
+                         "dm-resize:/dev/nbd7:4194304",
+                         "dm-resume:/dev/dm-nbd7"});
+                } else {
+                    f.CheckEvents({"nbd-start", "dm-create:/dev/nbd7"});
+                }
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepDeviceWhenResizeOnStartFails)
+    {
+        TFixture f;
+        f.Nbd->StartResult = MakeFuture(MakeError(S_ALREADY));
+        f.Mapper->ResizeResult = MakeFuture(MakeError(E_FAIL));
+        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(f.Create()->Start()));
+        f.CheckEvents(
+            {"nbd-start",
+             "dm-create:/dev/nbd7",
+             "dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:4194304",
+             "dm-resize:/dev/nbd7:4194304",
+             "dm-resume:/dev/dm-nbd7",
+             "nbd-stop"});
+    }
+
     Y_UNIT_TEST(ShouldNotCreateMappingIfNbdFailed)
     {
         TFixture f;
@@ -572,7 +624,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto replacement = factory->Create(
             TNetworkAddress("localhost", 1234),
             "/dev/dm-nbd7",
-            1024,
+            0,
             4096);
         auto started = replacement->Start();
         f.CheckEvents(
@@ -622,7 +674,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto replacement = factory->Create(
             TNetworkAddress("localhost", 1234),
             "/dev/dm-nbd7",
-            1024,
+            0,
             4096);
         auto started = replacement->Start();
         f.CheckEvents(
@@ -663,7 +715,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto replacement = factory->Create(
             TNetworkAddress("localhost", 1234),
             "/dev/dm-nbd7",
-            1024,
+            0,
             4096);
         auto started = replacement->Start();
         f.CheckEvents(
