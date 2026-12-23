@@ -125,12 +125,8 @@ void TIOCompanion::HandleReadBlobCompleted(
                 msg->BytesCount,
                 1,
                 channelKind);
-            if (const auto& stats = msg->ReadStats) {
-                counters->Cumulative.RequestedBytes.Increment(
-                    stats->RequestedBytes);
-                counters->Cumulative.DecompressionCpuTimeUs.Increment(
-                    stats->DecompressionCpuTimeUs);
-            }
+            counters->Cumulative.DecompressionCpuTimeUs.Increment(
+                msg->DecompressionCpuTimeUs);
         });
 
     if (isOverlayDisk) {

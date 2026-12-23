@@ -7,7 +7,6 @@
 #include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
 
-#include <util/datetime/cputimer.h>
 #include <util/generic/ptr.h>
 #include <util/string/builder.h>
 #include <util/string/join.h>
@@ -175,9 +174,6 @@ void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
         requestQueries[i] = query;
         BytesCount += query.Size;
     }
-    ReadStats = {
-        .RequestedBytes = Request->BlobOffsets.size() * BlockSize,
-        .DecompressionCpuTimeUs = 0};
 
     auto request = std::make_unique<TEvBlobStorage::TEvGet>(
         requestQueries,
@@ -213,10 +209,7 @@ void TReadBlobActor::NotifyCompleted(
 
     request->BlobId = Request->BlobId;
     request->BytesCount = BytesCount;
-    // Count every issued read, including failed and repaired queries.
-    if (!Queries.empty()) {
-        request->ReadStats = ReadStats;
-    }
+    request->DecompressionCpuTimeUs = DecompressionCpuTimeUs;
     request->RequestTime = ResponseReceived - RequestSent;
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
@@ -283,7 +276,7 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
     const NKikimr::TEvBlobStorage::TEvGetResult* msg,
     const TSgList& sglist,
     const NActors::TActorContext& ctx,
-    TDataThatCanBeProcessed* dataThatCanBeProcessed)
+    TDataThatCanBeProcessed* dataThatCanBeProcessed) const
 {
     if (StorageAccessMode != EStorageAccessMode::Repair) {
         return false;
@@ -394,18 +387,18 @@ TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     }
 
     TVector<ui32> blockChecksums;
-    const ui64 startCycles = GetCycleCount();
+    const ui64 startCpuTimeUs = ThreadCPUTime();
     const auto error = DecompressBlob(
         compressedBlobRead,
         data,
         sglist,
         ShouldCalculateChecksums ? &blockChecksums : nullptr);
+    const ui64 cpuTimeUs = ThreadCPUTime() - startCpuTimeUs;
     if (HasError(error)) {
         return error;
     }
     if (!sglist.empty()) {
-        ReadStats.DecompressionCpuTimeUs =
-            CyclesToDurationSafe(GetCycleCount() - startCycles).MicroSeconds();
+        DecompressionCpuTimeUs = cpuTimeUs;
     }
 
     return std::move(blockChecksums);

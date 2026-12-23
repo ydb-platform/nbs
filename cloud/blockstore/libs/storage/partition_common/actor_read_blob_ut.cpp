@@ -77,7 +77,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         TGuardedSgList GuardedSglist;
         NActors::TActorId ReadActor;
         THolder<NKikimr::TEvBlobStorage::TEvGet> ReadRequest;
-        std::optional<TBlobReadStats> ReadStats;
+        ui64 DecompressionCpuTimeUs = 0;
 
         TBlobChunkLayout GetLayout() const
         {
@@ -208,13 +208,9 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 expectedBytesCount += ReadRequest->Queries[i].Size;
             }
             UNIT_ASSERT_VALUES_EQUAL(expectedBytesCount, completed->BytesCount);
-            ReadStats = completed->ReadStats;
-            UNIT_ASSERT(ReadStats);
-            UNIT_ASSERT_VALUES_EQUAL(
-                BlobOffsets.size() * BlockSize,
-                ReadStats->RequestedBytes);
+            DecompressionCpuTimeUs = completed->DecompressionCpuTimeUs;
             if (HasError(response->GetError())) {
-                UNIT_ASSERT_VALUES_EQUAL(0, ReadStats->DecompressionCpuTimeUs);
+                UNIT_ASSERT_VALUES_EQUAL(0, DecompressionCpuTimeUs);
             }
             const bool contractViolationError =
                 HasError(response->GetError()) &&
@@ -262,7 +258,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 E_REJECTED,
                 completed->GetError().GetCode());
             UNIT_ASSERT_VALUES_EQUAL(0, completed->BytesCount);
-            UNIT_ASSERT(!completed->ReadStats);
+            UNIT_ASSERT_VALUES_EQUAL(0, completed->DecompressionCpuTimeUs);
             UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
             UNIT_ASSERT_STRING_CONTAINS(
                 response->GetError().GetMessage(),
@@ -441,7 +437,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                             if (failed == allFailed) {
                                 UNIT_ASSERT_VALUES_EQUAL(
                                     0,
-                                    ReadStats->DecompressionCpuTimeUs);
+                                    DecompressionCpuTimeUs);
                             }
                         }
                     }
@@ -872,13 +868,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         UNIT_ASSERT_VALUES_EQUAL(
             blobOffsets.size() * blockSize,
             completed->BytesCount);
-        UNIT_ASSERT(completed->ReadStats);
-        UNIT_ASSERT_VALUES_EQUAL(
-            blobOffsets.size() * blockSize,
-            completed->ReadStats->RequestedBytes);
-        UNIT_ASSERT_VALUES_EQUAL(
-            0,
-            completed->ReadStats->DecompressionCpuTimeUs);
+        UNIT_ASSERT_VALUES_EQUAL(0, completed->DecompressionCpuTimeUs);
 
         auto guard = guardedSglist.Acquire();
         auto& sgList = guard.Get();
@@ -1046,10 +1036,9 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 auto completed = ActorSystem.GrabEdgeEvent<
                     TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
                 UNIT_ASSERT(completed->ErrorSource == std::nullopt);
-                UNIT_ASSERT(completed->ReadStats);
                 UNIT_ASSERT_VALUES_EQUAL(
                     blobOffsets.size() * blockSize,
-                    completed->ReadStats->RequestedBytes);
+                    completed->BytesCount);
                 UNIT_ASSERT_VALUES_EQUAL(
                     checksums ? blobOffsets.size() : 0,
                     response->BlockChecksums.size());
@@ -1153,7 +1142,8 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     E_ARGUMENT,
                     completed->GetError().GetCode());
                 UNIT_ASSERT(completed->ErrorSource == EErrorSource::Regular);
-                UNIT_ASSERT(!completed->ReadStats);
+                UNIT_ASSERT_VALUES_EQUAL(0, completed->BytesCount);
+                UNIT_ASSERT_VALUES_EQUAL(0, completed->DecompressionCpuTimeUs);
                 UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
                 UNIT_ASSERT_VALUES_EQUAL(
                     previousInvalidOffsets + 1,
@@ -1248,10 +1238,9 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         auto completed = ActorSystem.GrabEdgeEvent<
             TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
         UNIT_ASSERT(completed->ErrorSource == EErrorSource::BlobStorage);
-        UNIT_ASSERT(completed->ReadStats);
         UNIT_ASSERT_VALUES_EQUAL(
             blobOffsets.size() * blockSize,
-            completed->ReadStats->RequestedBytes);
+            completed->BytesCount);
     }
 
     Y_UNIT_TEST_F(ShouldReadBlobFail, TSetupEnvironment)
@@ -1326,10 +1315,9 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
         auto completed = ActorSystem.GrabEdgeEvent<
             TEvPartitionCommonPrivate::TEvReadBlobCompleted>();
         UNIT_ASSERT(completed->ErrorSource == EErrorSource::BlobStorage);
-        UNIT_ASSERT(completed->ReadStats);
         UNIT_ASSERT_VALUES_EQUAL(
             blobOffsets.size() * blockSize,
-            completed->ReadStats->RequestedBytes);
+            completed->BytesCount);
     }
 
     Y_UNIT_TEST_F(

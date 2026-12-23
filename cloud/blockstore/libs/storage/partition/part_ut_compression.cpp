@@ -1125,9 +1125,6 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                     !reboot,
                     metrics.CompressionRejectedCpuTimeUs.Value > 0);
                 UNIT_ASSERT_VALUES_EQUAL(
-                    range.Size() * DefaultBlockSize,
-                    metrics.RequestedBytes.Value);
-                UNIT_ASSERT_VALUES_EQUAL(
                     compressedSize + 8 * DefaultBlockSize,
                     counters->RequestCounters.ReadBlob.RequestBytes);
             }
@@ -1782,9 +1779,6 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             }
             const auto readCounters = TakePartCounters(partition);
             const auto& reads = readCounters->Cumulative;
-            UNIT_ASSERT_VALUES_EQUAL(
-                2 * blockCount * DefaultBlockSize,
-                reads.RequestedBytes.Value);
             UNIT_ASSERT_VALUES_EQUAL(
                 expectedRequestBytes,
                 readCounters->RequestCounters.ReadBlob.RequestBytes);

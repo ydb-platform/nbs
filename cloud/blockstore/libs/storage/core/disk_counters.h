@@ -415,11 +415,6 @@ struct TCumulativeDiskCounters
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
-    // Logical bytes requested across all blob read attempts.
-    TCounter RequestedBytes{
-        EPublishingPolicy::Repl,
-        TCumulativeCounter::ECounterType::Generic,
-        ECounterExpirationPolicy::Permanent};
     TCounter CompactionByReadStats{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
@@ -507,7 +502,6 @@ struct TCumulativeDiskCounters
         MakeMeta<&TCumulativeDiskCounters::CompressionAcceptedCpuTimeUs>(),
         MakeMeta<&TCumulativeDiskCounters::CompressionRejectedCpuTimeUs>(),
         MakeMeta<&TCumulativeDiskCounters::DecompressionCpuTimeUs>(),
-        MakeMeta<&TCumulativeDiskCounters::RequestedBytes>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByReadStats>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerRange>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerDisk>(),

@@ -50,10 +50,10 @@ private:
     const bool PassTraceIdToBlobstorage = false;
 
     std::optional<TValidatedBlobRead> ValidatedCompressedRead;
-    TBlobReadStats ReadStats{};
     TVector<TBlockRange32> QueryBlockRanges;
     TVector<NKikimr::TEvBlobStorage::TEvGet::TQuery> Queries;
     ui32 BytesCount = 0;
+    ui64 DecompressionCpuTimeUs{};
 
     TInstant RequestSent;
     TInstant ResponseReceived;
@@ -106,7 +106,7 @@ private:
         const NKikimr::TEvBlobStorage::TEvGetResult* msg,
         const TSgList& sglist,
         const NActors::TActorContext& ctx,
-        TDataThatCanBeProcessed* dataThatCanBeProcessed);
+        TDataThatCanBeProcessed* dataThatCanBeProcessed) const;
 
     TResultOrError<TVector<ui32>> DecompressReadResultToSglist(
         std::span<const NKikimr::TEvBlobStorage::TEvGetResult::TResponse>

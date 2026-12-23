@@ -554,7 +554,6 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         actual.CompressionAcceptedCpuTimeUs.Increment(42);
         actual.CompressionRejectedCpuTimeUs.Increment(17);
         actual.DecompressionCpuTimeUs.Increment(9);
-        actual.RequestedBytes.Increment(12288);
         source->RequestCounters.ReadBlob.AddRequest(1, 8292);
 
         const auto checkActual =
@@ -567,7 +566,6 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             UNIT_ASSERT_VALUES_EQUAL(42, value("CompressionAcceptedCpuTimeUs"));
             UNIT_ASSERT_VALUES_EQUAL(17, value("CompressionRejectedCpuTimeUs"));
             UNIT_ASSERT_VALUES_EQUAL(9, value("DecompressionCpuTimeUs"));
-            UNIT_ASSERT_VALUES_EQUAL(12288, value("RequestedBytes"));
             UNIT_ASSERT_VALUES_EQUAL(
                 8292,
                 counters->GetSubgroup("request", "ReadBlob")

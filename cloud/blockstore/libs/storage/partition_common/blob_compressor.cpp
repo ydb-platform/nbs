@@ -12,7 +12,6 @@
 
 #include <library/cpp/blockcodecs/codecs.h>
 
-#include <util/datetime/cputimer.h>
 #include <util/generic/algorithm.h>
 #include <util/generic/cast.h>
 #include <util/string/builder.h>
@@ -480,13 +479,13 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobForWrite(
     ui32 expectedBlockCount,
     bool calculateChecksums) const
 {
-    const ui64 startCycles = GetCycleCount();
+    const ui64 startCpuTimeUs = ThreadCPUTime();
     auto compressed = CompressBlobIfNeeded(
         blobPayload,
         blobId.Channel(),
         NKikimr::TErasureType::CrcModeNone,
         calculateChecksums);
-    const auto elapsed = CyclesToDurationSafe(GetCycleCount() - startCycles);
+    const ui64 cpuTimeUs = ThreadCPUTime() - startCpuTimeUs;
     if (HasError(compressed.GetError())) {
         ReportBlobCompressionError(
             FormatError(compressed.GetError()),
@@ -516,7 +515,7 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobForWrite(
             auto& time =
                 accepted ? counters->Cumulative.CompressionAcceptedCpuTimeUs
                          : counters->Cumulative.CompressionRejectedCpuTimeUs;
-            time.Increment(elapsed.MicroSeconds());
+            time.Increment(cpuTimeUs);
         });
     return compressed;
 }
