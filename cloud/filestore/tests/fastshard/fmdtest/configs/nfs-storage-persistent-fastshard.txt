@@ -11,6 +11,6 @@ FastShardDiskRegistryOwnerIdx: 2
 FastShardDiskRegistryLookupTimeout: 1000
 FastShardDevicePoolName: "fastshard"
 FastShardAllocationSize: 1073741824
-FastShardReservedSize: 212231782
+FastShardReservedSize: 134217728
 SizeToNodesRatio: 8192
 GidPropagationEnabled: true
