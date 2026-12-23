@@ -327,7 +327,7 @@ public:
 
     /**
      * Applies the compression policy and validates the metadata of accepted
-     * blobs. Records thread CPU time separately for accepted and
+     * blobs. Records elapsed compression time separately for accepted and
      * policy-rejected blobs. Errors trigger critical events and contribute
      * no time to either counter.
      *

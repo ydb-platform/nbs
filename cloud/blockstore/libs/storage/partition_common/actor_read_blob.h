@@ -53,7 +53,7 @@ private:
     TVector<TBlockRange32> QueryBlockRanges;
     TVector<NKikimr::TEvBlobStorage::TEvGet::TQuery> Queries;
     ui32 BytesCount = 0;
-    ui64 DecompressionCpuTimeUs{};
+    ui64 DecompressionElapsedTimeUs{};
 
     TInstant RequestSent;
     TInstant ResponseReceived;

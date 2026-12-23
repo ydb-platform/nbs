@@ -7,6 +7,7 @@
 #include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
 
+#include <util/datetime/cputimer.h>
 #include <util/generic/ptr.h>
 #include <util/string/builder.h>
 #include <util/string/join.h>
@@ -209,7 +210,7 @@ void TReadBlobActor::NotifyCompleted(
 
     request->BlobId = Request->BlobId;
     request->BytesCount = BytesCount;
-    request->DecompressionCpuTimeUs = DecompressionCpuTimeUs;
+    request->DecompressionElapsedTimeUs = DecompressionElapsedTimeUs;
     request->RequestTime = ResponseReceived - RequestSent;
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
@@ -387,18 +388,18 @@ TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     }
 
     TVector<ui32> blockChecksums;
-    const ui64 startCpuTimeUs = ThreadCPUTime();
+    const ui64 startCycles = GetCycleCount();
     const auto error = DecompressBlob(
         compressedBlobRead,
         data,
         sglist,
         ShouldCalculateChecksums ? &blockChecksums : nullptr);
-    const ui64 cpuTimeUs = ThreadCPUTime() - startCpuTimeUs;
+    const auto elapsed = CyclesToDurationSafe(GetCycleCount() - startCycles);
     if (HasError(error)) {
         return error;
     }
     if (!sglist.empty()) {
-        DecompressionCpuTimeUs = cpuTimeUs;
+        DecompressionElapsedTimeUs = elapsed.MicroSeconds();
     }
 
     return std::move(blockChecksums);

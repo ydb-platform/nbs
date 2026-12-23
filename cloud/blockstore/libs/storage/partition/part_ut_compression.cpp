@@ -868,10 +868,10 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             const auto& metrics = diskCounters->Cumulative;
             UNIT_ASSERT_VALUES_EQUAL(
                 expectCompressionTime && expectCompression,
-                metrics.CompressionAcceptedCpuTimeUs.Value > 0);
+                metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
             UNIT_ASSERT_VALUES_EQUAL(
                 expectCompressionTime && !expectCompression,
-                metrics.CompressionRejectedCpuTimeUs.Value > 0);
+                metrics.CompressionRejectedElapsedTimeUs.Value > 0);
             const auto& counters = diskCounters->Simple;
             UNIT_ASSERT_VALUES_EQUAL(
                 storedBytes,
@@ -1120,10 +1120,10 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 const auto& metrics = counters->Cumulative;
                 UNIT_ASSERT_VALUES_EQUAL(
                     !reboot,
-                    metrics.CompressionAcceptedCpuTimeUs.Value > 0);
+                    metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
                 UNIT_ASSERT_VALUES_EQUAL(
                     !reboot,
-                    metrics.CompressionRejectedCpuTimeUs.Value > 0);
+                    metrics.CompressionRejectedElapsedTimeUs.Value > 0);
                 UNIT_ASSERT_VALUES_EQUAL(
                     compressedSize + 8 * DefaultBlockSize,
                     counters->RequestCounters.ReadBlob.RequestBytes);
@@ -1264,8 +1264,12 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
 
         const auto diskCounters = TakePartCounters(partition);
         const auto& metrics = diskCounters->Cumulative;
-        UNIT_ASSERT_VALUES_EQUAL(0, metrics.CompressionAcceptedCpuTimeUs.Value);
-        UNIT_ASSERT_VALUES_EQUAL(0, metrics.CompressionRejectedCpuTimeUs.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionAcceptedElapsedTimeUs.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionRejectedElapsedTimeUs.Value);
     }
 
     Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionSettingsAreInvalid)
@@ -1404,10 +1408,10 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         const auto& metrics = diskCounters->Cumulative;
         UNIT_ASSERT_VALUES_EQUAL(
             expectCompression,
-            metrics.CompressionAcceptedCpuTimeUs.Value > 0);
+            metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
         UNIT_ASSERT_VALUES_EQUAL(
             compressionEnabled && poolKind != "unmapped" && !expectCompression,
-            metrics.CompressionRejectedCpuTimeUs.Value > 0);
+            metrics.CompressionRejectedElapsedTimeUs.Value > 0);
         UNIT_ASSERT(
             writtenBlobs.front() == MakeBlobId(TestTabletId, compactedBlobId));
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -1719,9 +1723,11 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
 
         const auto counters = TakePartCounters(partition);
         const auto& metrics = counters->Cumulative;
-        UNIT_ASSERT_GT(metrics.CompressionAcceptedCpuTimeUs.Value, 0);
-        UNIT_ASSERT_VALUES_EQUAL(0, metrics.CompressionRejectedCpuTimeUs.Value);
-        UNIT_ASSERT_VALUES_EQUAL(0, metrics.DecompressionCpuTimeUs.Value);
+        UNIT_ASSERT_GT(metrics.CompressionAcceptedElapsedTimeUs.Value, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionRejectedElapsedTimeUs.Value);
+        UNIT_ASSERT_VALUES_EQUAL(0, metrics.DecompressionElapsedTimeUs.Value);
 
         ui32 expectedChunk = 0;
         ui32 blobReads = 0;
@@ -1782,13 +1788,13 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 expectedRequestBytes,
                 readCounters->RequestCounters.ReadBlob.RequestBytes);
-            UNIT_ASSERT_GT(reads.DecompressionCpuTimeUs.Value, 0);
+            UNIT_ASSERT_GT(reads.DecompressionElapsedTimeUs.Value, 0);
             UNIT_ASSERT_VALUES_EQUAL(
                 0,
-                reads.CompressionAcceptedCpuTimeUs.Value);
+                reads.CompressionAcceptedElapsedTimeUs.Value);
             UNIT_ASSERT_VALUES_EQUAL(
                 0,
-                reads.CompressionRejectedCpuTimeUs.Value);
+                reads.CompressionRejectedElapsedTimeUs.Value);
         }
     }
 }

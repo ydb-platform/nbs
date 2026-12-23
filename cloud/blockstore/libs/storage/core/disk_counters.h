@@ -403,15 +403,15 @@ struct TCumulativeDiskCounters
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
     // Actual merged blob compression, independent of sampled size estimates.
-    TCounter CompressionAcceptedCpuTimeUs{
+    TCounter CompressionAcceptedElapsedTimeUs{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
-    TCounter CompressionRejectedCpuTimeUs{
+    TCounter CompressionRejectedElapsedTimeUs{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
-    TCounter DecompressionCpuTimeUs{
+    TCounter DecompressionElapsedTimeUs{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
@@ -499,9 +499,9 @@ struct TCumulativeDiskCounters
         MakeMeta<&TCumulativeDiskCounters::UncompressedBytesWritten>(),
         MakeMeta<&TCumulativeDiskCounters::CompressedBytesWritten>(),
         MakeMeta<&TCumulativeDiskCounters::ZeroBytesWritten>(),
-        MakeMeta<&TCumulativeDiskCounters::CompressionAcceptedCpuTimeUs>(),
-        MakeMeta<&TCumulativeDiskCounters::CompressionRejectedCpuTimeUs>(),
-        MakeMeta<&TCumulativeDiskCounters::DecompressionCpuTimeUs>(),
+        MakeMeta<&TCumulativeDiskCounters::CompressionAcceptedElapsedTimeUs>(),
+        MakeMeta<&TCumulativeDiskCounters::CompressionRejectedElapsedTimeUs>(),
+        MakeMeta<&TCumulativeDiskCounters::DecompressionElapsedTimeUs>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByReadStats>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerRange>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerDisk>(),

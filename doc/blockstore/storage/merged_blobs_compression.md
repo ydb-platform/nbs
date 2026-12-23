@@ -101,17 +101,17 @@ The chunk size can't be too small, because this will increase the index size and
 
 ### Compression metrics
 
-The partition reports cumulative CPU time in microseconds for merged writes,
-compaction and blob reads. These counters measure user and system CPU time
-on the calling thread. They exclude time when the thread is descheduled.
+The partition reports cumulative elapsed time in microseconds for merged
+writes, compaction and blob reads. These counters include time when the
+thread is descheduled during compression or decompression.
 
 | Operation | Counter |
 | --- | --- |
-| Compression of accepted blobs | `CompressionAcceptedCpuTimeUs` |
-| Compression of policy-rejected blobs | `CompressionRejectedCpuTimeUs` |
-| Decompression on reads | `DecompressionCpuTimeUs` |
+| Compression of accepted blobs | `CompressionAcceptedElapsedTimeUs` |
+| Compression of policy-rejected blobs | `CompressionRejectedElapsedTimeUs` |
+| Decompression on reads | `DecompressionElapsedTimeUs` |
 
-Sum the two compression counters for total compression CPU time. Both include
+Sum the two compression counters for total elapsed compression time. Both include
 input preparation, optional checksums, chunk compression and the policy decision.
 Attempts that fail compression or metadata validation contribute no time.
 The sampled estimates `CompressedBytesWritten` and `UncompressedBytesWritten`
@@ -127,7 +127,7 @@ uncompressed size of blocks fetched for compaction. Reading one block can
 require fetching an entire compressed chunk, while reading a hole requires
 no blob I/O.
 
-`DecompressionCpuTimeUs` measures CPU time inside `DecompressBlob` for
+`DecompressionElapsedTimeUs` measures elapsed time inside `DecompressBlob` for
 successful reads with compression metadata. It includes copying blocks and
 computing requested checksums. Waiting for BlobStorage, reading plain blobs
 and filling repair markers contribute no time.
