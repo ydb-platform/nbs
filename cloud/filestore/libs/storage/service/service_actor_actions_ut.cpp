@@ -141,6 +141,68 @@ auto GetFileSystemCounters(TTestEnv& env, const TString& fsId)
 
 Y_UNIT_TEST_SUITE(TStorageServiceActionsTest)
 {
+    Y_UNIT_TEST(ShouldExecuteQuery)
+    {
+        TTestEnv env;
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fsId = "test";
+        service.CreateFileStore(fsId, 1000);
+        const auto headers = service.InitSession(fsId, "client");
+        const TString name = "alpha\xff";
+        const auto nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, name))
+                ->Record.GetNode()
+                .GetId();
+
+        NProtoPrivate::TExecuteQueryRequest request;
+        request.SetFileSystemId(fsId);
+        request.SetQuery(
+            "SELECT Name, ChildId FROM NodeRefs WHERE Name != 'missing' "
+            "LIMIT 1");
+        TString input;
+        UNIT_ASSERT(
+            google::protobuf::util::MessageToJsonString(request, &input).ok());
+        const auto actionResponse =
+            service.ExecuteAction("ExecuteQuery", input);
+        NProtoPrivate::TExecuteQueryResponse response;
+        UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+                        actionResponse->Record.GetOutput(), &response)
+                        .ok());
+        UNIT_ASSERT_VALUES_EQUAL(2, response.ColumnsSize());
+        UNIT_ASSERT_VALUES_EQUAL("Name", response.GetColumns(0));
+        UNIT_ASSERT_VALUES_EQUAL("ChildId", response.GetColumns(1));
+        UNIT_ASSERT_VALUES_EQUAL(1, response.RowsSize());
+        UNIT_ASSERT_VALUES_EQUAL(2, response.GetRows(0).ValuesSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            name, response.GetRows(0).GetValues(0).GetBytesValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            nodeId, response.GetRows(0).GetValues(1).GetUint64Value());
+
+        for (const TString query: {"SELECT FROM", "SELECT * FROM MissingTable"})
+        {
+            request.SetQuery(query);
+            TString input;
+            google::protobuf::util::MessageToJsonString(request, &input);
+            const auto error =
+                service.AssertExecuteActionFailed("ExecuteQuery", input);
+            UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error->GetStatus());
+            response.Clear();
+            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+                            error->Record.GetOutput(), &response)
+                            .ok());
+            UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, response.GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, response.RowsSize());
+        }
+
+        for (const TString input: {"invalid json", "{}"}) {
+            const auto error =
+                service.AssertExecuteActionFailed("ExecuteQuery", input);
+            UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error->GetStatus());
+        }
+    }
+
     Y_UNIT_TEST(ShouldFail)
     {
         TTestEnv env;

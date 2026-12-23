@@ -77,6 +77,7 @@ namespace NCloud::NFileStore::NStorage {
                                                                                \
     xxx(RegisterRdmaPipeClient,     __VA_ARGS__)                               \
     xxx(SyncShardSessions,          __VA_ARGS__)                               \
+    xxx(ExecuteQuery,               __VA_ARGS__)                               \
                                                                                \
     FILESTORE_UNSAFE_TABLET_REQUESTS(xxx, __VA_ARGS__)                         \
 // FILESTORE_TABLET_PRIVATE_PROTO_REQUESTS
@@ -274,6 +275,9 @@ struct TEvIndexTablet
 
         EvSyncShardSessionsRequest = EvBegin + 101,
         EvSyncShardSessionsResponse,
+
+        EvExecuteQueryRequest = EvBegin + 103,
+        EvExecuteQueryResponse,
 
         EvEnd
     };

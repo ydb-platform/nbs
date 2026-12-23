@@ -176,6 +176,10 @@ void TStorageServiceActor::HandleExecuteAction(
             "listnodesinternal",
             &TStorageServiceActor::CreateListNodesInternalActor
         },
+        {
+            "executequery",
+            &TStorageServiceActor::CreateExecuteQueryActionActor
+        },
     };
 
     using TInstantAction = void (TStorageServiceActor::*)(

@@ -15,7 +15,6 @@ PEERDIR(
     cloud/filestore/libs/storage/model
     cloud/filestore/libs/storage/tablet/model
     cloud/filestore/libs/storage/tablet/protos
-    cloud/filestore/libs/storage/tablet/query
     cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common

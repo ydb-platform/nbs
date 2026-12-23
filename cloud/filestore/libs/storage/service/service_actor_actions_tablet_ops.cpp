@@ -350,4 +350,19 @@ IActorPtr TStorageServiceActor::CreateListNodesInternalActor(
         std::move(input));
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// ExecuteQuery
+
+IActorPtr TStorageServiceActor::CreateExecuteQueryActionActor(
+    TRequestInfoPtr requestInfo,
+    TString input)
+{
+    using TExecuteQueryActor = TTabletActionActor<
+        TEvIndexTablet::TEvExecuteQueryRequest,
+        TEvIndexTablet::TEvExecuteQueryResponse>;
+    return std::make_unique<TExecuteQueryActor>(
+        std::move(requestInfo),
+        std::move(input));
+}
+
 }   // namespace NCloud::NFileStore::NStorage

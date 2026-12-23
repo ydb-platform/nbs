@@ -8,7 +8,7 @@ using namespace NKikimr::NTabletFlatExecutor;
 ////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleExecuteQuery(
-    const TEvIndexTabletPrivate::TEvExecuteQueryRequest::TPtr& ev,
+    const TEvIndexTablet::TEvExecuteQueryRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
@@ -20,11 +20,10 @@ void TIndexTabletActor::HandleExecuteQuery(
         NCloud::Reply(
             ctx,
             *requestInfo,
-            std::make_unique<TEvIndexTabletPrivate::TEvExecuteQueryResponse>(
-                error));
+            std::make_unique<TEvIndexTablet::TEvExecuteQueryResponse>(error));
     };
 
-    auto query = NQuery::Parse(msg->Query);
+    auto query = NQuery::Parse(msg->Record.GetQuery());
     if (HasError(query.GetError())) {
         replyError(query.GetError());
         return;
@@ -36,8 +35,7 @@ void TIndexTabletActor::HandleExecuteQuery(
         return;
     }
 
-    AddInFlightRequest<TEvIndexTabletPrivate::TExecuteQueryMethod>(
-        *requestInfo);
+    AddInFlightRequest<TEvIndexTablet::TExecuteQueryMethod>(*requestInfo);
 
     ExecuteTx<TExecuteQuery>(
         ctx,
@@ -77,10 +75,22 @@ void TIndexTabletActor::CompleteTx_ExecuteQuery(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    auto response =
-        std::make_unique<TEvIndexTabletPrivate::TEvExecuteQueryResponse>(
-            std::move(args.Error));
-    response->Result = std::move(args.Result);
+    auto response = std::make_unique<TEvIndexTablet::TEvExecuteQueryResponse>(
+        std::move(args.Error));
+    for (auto& column: args.Result.Columns) {
+        response->Record.AddColumns(std::move(column));
+    }
+    for (auto& row: args.Result.Rows) {
+        auto* outputRow = response->Record.AddRows();
+        for (auto& value: row) {
+            auto* outputValue = outputRow->AddValues();
+            if (const auto* number = std::get_if<ui64>(&value)) {
+                outputValue->SetUint64Value(*number);
+            } else if (auto* bytes = std::get_if<TString>(&value)) {
+                outputValue->SetBytesValue(std::move(*bytes));
+            }
+        }
+    }
     NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
 }
 

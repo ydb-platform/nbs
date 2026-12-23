@@ -1699,7 +1699,7 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
         // before repairing it with unsafe ops.
         //
 
-        FILESTORE_HANDLE_REQUEST(ExecuteQuery, TEvIndexTabletPrivate)
+        FILESTORE_HANDLE_REQUEST(ExecuteQuery, TEvIndexTablet)
 
         //
         // Without WaitReady and CreateSession we won't even be able to connect

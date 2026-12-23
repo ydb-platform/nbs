@@ -19,6 +19,7 @@
 #include <cloud/filestore/libs/storage/tablet/model/request_metrics.h>
 #include <cloud/filestore/libs/storage/tablet/model/xattr_acl_helpers.h>
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
+#include <cloud/filestore/libs/storage/tablet/query/executor.h>
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
