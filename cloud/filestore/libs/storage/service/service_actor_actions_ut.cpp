@@ -1789,6 +1789,24 @@ Y_UNIT_TEST_SUITE(TStorageServiceActionsTest)
                 NKikimrHive::DRAIN_POLICY_KEEP_DOWN_UNTIL_RESTART),
             static_cast<int>(observedDownPolicy));
     }
+
+    Y_UNIT_TEST(ShouldFailListLocalFileStoresWithInvalidInput)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        // Input is not JSON: action replies with error once.
+        auto response =
+            service.AssertExecuteActionFailed("listlocalfilestores", "invalid");
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, response->GetStatus());
+
+        // Next request gets its own reply.
+        response = service.ExecuteAction("listlocalfilestores", "{}");
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
