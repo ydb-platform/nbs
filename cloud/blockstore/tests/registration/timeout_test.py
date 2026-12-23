@@ -400,6 +400,8 @@ def setup_and_run_test_for_server(node_type):
 
     r = client.get_storage_service_config().get("ManuallyPreemptedVolumesFile")
     assert r == node_type
+    registration_failures = get_bootstrap_counter(
+        nbs.counters, "NodeRegistrationFailures")
 
     nbs.kill()
 
@@ -407,6 +409,7 @@ def setup_and_run_test_for_server(node_type):
     server.stop(0)
     server_thread.join(timeout=1)
 
+    assert registration_failures is not None and registration_failures >= 2
     return True
 
 
