@@ -6981,6 +6981,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetHDDCompactionType(NProto::CT_LOAD);
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetAllowTidyUpPartitionMode(featureEnabled);
+            config.SetHDDMaxBlobsPerRangeInTidyUpMode(1);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
             TTidyUpTestEnv env(config);
@@ -7040,6 +7041,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         config.SetHDDCompactionType(NProto::CT_LOAD);
         config.SetHDDMaxBlobsPerRange(1000);
         config.SetAllowTidyUpPartitionMode(true);
+        config.SetHDDMaxBlobsPerRangeInTidyUpMode(1);
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
         TTidyUpTestEnv env(config);
@@ -7149,6 +7151,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetCollectGarbageThreshold(1000);
             config.SetHDDCompactionType(NProto::CT_LOAD);
             config.SetAllowTidyUpPartitionMode(true);
+            config.SetHDDMaxBlobsPerRangeInTidyUpMode(1);
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
@@ -7221,6 +7224,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         TControlBoard controlBoard;
         auto config = DefaultConfig();
         config.SetAllowTidyUpPartitionMode(true);
+        config.SetHDDMaxBlobsPerRangeInTidyUpMode(1);
         config.SetHDDMaxBlobsPerRange(1000);
         config.SetCleanupThreshold(1000);
         config.SetCollectGarbageThreshold(1000);
@@ -7505,6 +7509,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         for (const bool withoutData: {false, true}) {
             auto config = DefaultConfig();
             config.SetAllowTidyUpPartitionMode(true);
+            config.SetHDDMaxBlobsPerRangeInTidyUpMode(1);
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
