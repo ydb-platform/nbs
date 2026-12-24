@@ -208,7 +208,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
                     ++numInitiallyPreempted;
                     break;
                 }
-                case NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
+                case NProto::EPreemptionSource::SOURCE_DELAYED_LOCAL_MOUNT: {
                     ++numWaitingPull;
                     break;
                 }

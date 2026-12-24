@@ -198,7 +198,7 @@ Y_UNIT_TEST_SUITE(TServiceStateTest)
         volume->BindingType = NProto::BINDING_REMOTE;
         for (auto source:
              {NProto::SOURCE_INITIAL_MOUNT,
-              NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL,
+              NProto::SOURCE_DELAYED_LOCAL_MOUNT,
               NProto::SOURCE_BALANCER,
               NProto::SOURCE_MANUAL})
         {

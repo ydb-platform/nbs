@@ -312,10 +312,10 @@ void TServiceActor::RenderVolumeList(IOutputStream& out) const
                                         statusText = "Mounted (manually preempted)";
                                         break;
                                     }
-                                    case NProto::
-                                        SOURCE_INITIAL_MOUNT_WAITING_PULL: {
+                                    case NProto::SOURCE_DELAYED_LOCAL_MOUNT: {
                                         statusText =
-                                            "Mounted (initial, waiting pull)";
+                                            "Mounted (waiting for local "
+                                            "binding)";
                                         break;
                                     }
                                     default: {

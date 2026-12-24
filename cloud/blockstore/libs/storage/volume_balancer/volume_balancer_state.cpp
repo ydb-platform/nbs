@@ -69,10 +69,9 @@ bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
     return !IsLocal && PreemptionSource == NProto::SOURCE_BALANCER;
 }
 
-bool TVolumeBalancerState::TVolumeInfo::IsWaitingPull() const
+bool TVolumeBalancerState::TVolumeInfo::IsWaitingForPull() const
 {
-    return !IsLocal &&
-           PreemptionSource == NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL;
+    return !IsLocal && PreemptionSource == NProto::SOURCE_DELAYED_LOCAL_MOUNT;
 }
 
 TVolumeBalancerState::TVolumeBalancerState(
@@ -518,7 +517,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
         IsPreemptionEnabled(diskId, volume) && volume.IsPreemptedByBalancer();
 
     const bool waitingPull = StorageConfig->GetDelayLocalMountOnStartup() &&
-                             volume.IsWaitingPull() &&
+                             volume.IsWaitingForPull() &&
                              VolumeBalancerSwitch->IsBalancerEnabled();
 
     return (pushedByBalancer || waitingPull) && volume.NextPullAttempt <= now &&

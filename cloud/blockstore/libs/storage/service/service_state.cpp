@@ -29,7 +29,7 @@ bool ShouldChangePreemptionType(
             return false;
         }
         case NProto::SOURCE_BALANCER:
-        case NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
+        case NProto::SOURCE_DELAYED_LOCAL_MOUNT: {
             return candidate != NProto::SOURCE_NONE;
         }
         case NProto::SOURCE_NONE: {
@@ -53,7 +53,7 @@ bool ShouldTryNewBinding(
             return candidate == NProto::SOURCE_MANUAL;
         }
         case NProto::SOURCE_BALANCER:
-        case NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL: {
+        case NProto::SOURCE_DELAYED_LOCAL_MOUNT: {
             return candidate != NProto::SOURCE_NONE;
         }
         case NProto::SOURCE_NONE: {
@@ -362,7 +362,7 @@ NProto::EVolumeBinding TVolumeInfo::CalcVolumeBinding(
     // should not change binding
     if (PreemptionSource == NProto::SOURCE_MANUAL ||
         PreemptionSource == NProto::SOURCE_BALANCER ||
-        PreemptionSource == NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL)
+        PreemptionSource == NProto::SOURCE_DELAYED_LOCAL_MOUNT)
     {
         return BindingType;
     }

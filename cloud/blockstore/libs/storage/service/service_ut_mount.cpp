@@ -7202,10 +7202,10 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         runtime.ClearCounters();
         const auto sessionId = primary.MountVolume()->Record.GetSessionId();
         primary.ReadBlocks(DefaultDiskId, 0, sessionId);
-        CheckBinding(primary, false, NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL);
+        CheckBinding(primary, false, NProto::SOURCE_DELAYED_LOCAL_MOUNT);
 
         primary.MountVolume();
-        CheckBinding(primary, false, NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL);
+        CheckBinding(primary, false, NProto::SOURCE_DELAYED_LOCAL_MOUNT);
         UNIT_ASSERT(
             !runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
         UNIT_ASSERT(!runtime.GetCounter(TEvHiveProxy::EvLockTabletRequest));

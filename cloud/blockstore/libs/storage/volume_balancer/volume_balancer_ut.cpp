@@ -940,7 +940,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
                 {.DiskId = "vol8", .Source = NProto::SOURCE_INITIAL_MOUNT},
                 {.DiskId = "vol9", .Source = NProto::SOURCE_INITIAL_MOUNT},
                 {.DiskId = "vol10",
-                 .Source = NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL},
+                 .Source = NProto::SOURCE_DELAYED_LOCAL_MOUNT},
             },
             {{"vol0", 10}, {"vol1", 1}},
             .9,
