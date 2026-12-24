@@ -84,6 +84,30 @@ void SetStorageSgList(TOperation& op)
 }
 
 template <typename TResponse>
+void PrepareStorageBuffers(
+    TOperation<NProto::TReadBlocksLocalRequest, TResponse>& op)
+{
+    const auto bytes =
+        CalculateBytesCount(*op.Request, op.Request->GetBlockSize());
+    op.Payload = TRope(TString(bytes, '\0'));
+    SetStorageSgList(op);
+}
+
+template <typename TResponse>
+void PrepareStorageBuffers(
+    TOperation<NProto::TWriteBlocksLocalRequest, TResponse>& op)
+{
+    SetStorageSgList(op);
+}
+
+template <typename TResponse>
+void PrepareStorageBuffers(
+    TOperation<NProto::TZeroBlocksRequest, TResponse>& op)
+{
+    Y_UNUSED(op);
+}
+
+template <typename TResponse>
 NProto::TError PrepareStorageRequest(
     TOperation<NProto::TReadBlocksLocalRequest, TResponse>& op,
     const TEvService::TEvReadBlocksRequest& event)
@@ -99,13 +123,7 @@ NProto::TError PrepareStorageRequest(
     if (bytes > MaxSubRequestSize) {
         return MakeError(E_REJECTED, "IC V2 read size exceeds limit");
     }
-    if (auto error = op.Reservation->ReserveBytes(bytes); HasError(error)) {
-        return error;
-    }
-
-    op.Payload = TRope(TString(bytes, '\0'));
-    SetStorageSgList(op);
-    return {};
+    return op.Reservation->ReserveBytes(bytes);
 }
 
 template <typename TResponse>
@@ -126,8 +144,7 @@ NProto::TError PrepareStorageRequest(
         return MakeError(E_ARGUMENT, "unaligned IC V2 write size");
     }
     op.Request->BlocksCount = count;
-    SetStorageSgList(op);
-    return {};
+    return op.Reservation->ReserveBytes(size);
 }
 
 template <typename TResponse>
@@ -140,6 +157,38 @@ NProto::TError PrepareStorageRequest(
         return MakeError(E_ARGUMENT, "unexpected IC V2 zero payload");
     }
     return {};
+}
+
+template <typename TEventMethod, typename TRequest>
+std::shared_ptr<TOperation<TRequest, typename TEventMethod::TResponse>>
+TryCreateOperation(
+    IIncomingRequestPtr request,
+    TReservationPtr reservation,
+    TRequestCountersPtr counters)
+{
+    auto op = std::make_shared<
+        TOperation<TRequest, typename TEventMethod::TResponse>>();
+    op->Reservation = std::move(reservation);
+    NProto::TError error;
+    try {
+        auto event =
+            request->GetEvent().Release<typename TEventMethod::TRequest>();
+        op->Request->Swap(&event->Record);
+        error = PrepareStorageRequest(*op, *event);
+    } catch (...) {
+        error = MakeError(E_FAIL, CurrentExceptionMessage());
+    }
+    if (HasError(error)) {
+        ReplyError<typename TEventMethod::TResponse>(
+            *request,
+            error,
+            *counters);
+        return {};
+    }
+
+    op->Incoming = std::move(request);
+    op->Counters = std::move(counters);
+    return op;
 }
 
 template <typename TEvent, typename TResponse>
@@ -234,8 +283,7 @@ private:
         const TRequestCountersPtr& requestCounters)
     {
         ++*requestCounters->Requests;
-        auto [reservation, error] =
-            Tracker->Acquire(request->GetEvent().GetSize());
+        auto [reservation, error] = Tracker->Acquire(0);
         if (HasError(error)) {
             ReplyError<typename TEventMethod::TResponse>(
                 *request,
@@ -243,38 +291,29 @@ private:
                 *requestCounters);
             return;
         }
-        auto execute = [weak = weak_from_this(),
-                        reservation = std::move(reservation),
-                        request = std::move(request),
-                        counters = requestCounters]() mutable
+
+        auto op = TryCreateOperation<TEventMethod, typename TMethod::TRequest>(
+            std::move(request),
+            std::move(reservation),
+            requestCounters);
+        if (!op) {
+            return;
+        }
+
+        auto execute = [weak = weak_from_this(), op = std::move(op)]() mutable
         {
             auto self = weak.lock();
-            if (!self) {
-                auto error = MakeError(E_REJECTED, "IC V2 data target is gone");
+            auto error =
+                self ? self->Tracker->CheckRunning()
+                     : MakeError(E_REJECTED, "IC V2 data target is gone");
+            if (HasError(error)) {
                 ReplyError<typename TEventMethod::TResponse>(
-                    *request,
+                    *op->Incoming,
                     error,
-                    *counters);
+                    *op->Counters);
                 return;
             }
-            NProto::TError error;
-            try {
-                error = self->Tracker->CheckRunning();
-                if (!HasError(error)) {
-                    error = self->ExecuteRequest<TEventMethod, TMethod>(
-                        request,
-                        reservation,
-                        counters);
-                }
-            } catch (...) {
-                error = MakeError(E_FAIL, CurrentExceptionMessage());
-            }
-            if (request && HasError(error)) {
-                ReplyError<typename TEventMethod::TResponse>(
-                    *request,
-                    error,
-                    *counters);
-            }
+            self->ExecuteStorageRequest<TMethod>(std::move(op));
         };
         if (SyncExecute) {
             execute();
@@ -283,34 +322,12 @@ private:
         Executor->ExecuteSimple(std::move(execute));
     }
 
-    template <typename TEventMethod, typename TMethod>
-    NProto::TError ExecuteRequest(
-        IIncomingRequestPtr& incoming,
-        TReservationPtr reservation,
-        TRequestCountersPtr& counters)
-    {
-        auto event =
-            incoming->GetEvent().Release<typename TEventMethod::TRequest>();
-        auto op = std::make_shared<TOperation<
-            typename TMethod::TRequest,
-            typename TEventMethod::TResponse>>();
-        op->Reservation = std::move(reservation);
-        op->Service = Service;
-        op->Request->Swap(&event->Record);
-
-        if (auto error = PrepareStorageRequest(*op, *event); HasError(error)) {
-            return error;
-        }
-        op->Incoming = std::move(incoming);
-        op->Counters = std::move(counters);
-        ExecuteStorageRequest<TMethod>(std::move(op));
-        return {};
-    }
-
     template <typename TMethod, typename TOperation>
     void ExecuteStorageRequest(std::shared_ptr<TOperation> op)
     {
         try {
+            PrepareStorageBuffers(*op);
+            op->Service = Service;
             op->Context = MakeIntrusive<TCallContext>(
                 op->Request->GetHeaders().GetRequestId());
             auto future =
