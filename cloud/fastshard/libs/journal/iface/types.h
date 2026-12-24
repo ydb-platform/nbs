@@ -61,6 +61,7 @@ struct TJournalState
 {
     ui64 MaxSeenLsn = 0;
     ui64 LsnLowWatermark = 0;
+    ui64 LastAckedLsn = 0;
 };
 
 struct TJournalTail

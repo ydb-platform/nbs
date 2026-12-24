@@ -56,6 +56,7 @@ protected:
             out << "MaxSeenLsn: " << response.GetMaxSeenLsn() << Endl;
             out << "LsnLowWatermark: "
                 << response.GetLsnLowWatermark() << Endl;
+            out << "LastAckedLsn: " << response.GetLastAckedLsn() << Endl;
         }
         return true;
     }

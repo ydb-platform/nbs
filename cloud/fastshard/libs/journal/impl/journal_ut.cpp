@@ -2138,6 +2138,7 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         auto state = Journal->GetState();
         UNIT_ASSERT_VALUES_EQUAL(0, state.MaxSeenLsn);
         UNIT_ASSERT_VALUES_EQUAL(0, state.LsnLowWatermark);
+        UNIT_ASSERT_VALUES_EQUAL(0, state.LastAckedLsn);
 
         WriteThreeRecords();
         UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
@@ -2145,6 +2146,7 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         state = Journal->GetState();
         UNIT_ASSERT_VALUES_EQUAL(3, state.MaxSeenLsn);
         UNIT_ASSERT_VALUES_EQUAL(2, state.LsnLowWatermark);
+        UNIT_ASSERT_VALUES_EQUAL(3, state.LastAckedLsn);
     }
 
     // Advancing the lsn low watermark

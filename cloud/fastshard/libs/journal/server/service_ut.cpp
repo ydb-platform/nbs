@@ -1618,7 +1618,11 @@ Y_UNIT_TEST_SUITE(TServiceTest)
     {
         StartService();
 
-        Devices[0]->JournalState = {.MaxSeenLsn = 9, .LsnLowWatermark = 5};
+        Devices[0]->JournalState = {
+            .MaxSeenLsn = 9,
+            .LsnLowWatermark = 5,
+            .LastAckedLsn = 7,
+        };
 
         const auto& config = Configs[0];
 
@@ -1641,6 +1645,7 @@ Y_UNIT_TEST_SUITE(TServiceTest)
 
         UNIT_ASSERT_VALUES_EQUAL(9, response.GetMaxSeenLsn());
         UNIT_ASSERT_VALUES_EQUAL(5, response.GetLsnLowWatermark());
+        UNIT_ASSERT_VALUES_EQUAL(7, response.GetLastAckedLsn());
     }
 
     Y_UNIT_TEST_F(ShouldListDevicesSortedByUUID, TFixture)

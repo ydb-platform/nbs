@@ -363,6 +363,9 @@ message TDescribeDeviceResponse
 
     // The current lsn low watermark of the journal.
     uint64 LsnLowWatermark = 6;
+
+    // The log sequence number of the last acked record.
+    uint64 LastAckedLsn = 7;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

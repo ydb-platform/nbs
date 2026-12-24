@@ -899,7 +899,11 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
 
     Y_UNIT_TEST_F(ShouldDescribeJournal, TFixture)
     {
-        Journal->State = {.MaxSeenLsn = 9, .LsnLowWatermark = 5};
+        Journal->State = {
+            .MaxSeenLsn = 9,
+            .LsnLowWatermark = 5,
+            .LastAckedLsn = 7,
+        };
 
         const auto response = Device->DescribeJournal().GetValueSync();
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -908,6 +912,7 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
             FormatError(response.GetError()));
         UNIT_ASSERT_VALUES_EQUAL(9, response.GetResult().MaxSeenLsn);
         UNIT_ASSERT_VALUES_EQUAL(5, response.GetResult().LsnLowWatermark);
+        UNIT_ASSERT_VALUES_EQUAL(7, response.GetResult().LastAckedLsn);
     }
 
     Y_UNIT_TEST_F(ShouldWritePagesToDataStorePastJournal, TFixture)

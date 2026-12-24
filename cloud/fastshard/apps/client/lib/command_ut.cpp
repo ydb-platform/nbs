@@ -275,6 +275,7 @@ TEST(TFastShardClientTest, ShouldDescribeDevice)
     resp.SetJournalPageCount(1600);
     resp.SetMaxSeenLsn(44);
     resp.SetLsnLowWatermark(42);
+    resp.SetLastAckedLsn(43);
 
     EXPECT_TRUE(f.Run("describedevice", {"--device-uuid", "d1"}));
 
@@ -284,7 +285,8 @@ TEST(TFastShardClientTest, ShouldDescribeDevice)
         "DataPageCount: 6000\n"
         "JournalPageCount: 1600\n"
         "MaxSeenLsn: 44\n"
-        "LsnLowWatermark: 42\n",
+        "LsnLowWatermark: 42\n"
+        "LastAckedLsn: 43\n",
         f.Output->Str());
 }
 

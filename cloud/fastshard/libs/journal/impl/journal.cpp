@@ -1133,6 +1133,7 @@ TJournalState TJournal::GetState() const
     return {
         .MaxSeenLsn = MaxSeenLsn.load(std::memory_order_acquire),
         .LsnLowWatermark = LsnLowWatermark.load(std::memory_order_acquire),
+        .LastAckedLsn = LogPageIndex.GetLastIndexedLsn(),
     };
 }
 

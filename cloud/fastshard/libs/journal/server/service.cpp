@@ -536,6 +536,7 @@ public:
                 response.SetJournalPageCount(journalPageCount);
                 response.SetMaxSeenLsn(state.MaxSeenLsn);
                 response.SetLsnLowWatermark(state.LsnLowWatermark);
+                response.SetLastAckedLsn(state.LastAckedLsn);
                 return response;
             });
     }

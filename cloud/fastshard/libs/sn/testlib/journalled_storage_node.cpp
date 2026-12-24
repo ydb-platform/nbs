@@ -300,6 +300,7 @@ NProto::TDescribeDeviceResponse TJournalledStorageNode::DescribeDevice(
         Layout.LogMetaPageCount + Layout.LogDataPageCount);
     response.SetMaxSeenLsn(state.MaxSeenLsn);
     response.SetLsnLowWatermark(state.LsnLowWatermark);
+    response.SetLastAckedLsn(state.LastAckedLsn);
     return response;
 }
 
