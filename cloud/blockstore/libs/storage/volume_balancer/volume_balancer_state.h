@@ -77,7 +77,7 @@ private:
         bool IsPreempted() const;
         bool IsPreemptedByBalancer() const;
 
-        bool IsWaitingPull() const;
+        bool IsWaitingForPull() const;
     };
 
 public:

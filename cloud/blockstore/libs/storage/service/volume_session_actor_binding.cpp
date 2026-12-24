@@ -51,6 +51,10 @@ void TVolumeSessionActor::HandleChangeVolumeBindingRequest(
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
+    if (ShuttingDown || MountRequestActor || UnmountRequestActor) {
+        PostponeChangeVolumeBindingRequest(ev, ctx);
+        return;
+    }
 
     auto replyError = [&] (NProto::TError result)
     {

@@ -975,8 +975,7 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
                 msg->Record.GetIsHiveManaged() && Params.CanDelayLocalMount)
             {
                 Params.BindingType = NProto::BINDING_REMOTE;
-                Params.PreemptionSource =
-                    NProto::SOURCE_INITIAL_MOUNT_WAITING_PULL;
+                Params.PreemptionSource = NProto::SOURCE_DELAYED_LOCAL_MOUNT;
 
                 WaitForVolume(ctx, Config->GetLocalStartAddClientTimeout());
             } else if (Params.UseGentlePreemption) {
