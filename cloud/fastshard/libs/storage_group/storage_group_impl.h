@@ -50,12 +50,6 @@ NProto::TError ShiftToDevice(NProto::TWriteLogRecordRequest& request);
 NProto::TError ShiftToDevice(NProto::TReadPagesRequest& request);
 NProto::TError ShiftToClient(TVector<TPageGroup>* pageGroups);
 
-NProto::TError ValidateDevice(
-    TFastShardContext& ctx,
-    const TStorageGroupConfig& config,
-    ui32 groupType,
-    TDeviceProxy& proxy);
-
 ////////////////////////////////////////////////////////////////////////////////
 // A periodic job of the group, with sync stop in TearDown.
 
@@ -94,8 +88,14 @@ private:
     std::atomic<bool> BrokenFlag{false};
 };
 
-struct TGroupState
+////////////////////////////////////////////////////////////////////////////////
+
+using TDeviceProxies = TVector<IDeviceProxyPtr>;
+using TDeviceProxiesPtr = std::shared_ptr<const TDeviceProxies>;
+
+class TGroupState
 {
+public:
     TStorageGroupConfig Config;
     ITimerPtr Timer;
     TGroupHealth Health;
@@ -108,8 +108,6 @@ struct TGroupState
 
     ui64 Generation = 0;
 
-    TVector<TDeviceProxyPtr> Proxies;
-
     // Highest lsn the group has acked so far.
     silk::FiberSequencer QuorumLsn;
 
@@ -117,12 +115,23 @@ struct TGroupState
     silk::FiberSequencer ConfirmedLsn;
     ui64 LowWatermarkPushed = 0;
 
-    TGroupState(TStorageGroupConfig config, ITimerPtr timer)
+private:
+    mutable silk::FiberMutex DevicesLock;
+    TDeviceProxiesPtr Devices;
+
+public:
+    TGroupState(
+            TStorageGroupConfig config,
+            ITimerPtr timer,
+            TDeviceProxiesPtr devices)
         : Config(std::move(config))
         , Timer(std::move(timer))
+        , Devices(std::move(devices))
     {}
 
     NProto::TError CheckReady() const;
+
+    TDeviceProxiesPtr GetDevices() const;
 
     // Cancels and drains the requests in flight, then stops the loops.
     void Stop();
@@ -166,25 +175,25 @@ TResultOrError<TLoopPtr> RunLoop(
 void PushLowWatermark(
     TFastShardContext& ctx,
     TGroupHealth& health,
-    TDeviceProxy& proxy,
+    IDeviceProxy& proxy,
     ui64 lsn);
 
 void RenewSession(
     TFastShardContext& ctx,
     TGroupHealth& health,
-    TDeviceProxy& proxy,
+    IDeviceProxy& proxy,
     ui64 generation);
 
 ////////////////////////////////////////////////////////////////////////////////
 
 using TProxyCall = std::function<
-    NProto::TError(TFastShardContext& ctx, ui32 index, TDeviceProxy& proxy)>;
+    NProto::TError(TFastShardContext& ctx, ui32 index, IDeviceProxy& proxy)>;
 
 // Calls every proxy on a fiber of its own and waits for all of them.
 // Joins all, returns first error if any.
 NProto::TError ForEachProxy(
     TFastShardContext& ctx,
-    const TGroupState& state,
+    const TDeviceProxies& proxies,
     const TProxyCall& call);
 
 NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state);

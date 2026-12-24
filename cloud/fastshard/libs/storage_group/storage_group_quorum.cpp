@@ -50,6 +50,7 @@ using TQuorumStatePtr = std::shared_ptr<TQuorumState>;
 struct TWriteState: public TInflightRequest
 {
     NProto::TWriteLogRecordRequest Request;
+    TDeviceProxiesPtr Devices;
     silk::FiberSequencer Acked;
 
     std::atomic<ui32> Done = 0;
@@ -60,8 +61,8 @@ struct TWriteState: public TInflightRequest
 
     void Finish(TQuorumState& state)
     {
-        if (++Done == state.Proxies.size()) {
-            if (Acked.get() == state.Proxies.size()) {
+        if (++Done == Devices->size()) {
+            if (Acked.get() == Devices->size()) {
                 state.ConfirmedLsn.advance(Link.Lsn);
             }
 
@@ -76,7 +77,7 @@ struct TWriteDispatchParams
 {
     TQuorumStatePtr State;
     TWriteStatePtr Op;
-    TDeviceProxyPtr Proxy;
+    IDeviceProxyPtr Proxy;
 };
 
 int WriteDispatchFiberMain(TWriteDispatchParams* params) noexcept
@@ -118,6 +119,7 @@ ui64 GetLastLsn(const NProto::TReadJournalTailResponse& journal)
 NProto::TError ReplayOnDevicesBehind(
     TFastShardContext& ctx,
     const TQuorumState& state,
+    const TDeviceProxies& devices,
     const TVector<ui64>& maxLsnPerDevice,
     ui64 maxKnownLsn,
     const TJournalRecords& records)
@@ -143,7 +145,7 @@ NProto::TError ReplayOnDevicesBehind(
                 E_INVALID_STATE,
                 TStringBuilder()
                     << "journal tail does not continue "
-                    << state.Proxies[i]->DeviceUUID << " from lsn "
+                    << devices[i]->GetDeviceUUID() << " from lsn "
                     << maxLsnPerDevice[i]);
         }
 
@@ -152,8 +154,8 @@ NProto::TError ReplayOnDevicesBehind(
 
     return ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32 index, TDeviceProxy& proxy)
+        devices,
+        [&](TFastShardContext& ctx, ui32 index, IDeviceProxy& proxy)
             -> NProto::TError
         {
             for (int i = startPositions[index]; i >= 0 && i < records.size(); ++i) {
@@ -177,7 +179,7 @@ NProto::TError ReplayOnDevicesBehind(
 // Read records above @p afterLsn, from a device at @p maxKnownLsn.
 NProto::TError ReadRecordsAbove(
     TFastShardContext& ctx,
-    TDeviceProxy& source,
+    IDeviceProxy& source,
     ui64 afterLsn,
     ui64 maxKnownLsn,
     NProto::TReadJournalTailResponse* tail)
@@ -196,7 +198,7 @@ NProto::TError ReadRecordsAbove(
         return MakeError(
             E_INVALID_STATE,
             TStringBuilder()
-                << "journal of " << source.DeviceUUID
+                << "journal of " << source.GetDeviceUUID()
                 << " does not reach from lsn " << afterLsn << " to "
                 << maxKnownLsn);
     }
@@ -209,9 +211,10 @@ NProto::TError ReadRecordsAbove(
 // from its header read, or from the header page written to it.
 NProto::TError RebuildJournal(TFastShardContext& ctx, TQuorumState& state)
 {
-    TVector<ui64> maxLsnPerDevice(state.Proxies.size());
-    for (ui32 i = 0; i < state.Proxies.size(); ++i) {
-        maxLsnPerDevice[i] = state.Proxies[i]->GetLastAckedLsn();
+    const auto devices = state.GetDevices();
+    TVector<ui64> maxLsnPerDevice(devices->size());
+    for (ui32 i = 0; i < devices->size(); ++i) {
+        maxLsnPerDevice[i] = (*devices)[i]->GetLastAckedLsn();
     }
 
     auto low =
@@ -225,7 +228,7 @@ NProto::TError RebuildJournal(TFastShardContext& ctx, TQuorumState& state)
         NProto::TReadJournalTailResponse tail;
         auto error = ReadRecordsAbove(
             ctx,
-            *state.Proxies[source],
+            *(*devices)[source],
             *low,
             *high,
             &tail);
@@ -237,6 +240,7 @@ NProto::TError RebuildJournal(TFastShardContext& ctx, TQuorumState& state)
         error = ReplayOnDevicesBehind(
             ctx,
             state,
+            *devices,
             maxLsnPerDevice,
             *high,
             tail.GetRecords());
@@ -262,28 +266,32 @@ private:
 
 public:
     TQuorumMirroredStorageGroup(
-            TStorageGroupConfig config,
-            TVector<TStorageDevice> devices,
-            ITimerPtr timer)
-        : State(std::make_shared<TQuorumState>(
-              std::move(config),
-              std::move(timer)))
+        TStorageGroupConfig config,
+        TVector<TStorageDevice> devices,
+        ITimerPtr timer)
     {
-        State->WriteQuorum = devices.size() / 2 + 1;
-        State->Proxies.reserve(devices.size());
+        TDeviceProxies proxies;
+        proxies.reserve(devices.size());
         for (auto& device: devices) {
-            State->Proxies.push_back(std::make_shared<TDeviceProxy>(
+            proxies.push_back(CreateDeviceProxy(
                 std::move(device),
-                State->Config,
-                State->Timer));
+                config,
+                timer));
         }
+
+        State = std::make_shared<TQuorumState>(
+            std::move(config),
+            std::move(timer),
+            std::make_shared<TDeviceProxies>(std::move(proxies)));
+
+        State->WriteQuorum = devices.size() / 2 + 1;
     }
 
     TResultOrError<ui64> Init(ui64 generation) override
     {
         State->Generation = generation;
 
-        if (State->Proxies.empty()) {
+        if (State->GetDevices()->empty()) {
             return MakeError(E_ARGUMENT, "empty device configuration");
         }
 
@@ -335,12 +343,13 @@ public:
             return error;
         }
 
+        op->Devices = State->GetDevices();
         const ui32 threshold = State->Config.WriteBackpressureThreshold;
         ui32 quorum = State->WriteQuorum;
         if (threshold &&
             State->InflightTracker.GetInflightCount() > threshold)
         {
-            quorum = State->Proxies.size();
+            quorum = op->Devices->size();
         }
 
         return DoWrite(op, quorum);
@@ -411,7 +420,7 @@ private:
 
     NProto::TError DoWrite(const TWriteStatePtr& op, ui32 required)
     {
-        for (const auto& proxy: State->Proxies) {
+        for (const auto& proxy: *op->Devices) {
             const int r = silk::FiberScheduler::run(
                 WriteDispatchFiberMain,
                 TWriteDispatchParams{
@@ -450,7 +459,8 @@ private:
         TVector<TPageGroup>* pageGroups)
     {
         const ui64 required = State->QuorumLsn.get();
-        const ui32 count = State->Proxies.size();
+        const auto devices = State->GetDevices();
+        const ui32 count = devices->size();
         const ui32 start = State->Selector.fetch_add(
             1,
             std::memory_order_relaxed);
@@ -461,8 +471,8 @@ private:
                 << "no replica has reached expected lsn " << required);
 
         for (ui32 j = 0; j < count; ++j) {
-            auto& proxy = *State->Proxies[(start + j) % count];
-            if (!proxy.CanServe(required)) {
+            auto& proxy = *(*devices)[(start + j) % count];
+            if (proxy.GetLastAckedLsn() < required) {
                 continue;
             }
 

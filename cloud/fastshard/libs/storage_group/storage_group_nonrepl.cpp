@@ -32,17 +32,22 @@ private:
 
 public:
     TNonReplicatedStorageGroup(
-            TStorageGroupConfig config,
-            TStorageDevice device,
-            ITimerPtr timer)
-        : State(std::make_shared<TGroupState>(
-              std::move(config),
-              std::move(timer)))
+        TStorageGroupConfig config,
+        TStorageDevice device,
+        ITimerPtr timer)
     {
-        State->Proxies.push_back(std::make_shared<TDeviceProxy>(
+        auto proxy = CreateDeviceProxy(
             std::move(device),
-            State->Config,
-            State->Timer));
+            config,
+            timer);
+
+        auto devices = std::make_shared<TDeviceProxies>(
+            TDeviceProxies{std::move(proxy)});
+
+        State = std::make_shared<TGroupState>(
+            std::move(config),
+            std::move(timer),
+            std::move(devices));
     }
 
     TResultOrError<ui64> Init(ui64 generation) override
@@ -97,7 +102,8 @@ public:
             return error;
         }
 
-        auto error = State->Proxies[0]->Write(op.Ctx, request);
+        const auto devices = State->GetDevices();
+        auto error = devices->front()->Write(op.Ctx, request);
         if (!HasError(error)) {
             State->QuorumLsn.advance(link.Lsn);
             State->ConfirmedLsn.advance(link.Lsn);
@@ -139,7 +145,8 @@ public:
 
         SILK_DEBUG("nrg read: %s", request.ShortUtf8DebugString().c_str());
         NProto::TReadPagesResponse response;
-        auto error = State->Proxies[0]->Read(op.Ctx, request, &response);
+        const auto devices = State->GetDevices();
+        auto error = devices->front()->Read(op.Ctx, request, &response);
         State->InflightTracker.Remove(op);
         if (HasError(error)) {
             return error;
@@ -167,7 +174,7 @@ private:
             return error;
         }
 
-        const ui64 lastLsn = State->Proxies[0]->GetLastAckedLsn();
+        const ui64 lastLsn = State->GetDevices()->front()->GetLastAckedLsn();
         State->QuorumLsn.advance(lastLsn);
         State->ConfirmedLsn.advance(lastLsn);
 

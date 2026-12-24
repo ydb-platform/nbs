@@ -6,87 +6,64 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-#include <silk/fibers/sequencer.h>
-
 #include <util/generic/strbuf.h>
-#include <util/generic/string.h>
 
 #include <memory>
-#include <utility>
 
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/**
- * Keeping track of largest write lsn acked so far.
- */
-class TDeviceProxy
+// Member of storage group.
+struct IDeviceProxy
 {
-public:
-    const TString DeviceUUID;
+    virtual ~IDeviceProxy() = default;
 
-private:
-    const IStorageNodePtr StorageNode;
-    const TStorageGroupConfig Config;
-    const ITimerPtr Timer;
-    silk::FiberSequencer Acked;
+    virtual TStringBuf GetDeviceUUID() const = 0;
 
-public:
-    TDeviceProxy(
-            TStorageDevice device,
-            TStorageGroupConfig config,
-            ITimerPtr timer)
-        : DeviceUUID(std::move(device.DeviceUUID))
-        , StorageNode(std::move(device.Node))
-        , Config(std::move(config))
-        , Timer(std::move(timer))
-    {}
-
-    bool CanServe(ui64 lsn) const
-    {
-        return Acked.get() >= lsn;
-    }
-
-    NProto::TError Write(
+    virtual NProto::TError Acquire(
         TFastShardContext& ctx,
-        const NProto::TWriteLogRecordRequest& request);
+        ui64 generation) = 0;
 
-    NProto::TError Read(
+    virtual NProto::TError Release(
+        TFastShardContext& ctx,
+        ui64 generation) = 0;
+
+    // Initializes blank device, validates existing.
+    virtual NProto::TError Init(
+        TFastShardContext& ctx,
+        ui32 groupType) = 0;
+
+    // Largest write lsn acked so far.
+    virtual ui64 GetLastAckedLsn() const = 0;
+
+    virtual NProto::TError Write(
+        TFastShardContext& ctx,
+        const NProto::TWriteLogRecordRequest& request) = 0;
+
+    virtual NProto::TError Read(
         TFastShardContext& ctx,
         const NProto::TReadPagesRequest& request,
-        NProto::TReadPagesResponse* response);
+        NProto::TReadPagesResponse* response) = 0;
 
-    NProto::TError ReadJournalTail(
+    virtual NProto::TError ReadJournalTail(
         TFastShardContext& ctx,
         ui64 afterLsn,
         ui32 maxRecords,
-        NProto::TReadJournalTailResponse* response);
+        NProto::TReadJournalTailResponse* response) = 0;
 
-    ui64 GetLastAckedLsn() const
-    {
-        return Acked.get();
-    }
-
-    void SeedLsn(ui64 lsn)
-    {
-        Acked.advance(lsn);
-    }
-
-    NProto::TError AdvanceLsnLowWatermark(
+    virtual NProto::TError AdvanceLsnLowWatermark(
         TFastShardContext& ctx,
-        ui64 lsn);
-
-    NProto::TError Acquire(TFastShardContext& ctx, ui64 generation);
-
-    NProto::TError Release(TFastShardContext& ctx, ui64 generation);
-
-private:
-    NProto::TError MakeProxyError(
-        const NProto::TError& error,
-        TStringBuf what) const;
+        ui64 lsn) = 0;
 };
 
-using TDeviceProxyPtr = std::shared_ptr<TDeviceProxy>;
+using IDeviceProxyPtr = std::shared_ptr<IDeviceProxy>;
+
+////////////////////////////////////////////////////////////////////////////////
+
+IDeviceProxyPtr CreateDeviceProxy(
+    TStorageDevice device,
+    TStorageGroupConfig config,
+    ITimerPtr timer);
 
 }   // namespace NCloud::NFastShard
