@@ -37,4 +37,7 @@ message DisksConfig {
     // Captured in newly scheduled task requests; workers use the saved value
     // regardless of their local configuration.
     optional bool PreventConcurrentDiskModifications = 18 [default = false];
+    // Storage pool for ssd-direct-mirror3of5-group disks created without
+    // storage_pool_name in the request.
+    optional string SsdDirectMirror3Of5GroupStoragePoolName = 19;
 }

@@ -213,9 +213,10 @@ func (s *service) validateDiskRegistryBasedDiskCreation(
 
 func validateSsdDirectMirror3Of5GroupDiskCreation(
 	req *disk_manager.CreateDiskRequest,
+	storagePoolName string,
 ) error {
 
-	if len(req.StoragePoolName) == 0 {
+	if len(storagePoolName) == 0 {
 		return common.NewInvalidArgumentError(
 			"storage_pool_name is required for ssd-direct-mirror3of5-group disks",
 		)
@@ -308,12 +309,18 @@ func (s *service) prepareCreateDiskParams(
 	}
 
 	tabletVersion := uint32(req.TabletVersion)
+	storagePoolName := req.StoragePoolName
 
 	switch {
 	case nbs.IsDiskRegistryBasedDisk(kind):
 		err = s.validateDiskRegistryBasedDiskCreation(req)
 	case common.IsSsdDirectMirror3Of5GroupDiskKind(kind):
-		err = validateSsdDirectMirror3Of5GroupDiskCreation(req)
+		if len(storagePoolName) == 0 {
+			storagePoolName =
+				s.config.GetSsdDirectMirror3Of5GroupStoragePoolName()
+		}
+
+		err = validateSsdDirectMirror3Of5GroupDiskCreation(req, storagePoolName)
 	}
 	if err != nil {
 		return nil, err
@@ -332,7 +339,7 @@ func (s *service) prepareCreateDiskParams(
 		TabletVersion:           tabletVersion,
 		PlacementGroupId:        req.PlacementGroupId,
 		PlacementPartitionIndex: req.PlacementPartitionIndex,
-		StoragePoolName:         req.StoragePoolName,
+		StoragePoolName:         storagePoolName,
 		AgentIds:                req.AgentIds,
 		EncryptionDesc:          encryptionDesc,
 		RequireExactCellIdMatch: req.RequireExactCellIdMatch,
