@@ -648,6 +648,88 @@ func TestCreateDiskSsdDirectMirror3Of5GroupRequiresStoragePool(t *testing.T) {
 	require.ErrorContains(t, err, "storage_pool_name is required")
 }
 
+func TestCreateDiskSsdDirectMirror3Of5GroupUsesDefaultStoragePool(t *testing.T) {
+	ctx := context.Background()
+	diskService := &service{
+		config: &disks_config.DisksConfig{
+			SsdDirectMirror3Of5GroupStoragePoolName: proto.String("default"),
+		},
+	}
+
+	params, err := diskService.prepareCreateDiskParams(
+		ctx,
+		&disk_manager.CreateDiskRequest{
+			Src: &disk_manager.CreateDiskRequest_SrcEmpty{
+				SrcEmpty: &empty.Empty{},
+			},
+			Size: 4096,
+			Kind: disk_manager.DiskKind_DISK_KIND_SSD_DIRECT_MIRROR3OF5_GROUP,
+			DiskId: &disk_manager.DiskId{
+				ZoneId: "zone",
+				DiskId: "disk",
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "default", params.StoragePoolName)
+}
+
+func TestCreateDiskSsdDirectMirror3Of5GroupPrefersRequestStoragePool(t *testing.T) {
+	ctx := context.Background()
+	diskService := &service{
+		config: &disks_config.DisksConfig{
+			SsdDirectMirror3Of5GroupStoragePoolName: proto.String("default"),
+		},
+	}
+
+	params, err := diskService.prepareCreateDiskParams(
+		ctx,
+		&disk_manager.CreateDiskRequest{
+			Src: &disk_manager.CreateDiskRequest_SrcEmpty{
+				SrcEmpty: &empty.Empty{},
+			},
+			Size: 4096,
+			Kind: disk_manager.DiskKind_DISK_KIND_SSD_DIRECT_MIRROR3OF5_GROUP,
+			DiskId: &disk_manager.DiskId{
+				ZoneId: "zone",
+				DiskId: "disk",
+			},
+			StoragePoolName: "ddp1",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "ddp1", params.StoragePoolName)
+}
+
+func TestCreateDiskUsesDefaultStoragePoolOnlyForSsdDirectMirror3Of5Group(
+	t *testing.T,
+) {
+
+	ctx := context.Background()
+	diskService := &service{
+		config: &disks_config.DisksConfig{
+			SsdDirectMirror3Of5GroupStoragePoolName: proto.String("default"),
+		},
+	}
+
+	params, err := diskService.prepareCreateDiskParams(
+		ctx,
+		&disk_manager.CreateDiskRequest{
+			Src: &disk_manager.CreateDiskRequest_SrcEmpty{
+				SrcEmpty: &empty.Empty{},
+			},
+			Size: 4096,
+			Kind: disk_manager.DiskKind_DISK_KIND_SSD_NONREPLICATED,
+			DiskId: &disk_manager.DiskId{
+				ZoneId: "zone",
+				DiskId: "disk",
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.Empty(t, params.StoragePoolName)
+}
+
 func TestCreateDiskSsdDirectMirror3Of5GroupRejectsImageSource(t *testing.T) {
 	ctx := context.Background()
 	diskService := &service{
