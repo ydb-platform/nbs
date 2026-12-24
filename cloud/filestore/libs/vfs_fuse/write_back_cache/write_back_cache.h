@@ -11,7 +11,6 @@
 
 #include <library/cpp/threading/future/future.h>
 
-#include <util/generic/function_ref.h>
 #include <util/generic/size_literals.h>
 
 #include <memory>
@@ -163,25 +162,17 @@ public:
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TReadDataRequest> request);
 
-    /* If the write bypasses the cache, calls onBypassCache exactly once
-     * before requesting a barrier or calling the session. The callback runs
-     * synchronously during this call. Buffered writes skip the callback.
-     * The caller must keep the cache alive until WriteData() returns, including
-     * when the callback runs.
-     *
-     * Buffered writes complete once the data is stored in the cache.
+    /* Buffered writes complete once the data is stored in the cache.
      * If drain starts before the cache accepts a buffered write, the write
      * falls back to the direct path.
      *
-     * Writes requesting cache bypass or synchronous completion enter the fsync queue and run
-     * under a barrier that waits for earlier cached writes and blocks flushes
-     * until the direct write ends. If the cache is already drained, the write
-     * enters the fsync queue and goes straight to the session.
+     * Writes that bypass the cache run under a barrier that waits for earlier
+     * cached writes and blocks flushes until the direct write ends. If the
+     * cache is already drained, the write goes straight to the session.
      */
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> onBypassCache);
+        std::shared_ptr<NProto::TWriteDataRequest> request);
 
     /* The method returns a future that is fulfilled when all WriteData requests
      * associated with the node and started before the call are flushed - this
