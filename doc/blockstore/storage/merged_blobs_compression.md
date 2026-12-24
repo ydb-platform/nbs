@@ -117,15 +117,10 @@ Attempts that fail compression or metadata validation contribute no time.
 The sampled estimates `CompressedBytesWritten` and `UncompressedBytesWritten`
 remain independent.
 
-Estimate read amplification as
-`ΔReadBlob.RequestBytes / (ΔReadBlocks.RequestBytes + ΔRealSysBytesRead)`.
-Sum each counter's increase (Δ) across the same partitions over the same
-interval and skip intervals with a zero denominator. The numerator counts
-bytes requested from BlobStorage, including failed reads and blocks replaced
-with repair markers. The denominator combines logical user reads with the
-uncompressed size of blocks fetched for compaction. Reading one block can
-require fetching an entire compressed chunk, while reading a hole requires
-no blob I/O.
+`ReadBlocks.RequestBytes + RealSysBytesRead` gives the total size of the
+requested blocks in bytes. `ReadBlob.RequestBytes` counts bytes fetched from
+BlobStorage. To estimate read amplification, divide the bytes fetched by the
+bytes requested over the same interval.
 
 `DecompressionElapsedTimeUs` measures elapsed time inside `DecompressBlob` for
 successful reads with compression metadata. It includes copying blocks and
