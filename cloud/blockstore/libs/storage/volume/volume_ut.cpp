@@ -9018,6 +9018,106 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldKeepPartitionsForManualMaintenanceAfterGc)
+    {
+        for (const bool tidyUpEnabled: {false, true}) {
+            for (const ui32 partitionCount: {1u, 2u}) {
+                for (ui32 operation = 0; operation != 5; ++operation) {
+                    NProto::TStorageServiceConfig config;
+                    config.SetAllowTidyUpPartitionMode(tidyUpEnabled);
+                    auto runtime = PrepareTestActorRuntime(config);
+                    TVolumeClient volume(*runtime);
+                    volume.UpdateVolumeConfig(
+                        0, 0, 0, 0, false, 1,
+                        NCloud::NProto::STORAGE_MEDIA_HYBRID,
+                        1024, "vol0", "cloud", "folder", partitionCount, 512);
+                    const auto clientInfo = CreateVolumeClientInfo(
+                        NProto::VOLUME_ACCESS_READ_WRITE,
+                        NProto::VOLUME_MOUNT_LOCAL, false);
+                    volume.AddClient(clientInfo);
+                    volume.WriteBlocks(
+                        TBlockRange64::MakeOneBlock(0),
+                        clientInfo.GetClientId(), 1);
+                    volume.RemoveClient(clientInfo.GetClientId());
+
+                    TVector<TAutoPtr<IEventHandle>> reports;
+                    ui32 stops = 0;
+                    bool holdReports = true;
+                    const ui32 reportType = tidyUpEnabled
+                        ? TEvPartition::EvTidyUpCompleted
+                        : TEvPartition::EvGarbageCollectorCompleted;
+                    runtime->SetEventFilter(
+                        [&](auto&, auto& event)
+                        {
+                            if (holdReports &&
+                                event->GetTypeRewrite() == reportType)
+                            {
+                                reports.emplace_back(event.Release());
+                                return true;
+                            }
+                            stops += event->GetTypeRewrite() ==
+                                     TEvBootstrapper::EvStop;
+                            return false;
+                        });
+                    volume.RebootTablet();
+                    runtime->DispatchEvents({}, TDuration::Seconds(1));
+                    UNIT_ASSERT_VALUES_EQUAL(partitionCount, reports.size());
+                    stops = 0;
+
+                    switch (operation) {
+                        case 0: {
+                            // Use an explicit full-disk range for striped volumes.
+                            auto request = std::make_unique<
+                                TEvVolume::TEvCompactRangeRequest>();
+                            request->Record.SetDiskId("vol0");
+                            if (partitionCount > 1) {
+                                request->Record.SetBlocksCount(
+                                    1024 * partitionCount);
+                            }
+                            volume.SendToPipe(std::move(request));
+                            auto response = volume.RecvCompactRangeResponse();
+                            UNIT_ASSERT_C(
+                                SUCCEEDED(response->GetStatus()),
+                                response->GetErrorReason());
+                            break;
+                        }
+                        case 1:
+                            volume.CompactRange(
+                                TBlockRange64::MakeOneBlock(0), "manual");
+                            break;
+                        case 2:
+                            volume.CheckRange("vol0", 0, 1);
+                            break;
+                        case 3: {
+                            auto request = std::make_unique<
+                                TEvVolume::TEvScanDiskRequest>();
+                            request->Record.SetDiskId("vol0");
+                            request->Record.SetBatchSize(10);
+                            volume.SendToPipe(std::move(request));
+                            auto response = volume.RecvScanDiskResponse();
+                            UNIT_ASSERT_C(
+                                SUCCEEDED(response->GetStatus()),
+                                response->GetErrorReason());
+                            break;
+                        }
+                        case 4:
+                            volume.RebuildMetadata(
+                                NProto::ERebuildMetadataType::BLOCK_COUNT, 10);
+                            break;
+                    }
+
+                    holdReports = false;
+                    for (auto& report: reports) {
+                        runtime->Send(report.Release());
+                    }
+                    runtime->DispatchEvents({}, TDuration::Seconds(1));
+                    UNIT_ASSERT_VALUES_EQUAL(0, stops);
+                    volume.WaitReady();
+                }
+            }
+        }
+    }
+
     Y_UNIT_TEST(ShouldResumeTidyUpAfterPartitionRestart)
     {
         NProto::TStorageServiceConfig config;
