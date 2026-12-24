@@ -149,8 +149,8 @@ public:
     bool IsDrained() const;
 
     /* If the cache has drained, sends the read straight to the session.
-     * Before drain completes, uses a barrier if isDirect is set. The barrier
-     * waits for earlier cached writes on the node to be flushed and evicted,
+     * Before drain completes, reads requesting cache bypass use a
+     * barrier that waits for earlier cached writes to be flushed and evicted,
      * then blocks flushes on that node until the read finishes.
      *
      * Otherwise, reads from the cache if it covers the full range. For a
@@ -161,8 +161,7 @@ public:
      */
     NThreading::TFuture<NProto::TReadDataResponse> ReadData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TReadDataRequest> request,
-        bool isDirect);
+        std::shared_ptr<NProto::TReadDataRequest> request);
 
     /* If the write bypasses the cache, calls onBypassCache exactly once
      * before requesting a barrier or calling the session. The callback runs
@@ -174,15 +173,14 @@ public:
      * If drain starts before the cache accepts a buffered write, the write
      * falls back to the direct path.
      *
-     * Direct writes enter the fsync queue and run under a barrier. The
-     * barrier waits for earlier cached writes and blocks flushes until the
-     * direct write ends. If the cache is already drained at the initial
-     * check, the write enters the fsync queue and goes straight to the session.
+     * Writes requesting cache bypass or synchronous completion enter the fsync queue and run
+     * under a barrier that waits for earlier cached writes and blocks flushes
+     * until the direct write ends. If the cache is already drained, the write
+     * enters the fsync queue and goes straight to the session.
      */
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect,
         TFunctionRef<void()> onBypassCache);
 
     /* The method returns a future that is fulfilled when all WriteData requests

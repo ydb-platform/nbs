@@ -33,10 +33,14 @@ ui32 GetWriteSyncFlags(int flags)
     return flags & (O_SYNC | O_DSYNC);
 }
 
+bool IsGuestWriteBack(const fuse_file_info* fi)
+{
+    return fi->writepage != 0;
+}
+
 bool IsDirectIo(const fuse_file_info* fi)
 {
-    // Skip server-side caching for writes already cached by the guest
-    return fi->writepage || (fi->flags & (O_DIRECT | O_SYNC | O_DSYNC));
+    return (fi->flags & O_DIRECT) != 0;
 }
 
 void InitNodeInfo(
@@ -704,6 +708,7 @@ void TFileSystem::Read(
     request->SetHandle(fi->fh);
     request->SetOffset(offset);
     request->SetLength(size);
+    request->SetBypassCache(IsDirectIo(fi));
 
     // Build iovecs for both local and Kikimr services - the data is read
     // directly into the fuse output buffers (shared memory).
@@ -753,8 +758,7 @@ void TFileSystem::Read(
         WriteBackCache
             ? WriteBackCache.ReadData(
                   std::move(callContext),
-                  std::move(request),
-                  IsDirectIo(fi))
+                  std::move(request))
             : Session->ReadData(std::move(callContext), std::move(request));
 
     future.Subscribe(std::move(callback));
@@ -792,7 +796,7 @@ void TFileSystem::Write(
     request->SetBufferOffset(alignedBuffer.AlignedDataOffset());
     request->SetBuffer(alignedBuffer.TakeBuffer());
     request->SetFlags(GetWriteSyncFlags(fi->flags));
-
+    request->SetBypassCache(IsGuestWriteBack(fi) || IsDirectIo(fi));
 
     DoWrite(callContext, req, ino, std::move(request), buffer.size(), fi);
 }
@@ -821,7 +825,6 @@ void TFileSystem::DoWrite(
         writeFuture = WriteBackCache.WriteData(
             callContext,
             std::move(request),
-            IsDirectIo(fi),
             enqueueToFSyncQueue);
     } else {
         enqueueToFSyncQueue();
@@ -910,6 +913,7 @@ void TFileSystem::WriteBuf(
     request->SetHandle(fi->fh);
     request->SetOffset(offset);
     request->SetFlags(GetWriteSyncFlags(fi->flags));
+    request->SetBypassCache(IsGuestWriteBack(fi) || IsDirectIo(fi));
 
     DoWrite(callContext, req, ino, std::move(request), size, fi);
 }
