@@ -24,6 +24,7 @@ type CreateFileStoreOpts struct {
 	StorageMediaKind coreprotos.EStorageMediaKind
 
 	ShardCount           *uint32
+	FastShardCount       *uint32
 	FastShardStorageKind *fastshard_protos.EFastShardStorageKind
 }
 
@@ -195,6 +196,7 @@ func (client *Client) CreateFileStore(
 		req.BlocksCount = opts.BlocksCount
 		req.StorageMediaKind = opts.StorageMediaKind
 		req.ShardCount = opts.ShardCount
+		req.FastShardCount = opts.FastShardCount
 		req.FastShardStorageKind = opts.FastShardStorageKind
 	}
 

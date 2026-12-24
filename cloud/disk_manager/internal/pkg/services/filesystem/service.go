@@ -72,7 +72,7 @@ func prepareFastshardKind(
 ) (types.FilesystemFastshardKind, error) {
 
 	switch kind {
-	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_UNSPECIFIED:
+	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE:
 		return types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE, nil
 	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL:
 		return types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL, nil

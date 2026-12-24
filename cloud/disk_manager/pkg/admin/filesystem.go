@@ -166,7 +166,7 @@ type fastshardKind disk_manager.FilesystemFastshardKind
 
 var stringToFastshardKind = map[string]fastshardKind{
 	"none": fastshardKind(
-		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_UNSPECIFIED,
+		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE,
 	),
 	"nonrepl": fastshardKind(
 		disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL,
