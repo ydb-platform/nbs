@@ -499,3 +499,89 @@ func TestFilesystemServiceCreateExternalFilesystem(t *testing.T) {
 
 	testcommon.CheckConsistency(t, ctx)
 }
+
+func TestFilesystemServiceCreateDeleteQuota(t *testing.T) {
+	ctx := testcommon.NewContext()
+
+	client, err := testcommon.NewClient(ctx)
+	require.NoError(t, err)
+	defer client.Close()
+
+	filesystemID := &disk_manager.FilesystemId{
+		ZoneId:       "zone-a",
+		FilesystemId: t.Name(),
+	}
+
+	reqCtx := testcommon.GetRequestContext(t, ctx)
+	operation, err := client.CreateFilesystem(
+		reqCtx,
+		&disk_manager.CreateFilesystemRequest{
+			FilesystemId: filesystemID,
+			BlockSize:    4096,
+			Size:         4096000,
+			Kind:         disk_manager.FilesystemKind_FILESYSTEM_KIND_HDD,
+			CloudId:      "cloud",
+			FolderId:     "folder",
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.CreateQuota(
+		reqCtx,
+		&disk_manager.CreateQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "quota",
+			MaxBytes:     1024 * 1024,
+			MaxNodes:     10,
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	nfsClient := testcommon.NewNfsTestingClient(t, ctx, "zone-a")
+	defer nfsClient.Close()
+
+	quotas, err := nfsClient.ListQuotas(ctx, filesystemID.FilesystemId)
+	require.NoError(t, err)
+	require.Len(t, quotas, 1)
+	require.Equal(t, "quota", quotas[0].Name)
+	require.Equal(t, uint64(1024*1024), quotas[0].MaxBytes)
+	require.Equal(t, uint64(10), quotas[0].MaxNodes)
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.DeleteQuota(
+		reqCtx,
+		&disk_manager.DeleteQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "quota",
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	quotas, err = nfsClient.ListQuotas(ctx, filesystemID.FilesystemId)
+	require.NoError(t, err)
+	require.Empty(t, quotas)
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.DeleteFilesystem(
+		reqCtx,
+		&disk_manager.DeleteFilesystemRequest{
+			FilesystemId: filesystemID,
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	testcommon.CheckConsistency(t, ctx)
+}

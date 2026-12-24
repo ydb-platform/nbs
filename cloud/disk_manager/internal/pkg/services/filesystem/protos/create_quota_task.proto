@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package filesystem;
+
+import "cloud/disk_manager/internal/pkg/services/filesystem/protos/filesystem.proto";
+
+option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+message CreateQuotaRequest {
+    FilesystemId Filesystem = 1;
+    string QuotaId = 2;
+    uint64 MaxBytes = 3;
+    uint64 MaxNodes = 4;
+}
+
+message CreateQuotaTaskState {}

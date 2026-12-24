@@ -378,6 +378,93 @@ func (s *service) DescribeFilesystemModel(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func (s *service) CreateQuota(
+	ctx context.Context,
+	req *disk_manager.CreateQuotaRequest,
+) (string, error) {
+
+	if req.FilesystemId == nil ||
+		len(req.FilesystemId.ZoneId) == 0 ||
+		len(req.FilesystemId.FilesystemId) == 0 ||
+		len(req.QuotaId) == 0 {
+
+		return "", common.NewInvalidArgumentError(
+			"some of parameters are empty, req=%v",
+			req,
+		)
+	}
+
+	zoneID, err := s.getZoneIDForExistingFilesystem(ctx, req.FilesystemId)
+	if err != nil {
+		return "", err
+	}
+
+	return s.scheduler.ScheduleTask(
+		ctx,
+		"filesystem.CreateQuota",
+		"",
+		&protos.CreateQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       zoneID,
+				FilesystemId: req.FilesystemId.FilesystemId,
+			},
+			QuotaId:  req.QuotaId,
+			MaxBytes: req.MaxBytes,
+			MaxNodes: req.MaxNodes,
+		},
+	)
+}
+
+func (s *service) DeleteQuota(
+	ctx context.Context,
+	req *disk_manager.DeleteQuotaRequest,
+) (string, error) {
+
+	if req.FilesystemId == nil ||
+		len(req.FilesystemId.ZoneId) == 0 ||
+		len(req.FilesystemId.FilesystemId) == 0 ||
+		len(req.QuotaId) == 0 {
+
+		return "", common.NewInvalidArgumentError(
+			"some of parameters are empty, req=%v",
+			req,
+		)
+	}
+
+	// The quota may outlive its filesystem, so the filesystem record is not
+	// required here. It is used only to find the cell while it still exists.
+	filesystemMeta, err := s.resourceStorage.GetFilesystemMeta(
+		ctx,
+		req.FilesystemId.FilesystemId,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	zoneID := req.FilesystemId.ZoneId
+	if filesystemMeta != nil && len(filesystemMeta.ZoneID) != 0 {
+		zoneID = filesystemMeta.ZoneID
+	} else if err := s.validateFilesystemZone(zoneID); err != nil {
+		return "", err
+	}
+
+	return s.scheduler.ScheduleNonCancellableTask(
+		ctx,
+		"filesystem.DeleteQuota",
+		"", // description
+		"", // zoneID
+		&protos.DeleteQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       zoneID,
+				FilesystemId: req.FilesystemId.FilesystemId,
+			},
+			QuotaId: req.QuotaId,
+		},
+	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 func NewService(
 	taskScheduler tasks.Scheduler,
 	config *config.FilesystemConfig,

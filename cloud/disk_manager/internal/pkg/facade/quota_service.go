@@ -4,6 +4,8 @@ import (
 	"context"
 
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem"
+	"github.com/ydb-platform/nbs/cloud/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -12,6 +14,8 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type quotaService struct {
+	taskScheduler tasks.Scheduler
+	service       filesystem.Service
 }
 
 func (s *quotaService) Create(
@@ -19,10 +23,12 @@ func (s *quotaService) Create(
 	req *disk_manager.CreateQuotaRequest,
 ) (*disk_manager.Operation, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.Create is not implemented yet",
-	)
+	taskID, err := s.service.CreateQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return getOperation(ctx, s.taskScheduler, taskID)
 }
 
 func (s *quotaService) Delete(
@@ -30,10 +36,12 @@ func (s *quotaService) Delete(
 	req *disk_manager.DeleteQuotaRequest,
 ) (*disk_manager.Operation, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.Delete is not implemented yet",
-	)
+	taskID, err := s.service.DeleteQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return getOperation(ctx, s.taskScheduler, taskID)
 }
 
 func (s *quotaService) Update(
@@ -82,6 +90,14 @@ func (s *quotaService) List(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func RegisterQuotaService(server *grpc.Server) {
-	disk_manager.RegisterQuotaServiceServer(server, &quotaService{})
+func RegisterQuotaService(
+	server *grpc.Server,
+	taskScheduler tasks.Scheduler,
+	service filesystem.Service,
+) {
+
+	disk_manager.RegisterQuotaServiceServer(server, &quotaService{
+		taskScheduler: taskScheduler,
+		service:       service,
+	})
 }
