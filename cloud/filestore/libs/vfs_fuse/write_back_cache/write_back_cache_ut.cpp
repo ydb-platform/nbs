@@ -2208,14 +2208,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
     Y_UNIT_TEST(ShouldRouteBufferedIOWhileDraining)
     {
-        int enqueuedCount = 0;
-        const auto onBypassCache = [&] { ++enqueuedCount; };
-
         TBootstrap b;
 
         auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
         int directWrites = 0;
-        int enqueuedAtDispatch = 0;
         std::shared_ptr<const NProto::TWriteDataRequest> fallbackRequest;
         b.Session->WriteDataHandler = [&](auto, const auto& request)
         {
@@ -2223,7 +2219,6 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
                 return flushResponse.GetFuture();
             }
             ++directWrites;
-            enqueuedAtDispatch = enqueuedCount;
             if (request->GetOffset() == 3) {
                 fallbackRequest = request;
             }
@@ -2255,15 +2250,11 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             request->SetHandle(101);
             request->SetOffset(offset);
             request->SetBuffer("abc");
-            return b.Cache.WriteData(
-                b.CallContext,
-                std::move(request),
-                false /* isDirect */,
-                onBypassCache);
+            return b.Cache.WriteData(b.CallContext, std::move(request));
         };
 
         UNIT_ASSERT(!HasError(write(0).GetValue()));
-        UNIT_ASSERT_VALUES_EQUAL(0, enqueuedCount);
+        UNIT_ASSERT_VALUES_EQUAL(0, directWrites);
 
         b.Cache.Drain();
         UNIT_ASSERT(!b.Cache.IsDrained());
@@ -2275,13 +2266,11 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         // Drain is in progress, so this buffered write must fall back.
         auto fallbackWrite = write(3);
-        UNIT_ASSERT_VALUES_EQUAL(1, enqueuedCount);
         UNIT_ASSERT(!fallbackWrite.IsReady());
         UNIT_ASSERT_VALUES_EQUAL(0, directWrites);
         flushResponse.SetValue({});
         UNIT_ASSERT(!HasError(fallbackWrite.GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
-        UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
         UNIT_ASSERT(fallbackRequest);
         // The buffered path sets the filesystem ID before checking admission.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -2303,7 +2292,6 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         UNIT_ASSERT(!HasError(write(6).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(2, directWrites);
-        UNIT_ASSERT_VALUES_EQUAL(2, enqueuedAtDispatch);
         UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
         b.Cache.Shutdown().GetValue();
         b.Cache.Shutdown().GetValue();
