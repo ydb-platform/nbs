@@ -8897,17 +8897,23 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             }
             return false;
         });
-        const auto tidyUp = [&] {
+        const auto tidyUp = [&](bool shouldStart) {
             const auto response = volume.TidyUpPartitions("vol0");
             UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
-            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            if (shouldStart) {
+                runtime->WaitFor("manual tidy-up completed", [&] {
+                    return reboots == 1 && boots == 2 && stops == 2;
+                });
+            } else {
+                runtime->DispatchEvents({}, TDuration::Seconds(1));
+            }
             volume.ReconnectPipe();
         };
         // Both runs start idle partitions even after the persistent flag was
         // reset, and completion from the previous run must not be reused.
         for (ui32 attempt = 0; attempt < 2; ++attempt) {
             boots = stops = reboots = 0;
-            tidyUp();
+            tidyUp(true);
             UNIT_ASSERT_VALUES_EQUAL(1, reboots);
             UNIT_ASSERT_VALUES_EQUAL(2, boots);
             UNIT_ASSERT_VALUES_EQUAL(2, stops);
@@ -8916,7 +8922,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         volume.AddClient(clientInfo);
         volume.WaitReady();
         boots = stops = reboots = 0;
-        tidyUp();
+        tidyUp(false);
         UNIT_ASSERT_VALUES_EQUAL(0, reboots);
         UNIT_ASSERT_VALUES_EQUAL(0, boots);
         UNIT_ASSERT_VALUES_EQUAL(0, stops);
@@ -8946,7 +8952,9 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             return false;
         });
         volume.TidyUpPartitions("vol0");
-        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        runtime->WaitFor("held manual tidy-up completion", [&] {
+            return boots == 1 && completions == 1;
+        });
         UNIT_ASSERT_VALUES_EQUAL(1, boots);
         UNIT_ASSERT_VALUES_EQUAL(1, completions);
         UNIT_ASSERT_VALUES_EQUAL(0, stops);
@@ -8955,7 +8963,9 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         holdCompletion = false;
         boots = stops = completions = 0;
         volume.RebootTablet();
-        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        runtime->WaitFor("resumed manual tidy-up completed", [&] {
+            return boots == 1 && completions != 0 && stops == 2;
+        });
         UNIT_ASSERT_VALUES_EQUAL(1, boots);
         UNIT_ASSERT(completions);
         // Stop the old partition on reboot, then the resumed one on completion.
