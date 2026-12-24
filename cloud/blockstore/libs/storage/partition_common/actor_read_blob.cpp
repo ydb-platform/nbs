@@ -7,9 +7,11 @@
 #include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
 
+#include <util/datetime/cputimer.h>
 #include <util/generic/ptr.h>
 #include <util/string/builder.h>
 #include <util/string/join.h>
+#include <util/system/datetime.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -208,6 +210,7 @@ void TReadBlobActor::NotifyCompleted(
 
     request->BlobId = Request->BlobId;
     request->BytesCount = BytesCount;
+    request->DecompressionElapsedTimeUs = DecompressionElapsedTimeUs;
     request->RequestTime = ResponseReceived - RequestSent;
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
@@ -376,7 +379,7 @@ bool TReadBlobActor::FillBrokenDataAndFilterItOut(
 TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     std::span<const TEvBlobStorage::TEvGetResult::TResponse> responses,
     std::span<const TBlockDataRef> sglist,
-    TValidatedBlobRead& compressedBlobRead) const
+    const TValidatedBlobRead& compressedBlobRead)
 {
     TRope data;
     for (const auto& response: responses) {
@@ -385,13 +388,18 @@ TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
     }
 
     TVector<ui32> blockChecksums;
+    const ui64 startCycles = GetCycleCount();
     const auto error = DecompressBlob(
         compressedBlobRead,
         data,
         sglist,
         ShouldCalculateChecksums ? &blockChecksums : nullptr);
+    const auto elapsed = CyclesToDurationSafe(GetCycleCount() - startCycles);
     if (HasError(error)) {
         return error;
+    }
+    if (!sglist.empty()) {
+        DecompressionElapsedTimeUs = elapsed.MicroSeconds();
     }
 
     return std::move(blockChecksums);

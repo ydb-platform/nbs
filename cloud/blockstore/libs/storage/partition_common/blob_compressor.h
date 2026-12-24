@@ -37,8 +37,18 @@ using TBlobId2CompressionMetadataMap =
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// An explicit marker identifies an uncompressed blob. Only a missing entry is
-// rejected when verification is on.
+/**
+ * Checks whether the reader knows the blob's compression status.
+ *
+ * @param verify - Require a metadata entry for the blob.
+ * @param readerTabletId - ID of the tablet reading the blob.
+ * @param blobId - ID of the blob to read.
+ * @param metadataKnown - True if the entry contains compression metadata or
+ *  an explicit marker for an uncompressed blob.
+ *
+ * @return - @c E_REJECTED if verification is enabled and the entry is
+ *  missing, or success otherwise.
+ */
 NProto::TError ValidateBlobCompressionMetadataPresence(
     bool verify,
     ui64 readerTabletId,
@@ -66,9 +76,9 @@ struct TValidatedBlobRead
 {
     ui32 BlockSize;
     TBlobChunkLayout Layout;
-    // Coalesced ranges of the requested bytes in the uncompressed blob.
+    /** Coalesced ranges of the requested bytes in the uncompressed blob. */
     TVector<TBlobRange> BlobRanges;
-    // One entry per query, in stored byte order.
+    /** One entry per query, in stored byte order. */
     TVector<TStoredRead> StoredReads;
 };
 
@@ -95,13 +105,13 @@ struct TValidatedBlobRead
 
 struct TCompressedBlob
 {
-    // Stored chunks concatenated in their original order.
+    /** Stored chunks concatenated in their original order. */
     TString Content;
 
-    // Codec and layout of the stored and uncompressed chunks.
+    /** Codec and layout of the stored and uncompressed chunks. */
     NProto::TBlobCompressionInfo Info;
 
-    // Optional checksums of the copied uncompressed blocks, in blob order.
+    /** Optional checksums of the uncompressed blocks in blob order. */
     TVector<ui32> BlockChecksums;
 };
 
@@ -233,10 +243,12 @@ private:
 
     const TBlobCompressionConfig CompressionConfig;
     const TVector<TChannel> Channels;
+    const TThreadSafePartCountersPtr PartCounters;
 
     TBlobCompressor(
         TBlobCompressionConfig compressionConfig,
-        TVector<TChannel> channels);
+        TVector<TChannel> channels,
+        TThreadSafePartCountersPtr partCounters);
 
 public:
     /**
@@ -272,6 +284,7 @@ public:
      * @param partitionConfig - Partition block size and channel profiles
      *  indexed by channel number.
      * @param hugeBlobHeaderSize - On-disk header size in bytes per part.
+     * @param partCounters - Shared counters for compression time.
      *
      * @return - A compressor or an error. Creation failures do not report
      *  critical events.
@@ -281,7 +294,8 @@ public:
         NCloud::NProto::ECompressionCodec codec,
         const TStorageConfig& storageConfig,
         const NProto::TPartitionConfig& partitionConfig,
-        ui32 hugeBlobHeaderSize);
+        ui32 hugeBlobHeaderSize,
+        TThreadSafePartCountersPtr partCounters);
 
     /**
      * Classifies blobs by the original largest encoded part size, accounting
@@ -309,6 +323,28 @@ public:
         std::span<const TBlockDataRef> blobPayload,
         ui32 channel,
         NKikimr::TErasureType::ECrcMode crcMode,
+        bool calculateChecksums) const;
+
+    /**
+     * Applies the compression policy and validates the metadata of accepted
+     * blobs. Records elapsed compression time separately for accepted and
+     * policy-rejected blobs. Errors trigger critical events and contribute
+     * no time to either counter.
+     *
+     * @param blobPayload - Uncompressed blocks in blob order, one per buffer.
+     * @param tabletId - ID of the writing tablet for error reporting.
+     * @param blobId - Original blob ID identifying the destination channel.
+     * @param expectedBlockCount - Number of blocks the metadata must cover.
+     * @param calculateChecksums - Include checksums of the uncompressed blocks.
+     *
+     * @return - A validated compressed blob, @c S_ALREADY without a payload
+     *  if the policy rejects compression, or an error.
+     */
+    [[nodiscard]] TResultOrError<TCompressedBlob> CompressBlobForWrite(
+        std::span<const TBlockDataRef> blobPayload,
+        ui64 tabletId,
+        const TPartialBlobId& blobId,
+        ui32 expectedBlockCount,
         bool calculateChecksums) const;
 };
 

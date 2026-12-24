@@ -550,12 +550,39 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         source->BlobCompression.at(4096).CompressedBytesWritten.Increment(100);
         source->BlobCompression.at(8192).UncompressedBytesWritten.Increment(8192);
         source->BlobCompression.at(8192).CompressedBytesWritten.Increment(80);
+        auto& actual = source->Cumulative;
+        actual.CompressionAcceptedElapsedTimeUs.Increment(42);
+        actual.CompressionRejectedElapsedTimeUs.Increment(17);
+        actual.DecompressionElapsedTimeUs.Increment(9);
+        source->RequestCounters.ReadBlob.AddRequest(1, 8292);
+
+        const auto checkActual =
+            [](const NMonitoring::TDynamicCountersPtr& counters)
+        {
+            const auto value = [&](const TString& name)
+            {
+                return counters->GetCounter(name, true)->Val();
+            };
+            UNIT_ASSERT_VALUES_EQUAL(
+                42,
+                value("CompressionAcceptedElapsedTimeUs"));
+            UNIT_ASSERT_VALUES_EQUAL(
+                17,
+                value("CompressionRejectedElapsedTimeUs"));
+            UNIT_ASSERT_VALUES_EQUAL(9, value("DecompressionElapsedTimeUs"));
+            UNIT_ASSERT_VALUES_EQUAL(
+                8292,
+                counters->GetSubgroup("request", "ReadBlob")
+                    ->GetCounter("RequestBytes", true)
+                    ->Val());
+        };
 
         NMonitoring::TDynamicCountersPtr volumeCounters =
             new NMonitoring::TDynamicCounters();
         volume->PerfCounters.Register(volumeCounters);
         volume->PerfCounters.DiskCounters.Add(*source);
         volume->PerfCounters.Publish(TInstant::Now());
+        checkActual(volumeCounters);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
             volumeCounters->GetSubgroup("compression_chunk_size", "4.00 KiB")
@@ -573,6 +600,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             total->Register(counters);
             total->UpdatePartCounters(*source);
             total->Publish(TInstant::Now());
+            checkActual(counters);
             const auto compression =
                 counters->GetSubgroup("compression_chunk_size", "8.00 KiB");
             UNIT_ASSERT_VALUES_EQUAL(

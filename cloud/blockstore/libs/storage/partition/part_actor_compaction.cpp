@@ -725,39 +725,21 @@ void TCompactionActor::CompressBlobsIfNeeded()
         {
             continue;
         }
-        auto compressed = BlobCompressor->CompressBlobIfNeeded(
+        auto compressed = BlobCompressor->CompressBlobForWrite(
             std::get<TGuardedBuffer<TBlockBuffer>>(rc.BlobContent)
                 .Get()
                 .GetBlocks(),
-            rc.DataBlobId.Channel(),
-            NKikimr::TErasureType::CrcModeNone,
+            TabletId,
+            rc.DataBlobId,
+            rc.DataBlobId.BlobSize() / BlockSize,
             false /* calculateChecksums */);
-        if (compressed.GetError().GetCode() == S_ALREADY) {
-            continue;
-        }
-        if (HasError(compressed.GetError())) {
-            ReportBlobCompressionError(
-                FormatError(compressed.GetError()),
-                {{"tabletId", TabletId}, {"blobId", ToString(rc.DataBlobId)}});
-            rc.CompressionFailed = true;
+        rc.CompressionFailed = HasError(compressed.GetError());
+        if (rc.CompressionFailed ||
+            compressed.GetError().GetCode() == S_ALREADY)
+        {
             continue;
         }
         auto result = compressed.ExtractResult();
-        // CompressBlobIfNeeded should normally return valid metadata. The extra
-        // validation and fallback to the uncompressed blob are a safety check.
-        if (auto error = ValidateCompressionMetadata(
-                BlockSize,
-                result.Info,
-                static_cast<ui32>(result.Content.size()),
-                rc.DataBlobId.BlobSize() / BlockSize);
-            HasError(error))
-        {
-            ReportInvalidBlobCompressionMetadata(
-                FormatError(error),
-                {{"tabletId", TabletId}, {"blobId", ToString(rc.DataBlobId)}});
-            rc.CompressionFailed = true;
-            continue;
-        }
         rc.DataBlobId = TPartialBlobId(
             rc.DataBlobId.Generation(),
             rc.DataBlobId.Step(),

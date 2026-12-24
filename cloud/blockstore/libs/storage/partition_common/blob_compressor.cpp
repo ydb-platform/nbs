@@ -12,9 +12,11 @@
 
 #include <library/cpp/blockcodecs/codecs.h>
 
+#include <util/datetime/cputimer.h>
 #include <util/generic/algorithm.h>
 #include <util/generic/cast.h>
 #include <util/string/builder.h>
+#include <util/system/datetime.h>
 
 #include <cstring>
 #include <utility>
@@ -306,17 +308,24 @@ TError DecompressBlob(
 
 TBlobCompressor::TBlobCompressor(
     TBlobCompressionConfig compressionConfig,
-    TVector<TChannel> channels)
+    TVector<TChannel> channels,
+    TThreadSafePartCountersPtr partCounters)
     : CompressionConfig(std::move(compressionConfig))
     , Channels(std::move(channels))
+    , PartCounters(std::move(partCounters))
 {}
 
 TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
     NCloud::NProto::ECompressionCodec codec,
     const TStorageConfig& storageConfig,
     const NProto::TPartitionConfig& partitionConfig,
-    ui32 hugeBlobHeaderSize)
+    ui32 hugeBlobHeaderSize,
+    TThreadSafePartCountersPtr partCounters)
 {
+    if (!partCounters) {
+        return MakeError(E_ARGUMENT, "Missing compression counters");
+    }
+
     TBlobCompressionConfig compressionConfig{
         partitionConfig.GetBlockSize(),
         storageConfig.GetMergedBlobsCompressionChunkSize(),
@@ -359,8 +368,10 @@ TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
             {.IsSsd = *media == NCloud::NProto::STORAGE_MEDIA_SSD,
              .GroupType = NKikimr::TBlobStorageGroupType(*erasure)});
     }
-    return TBlobCompressorPtr(
-        new TBlobCompressor(std::move(compressionConfig), std::move(channels)));
+    return TBlobCompressorPtr(new TBlobCompressor(
+        std::move(compressionConfig),
+        std::move(channels),
+        std::move(partCounters)));
 }
 
 TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
@@ -459,6 +470,55 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     {
         return MakeError(S_ALREADY);
     }
+    return compressed;
+}
+
+TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobForWrite(
+    std::span<const TBlockDataRef> blobPayload,
+    ui64 tabletId,
+    const TPartialBlobId& blobId,
+    ui32 expectedBlockCount,
+    bool calculateChecksums) const
+{
+    const ui64 startCycles = GetCycleCount();
+    auto compressed = CompressBlobIfNeeded(
+        blobPayload,
+        blobId.Channel(),
+        NKikimr::TErasureType::CrcModeNone,
+        calculateChecksums);
+    const auto elapsed = CyclesToDurationSafe(GetCycleCount() - startCycles);
+    if (HasError(compressed.GetError())) {
+        ReportBlobCompressionError(
+            FormatError(compressed.GetError()),
+            {{"tabletId", tabletId}, {"blobId", ToString(blobId)}});
+        return compressed;
+    }
+
+    const bool accepted = compressed.GetError().GetCode() != S_ALREADY;
+    if (accepted) {
+        const auto& result = compressed.GetResult();
+        auto error = ValidateCompressionMetadata(
+            CompressionConfig.BlockSize,
+            result.Info,
+            static_cast<ui32>(result.Content.size()),
+            expectedBlockCount);
+        if (HasError(error)) {
+            ReportInvalidBlobCompressionMetadata(
+                FormatError(error),
+                {{"tabletId", tabletId}, {"blobId", ToString(blobId)}});
+            return error;
+        }
+    }
+
+    PartCounters->Access(
+        [&](auto& counters)
+        {
+            auto& time =
+                accepted
+                    ? counters->Cumulative.CompressionAcceptedElapsedTimeUs
+                    : counters->Cumulative.CompressionRejectedElapsedTimeUs;
+            time.Increment(elapsed.MicroSeconds());
+        });
     return compressed;
 }
 

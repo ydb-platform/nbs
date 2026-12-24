@@ -1,7 +1,6 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
-#include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
@@ -216,45 +215,21 @@ NProto::TError TWriteMergedBlocksActor::PrepareBlob(TWriteBlobRequest& request)
         return {};
     }
 
-    auto compressedBlob = BlobCompressor->CompressBlobIfNeeded(
+    auto compressedBlob = BlobCompressor->CompressBlobForWrite(
         sgList,
-        request.BlobId.Channel(),
-        NKikimr::TErasureType::CrcModeNone,
+        TabletId,
+        request.BlobId,
+        request.WriteRange.Size(),
         BlockSizeForChecksums != 0);
-    if (compressedBlob.GetError().GetCode() == S_ALREADY) {
-        request.Content = std::move(guardedSgList);
-        return {};
-    }
-    if (HasError(compressedBlob.GetError())) {
-        ReportBlobCompressionError(
-            FormatError(compressedBlob.GetError()),
-            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
-        request.CompressionFailed = true;
+    request.CompressionFailed = HasError(compressedBlob.GetError());
+    if (request.CompressionFailed ||
+        compressedBlob.GetError().GetCode() == S_ALREADY)
+    {
         request.Content = std::move(guardedSgList);
         return {};
     }
 
     auto result = compressedBlob.ExtractResult();
-    // The blob ID still describes the original, uncompressed payload.
-    const ui32 blockSize =
-        request.BlobId.BlobSize() / request.WriteRange.Size();
-    // CompressBlobIfNeeded should normally return valid metadata. The extra
-    // validation and fallback to the uncompressed blob are a safety check.
-    if (auto error = ValidateCompressionMetadata(
-            blockSize,
-            result.Info,
-            static_cast<ui32>(result.Content.size()),
-            request.WriteRange.Size());
-        HasError(error))
-    {
-        ReportInvalidBlobCompressionMetadata(
-            FormatError(error),
-            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
-        request.CompressionFailed = true;
-        request.Content = std::move(guardedSgList);
-        return {};
-    }
-
     request.BlobId = TPartialBlobId(
         request.BlobId.Generation(),
         request.BlobId.Step(),

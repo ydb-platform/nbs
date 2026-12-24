@@ -99,6 +99,34 @@ The chunk size can't be too small, because this will increase the index size and
 
 ```T = latency + RequestSize / Bandwidth```
 
+### Compression metrics
+
+The partition reports cumulative elapsed time in microseconds for merged
+writes, compaction and blob reads. These counters include time when the
+thread is descheduled during compression or decompression.
+
+| Operation | Counter |
+| --- | --- |
+| Compression of accepted blobs | `CompressionAcceptedElapsedTimeUs` |
+| Compression of policy-rejected blobs | `CompressionRejectedElapsedTimeUs` |
+| Decompression on reads | `DecompressionElapsedTimeUs` |
+
+Sum the two compression counters for total elapsed compression time. Both include
+input preparation, optional checksums, chunk compression and the policy decision.
+Attempts that fail compression or metadata validation contribute no time.
+The sampled estimates `CompressedBytesWritten` and `UncompressedBytesWritten`
+remain independent.
+
+`ReadBlocks.RequestBytes + RealSysBytesRead` gives the total size of the
+requested blocks in bytes. `ReadBlob.RequestBytes` counts bytes fetched from
+BlobStorage. To estimate read amplification, divide the bytes fetched by the
+bytes requested over the same interval.
+
+`DecompressionElapsedTimeUs` measures elapsed time inside `DecompressBlob` for
+successful reads with compression metadata. It includes copying blocks and
+computing requested checksums. Waiting for BlobStorage, reading plain blobs
+and filling repair markers contribute no time.
+
 ### Incompressible data
 
 We can keep some blobs compressed and others uncompressed. If a blob is not compressible, we discard the compression result and keep the original blob. We can use different metrics for this: look at the difference in blob sizes or keep a blob compressed if it fits into a smaller huge slot after compression.

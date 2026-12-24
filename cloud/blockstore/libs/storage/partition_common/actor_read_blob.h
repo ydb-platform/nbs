@@ -53,6 +53,7 @@ private:
     TVector<TBlockRange32> QueryBlockRanges;
     TVector<NKikimr::TEvBlobStorage::TEvGet::TQuery> Queries;
     ui32 BytesCount = 0;
+    ui64 DecompressionElapsedTimeUs{};
 
     TInstant RequestSent;
     TInstant ResponseReceived;
@@ -111,7 +112,7 @@ private:
         std::span<const NKikimr::TEvBlobStorage::TEvGetResult::TResponse>
             responses,
         std::span<const TBlockDataRef> sglist,
-        TValidatedBlobRead& compressedBlobRead) const;
+        const TValidatedBlobRead& compressedBlobRead);
 
     TResultOrError<TVector<ui32>> CopyReadResultToSglist(
         std::span<NKikimr::TEvBlobStorage::TEvGetResult::TResponse> responses,

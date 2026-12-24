@@ -37,6 +37,17 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TPartitionDiskCountersPtr TakePartCounters(TPartitionClient& partition)
+{
+    partition.SendToPipe(
+        std::make_unique<
+            TEvPartitionCommonPrivate::TEvGetPartCountersRequest>());
+    auto response = partition.RecvResponse<
+        TEvPartitionCommonPrivate::TEvGetPartCountersResponse>();
+    UNIT_ASSERT_C(!HasError(response->GetError()), response->GetErrorReason());
+    return std::move(response->DiskCounters);
+}
+
 void DoTestCompression(
     ui32 writeBlobThreshold,
     ui32 uncompressedExpected,
@@ -851,14 +862,17 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             }
         }
 
-        const auto checkCounters = [&]
+        const auto checkCounters = [&](bool expectCompressionTime)
         {
-            partition.SendToPipe(
-                std::make_unique<
-                    TEvPartitionCommonPrivate::TEvGetPartCountersRequest>());
-            const auto response = partition.RecvResponse<
-                TEvPartitionCommonPrivate::TEvGetPartCountersResponse>();
-            const auto& counters = response->DiskCounters->Simple;
+            const auto diskCounters = TakePartCounters(partition);
+            const auto& metrics = diskCounters->Cumulative;
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectCompressionTime && expectCompression,
+                metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectCompressionTime && !expectCompression,
+                metrics.CompressionRejectedElapsedTimeUs.Value > 0);
+            const auto& counters = diskCounters->Simple;
             UNIT_ASSERT_VALUES_EQUAL(
                 storedBytes,
                 counters.MergedBytesCount.Value);
@@ -872,11 +886,11 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 blockCount * DefaultBlockSize,
                 counters.LogicalMergedIndexBytesCount.Value);
         };
-        checkCounters();
+        checkCounters(options.CompressionEnabled && !options.RebootBeforeIndex);
         partition.RebootTablet();
         partition.WaitReady();
         checkReads();
-        checkCounters();
+        checkCounters(false);
 
         blocks[0] = TString(DefaultBlockSize, 'z');
         partition.WriteBlocks(0, 'z');
@@ -1061,6 +1075,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             const auto expected = request->Record.GetBlocks();
             ui32 compressed = 0;
             ui32 uncompressed = 0;
+            ui64 compressedSize = 0;
             env.Runtime->SetObserverFunc(
                 [&](TAutoPtr<IEventHandle>& event)
                 {
@@ -1081,6 +1096,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                                 blob.Checksums.size());
                             if (isCompressed) {
                                 ++compressed;
+                                compressedSize = blob.BlobId.BlobSize();
                             } else {
                                 ++uncompressed;
                             }
@@ -1100,6 +1116,17 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 UNIT_ASSERT_VALUES_EQUAL(
                     expected.SerializeAsString(),
                     response->Record.GetBlocks().SerializeAsString());
+                const auto counters = TakePartCounters(env.Partition);
+                const auto& metrics = counters->Cumulative;
+                UNIT_ASSERT_VALUES_EQUAL(
+                    !reboot,
+                    metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    !reboot,
+                    metrics.CompressionRejectedElapsedTimeUs.Value > 0);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    compressedSize + 8 * DefaultBlockSize,
+                    counters->RequestCounters.ReadBlob.RequestBytes);
             }
             UNIT_ASSERT_VALUES_EQUAL(1, compressed);
             UNIT_ASSERT_VALUES_EQUAL(1, uncompressed);
@@ -1234,6 +1261,15 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, addConfirmedRequests);
         UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, unconfirmedBlobs);
         UNIT_ASSERT_VALUES_EQUAL(1, indexedBlobs);
+
+        const auto diskCounters = TakePartCounters(partition);
+        const auto& metrics = diskCounters->Cumulative;
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionAcceptedElapsedTimeUs.Value);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionRejectedElapsedTimeUs.Value);
     }
 
     Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionSettingsAreInvalid)
@@ -1368,6 +1404,14 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
 
         UNIT_ASSERT_VALUES_EQUAL(1, compactionResults);
         UNIT_ASSERT_VALUES_EQUAL(1, writtenBlobs.size());
+        const auto diskCounters = TakePartCounters(partition);
+        const auto& metrics = diskCounters->Cumulative;
+        UNIT_ASSERT_VALUES_EQUAL(
+            expectCompression,
+            metrics.CompressionAcceptedElapsedTimeUs.Value > 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            compressionEnabled && poolKind != "unmapped" && !expectCompression,
+            metrics.CompressionRejectedElapsedTimeUs.Value > 0);
         UNIT_ASSERT(
             writtenBlobs.front() == MakeBlobId(TestTabletId, compactedBlobId));
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -1677,8 +1721,17 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         }
         UNIT_ASSERT_VALUES_EQUAL(blobId.BlobSize(), chunkOffsets.back());
 
+        const auto counters = TakePartCounters(partition);
+        const auto& metrics = counters->Cumulative;
+        UNIT_ASSERT_GT(metrics.CompressionAcceptedElapsedTimeUs.Value, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            metrics.CompressionRejectedElapsedTimeUs.Value);
+        UNIT_ASSERT_VALUES_EQUAL(0, metrics.DecompressionElapsedTimeUs.Value);
+
         ui32 expectedChunk = 0;
         ui32 blobReads = 0;
+        ui64 expectedRequestBytes = 0;
         runtime.SetObserverFunc(
             [&](TAutoPtr<IEventHandle>& event)
             {
@@ -1695,6 +1748,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                                 chunkOffsets[expectedChunk + 1] -
                                     chunkOffsets[expectedChunk],
                                 query.Size);
+                            expectedRequestBytes += query.Size;
                             ++blobReads;
                         }
                     }
@@ -1709,6 +1763,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             }
             // Read every position within each chunk, including its boundaries
             // and the single block in the partial final chunk.
+            expectedRequestBytes = 0;
             for (ui32 i = 0; i < blockCount; ++i) {
                 expectedChunk = i / blocksPerChunk;
                 const TString expected(DefaultBlockSize, 'a' + i);
@@ -1728,6 +1783,18 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 UNIT_ASSERT_VALUES_EQUAL(expected, buffer);
                 UNIT_ASSERT_VALUES_EQUAL(1, blobReads);
             }
+            const auto readCounters = TakePartCounters(partition);
+            const auto& reads = readCounters->Cumulative;
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedRequestBytes,
+                readCounters->RequestCounters.ReadBlob.RequestBytes);
+            UNIT_ASSERT_GT(reads.DecompressionElapsedTimeUs.Value, 0);
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                reads.CompressionAcceptedElapsedTimeUs.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                reads.CompressionRejectedElapsedTimeUs.Value);
         }
     }
 }

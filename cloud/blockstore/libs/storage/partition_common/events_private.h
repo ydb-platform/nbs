@@ -160,6 +160,7 @@ struct TEvPartitionCommonPrivate
     {
         NKikimr::TLogoBlobID BlobId;
         ui32 BytesCount = 0;
+        ui64 DecompressionElapsedTimeUs{};
         TDuration RequestTime;
         ui32 GroupId = 0;
         bool DeadlineSeen = false;
