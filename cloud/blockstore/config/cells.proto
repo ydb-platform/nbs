@@ -111,7 +111,7 @@ message TCellsIcV2Config
 
     // Per-session limit for in-flight outgoing requests.
     optional uint32 MaxOutgoingInflightRequests = 9;
-    // Per-session byte limit for outgoing writes.
+    // Per-session byte limit shared by outgoing reads and writes.
     optional uint64 MaxOutgoingInflightBytes = 10;
 
     // Service-wide limit for in-flight incoming requests.

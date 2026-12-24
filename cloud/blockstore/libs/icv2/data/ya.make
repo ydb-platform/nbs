@@ -4,6 +4,7 @@ SRCS(
     config.cpp
     counters.cpp
     endpoint.cpp
+    request_queue.cpp
     request_tracker.cpp
     target.cpp
 )

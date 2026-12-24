@@ -1069,25 +1069,24 @@ Y_UNIT_TEST_SUITE(TIcV2HostDataEndpointTest)
         UNIT_ASSERT(f.Peers->Channel->Requests.empty());
     }
 
-    Y_UNIT_TEST(DurableClientRetriesAfterAdmissionOverload)
+    Y_UNIT_TEST(DurableClientDoesNotRetryAfterAdmissionOverload)
     {
         TDataConfig config;
         config.MaxInflightRequests = 1;
         TFixture f(config);
         auto first = f.Zero();
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_REJECTED,
-            Wait(f.Zero()).GetError().GetCode());
+        auto retryScheduled = f.Retries->WaitForTaskSchedule();
 
         auto second = f.Zero(true);
         UNIT_ASSERT(!second.IsReady());
+        UNIT_ASSERT(!retryScheduled.IsReady());
         UNIT_ASSERT_VALUES_EQUAL(1, f.Peers->Channel->Requests.size());
 
         f.Peers->Channel->Respond(0);
         UNIT_ASSERT(!HasError(Wait(first)));
-
-        f.Retries->RunAllScheduledTasks();
+        UNIT_ASSERT(!retryScheduled.IsReady());
         UNIT_ASSERT_VALUES_EQUAL(2, f.Peers->Channel->Requests.size());
+
         f.Peers->Channel->Respond(1);
         UNIT_ASSERT(!HasError(Wait(second)));
     }
@@ -1104,11 +1103,15 @@ Y_UNIT_TEST_SUITE(TIcV2HostDataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(1, f.Peers->Channel->Requests.size());
         auto second =
             f.Endpoint->WriteBlocks(MakeIntrusive<TCallContext>(), request);
-        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(second).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(1, f.Peers->Channel->Requests.size());
+        UNIT_ASSERT(!second.HasValue());
 
         f.Peers->Channel->Respond(0);
         UNIT_ASSERT(!HasError(Wait(first)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Peers->Channel->Requests.size());
+
+        f.Peers->Channel->Respond(1);
+        UNIT_ASSERT(!HasError(Wait(second)));
     }
 }
 

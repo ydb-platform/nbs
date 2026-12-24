@@ -4,6 +4,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/small.inc)
 
 SRCS(
     endpoint_ut.cpp
+    request_queue_ut.cpp
     request_tracker_ut.cpp
 )
 
