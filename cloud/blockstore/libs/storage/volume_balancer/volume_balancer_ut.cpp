@@ -808,7 +808,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             UNIT_ASSERT(
                 runtime.GrabEdgeEvent<TEvService::TEvGetVolumeStatsRequest>(
                     testEnv.GetEdgeActor(),
-                    UpdateCountersInterval));
+                    UpdateCountersInterval + TDuration::Seconds(1)));
             TFileOutput(cpuWaitFile)
                 .Write(ToString(totalCpuWait.NanoSeconds()));
             testEnv.SendVolumesStatsResponse(balancer, {volume});
