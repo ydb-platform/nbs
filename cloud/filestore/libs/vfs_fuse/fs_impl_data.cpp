@@ -1183,17 +1183,30 @@ void TFileSystem::FSyncDir(
         THandle{fi->fh});
     requestInfo.SetLoopThreadId(callContext->LoopThreadId);
 
-    auto fsyncQueueFuture = datasync ? FSyncQueue->WaitForDataRequests(reqId)
-                                     : FSyncQueue->WaitForRequests(reqId);
-
     // Cached writes can change file metadata. The cache does not track
     // directory membership, so flush all cached writes before syncing the
     // directory. An error from an unrelated file is preferable to reporting
     // success when a write to a file in this directory failed to flush.
-    auto writeSyncFuture = WriteBackCache ? WaitAllAndPreferFirstError(
-                                                WriteBackCache.FlushAllData(),
-                                                fsyncQueueFuture)
-                                          : fsyncQueueFuture;
+    auto waitForQueue = [ptr = weak_from_this(), reqId, datasync]
+    {
+        auto self = ptr.lock();
+        if (!self) {
+            return MakeFuture(
+                MakeError(E_REJECTED, "file system is destroyed"));
+        }
+        return datasync ? self->FSyncQueue->WaitForDataRequests(reqId)
+                        : self->FSyncQueue->WaitForRequests(reqId);
+    };
+
+    auto writeSyncFuture =
+        WriteBackCache
+            ? WriteBackCache.FlushAllData().Apply(
+                  [waitForQueue = std::move(waitForQueue)](const auto& flushed)
+                  {
+                      return HasError(flushed.GetValue()) ? flushed
+                                                          : waitForQueue();
+                  })
+            : waitForQueue();
 
     auto syncDirectory = [ptr = weak_from_this(), callContext, ino, datasync](
                              const TFuture<NProto::TError>& writeSyncFuture)
