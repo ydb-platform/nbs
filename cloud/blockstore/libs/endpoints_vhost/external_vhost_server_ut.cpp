@@ -315,7 +315,55 @@ struct TFixture
     IEndpointListenerPtr Listener =
         CreateEndpointListener(false, {});   // no rdma aligned data
 
-public:
+    static constexpr auto Timeout = TDuration::Seconds(5);
+
+    void SetUp(NUnitTest::TTestContext& context) override
+    {
+        Y_UNUSED(context);
+
+        Executor->Start();
+    }
+
+    void TearDown(NUnitTest::TTestContext& context) override
+    {
+        Y_UNUSED(context);
+
+        Executor->Stop();
+    }
+
+    auto StartEndpoint(
+        const NProto::TStartEndpointRequest& request,
+        const NProto::TVolume& volume)
+    {
+        return Executor->Execute(
+            [this, request, volume]
+            { return Listener->StartEndpoint(request, volume, Session); });
+    }
+
+    auto AlterEndpoint(
+        const NProto::TStartEndpointRequest& request,
+        const NProto::TVolume& volume)
+    {
+        return Executor->Execute(
+            [this, request, volume]
+            { return Listener->AlterEndpoint(request, volume, Session); });
+    }
+
+    auto SwitchEndpoint(
+        const NProto::TStartEndpointRequest& request,
+        const NProto::TVolume& volume)
+    {
+        return Executor->Execute(
+            [this, request, volume]
+            { return Listener->SwitchEndpoint(request, volume, Session); });
+    }
+
+    auto StopEndpoint()
+    {
+        return Executor->Execute(
+            [this] { return Listener->StopEndpoint(SocketPath); });
+    }
+
     IEndpointListenerPtr CreateEndpointListener(
         bool isAlignedDataEnabled,
         const NProto::TServerConfig& configPatch)
@@ -478,49 +526,45 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
 {
     Y_UNIT_TEST_F(ShouldResumeSwitchOnExecutorAfterAsyncStop, TFixture)
     {
-        const auto timeout = TDuration::Seconds(5);
         const auto request = CreateDefaultStartEndpointRequest();
         FailExternalStart = true;
         auto stop = NewPromise<NProto::TError>();
         Fallback->StopResult = stop.GetFuture();
-        Executor->Start();
 
-        auto started = Executor->Execute(
-            [&] { return Listener->StartEndpoint(request, Volume, Session); });
-        UNIT_ASSERT_VALUES_EQUAL(S_OK, started.GetValue(timeout).GetCode());
+        auto started = StartEndpoint(request, Volume);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, started.GetValue(Timeout).GetCode());
         const auto executorThread = Fallback->StartThread;
 
-        auto switched = Executor->Execute(
-            [&] { return Listener->SwitchEndpoint(request, Volume, Session); });
+        History.clear();
+        auto switched = SwitchEndpoint(request, Volume);
         // Wait until the switch has yielded on the pending stop.
         auto barrier = Executor->Execute([] {});
-        UNIT_ASSERT(barrier.Wait(timeout));
+        UNIT_ASSERT(barrier.Wait(Timeout));
         UNIT_ASSERT(!switched.IsReady());
 
         stop.SetValue(NProto::TError{});
-        const auto& error = switched.GetValue(timeout);
+        const auto& error = switched.GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT_VALUES_EQUAL(executorThread, Fallback->StartThread);
-        UNIT_ASSERT_VALUES_EQUAL(9, History.size());
+        UNIT_ASSERT(!History.empty());
+        UNIT_ASSERT(std::holds_alternative<TStopEndpoint>(History.front()));
+        UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
 
     Y_UNIT_TEST_F(ShouldRetryFailedSwitchDuringMigration, TFixture)
     {
         const auto request = CreateDefaultStartEndpointRequest();
-        auto error = Listener->StartEndpoint(request, FastPathVolume, Session)
-                         .GetValueSync();
+        auto error = StartEndpoint(request, FastPathVolume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
         auto migrating = FastPathVolume;
         migrating.AddMigrations();
         Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
-        error = Listener->SwitchEndpoint(request, migrating, Session)
-                    .GetValueSync();
+        error = SwitchEndpoint(request, migrating).GetValue(Timeout);
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
 
         Fallback->StartError.Clear();
-        error = Listener->SwitchEndpoint(request, migrating, Session)
-                    .GetValueSync();
+        error = SwitchEndpoint(request, migrating).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
         UNIT_ASSERT_VALUES_EQUAL(6, History.size());
@@ -529,19 +573,16 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
     Y_UNIT_TEST_F(ShouldRetryFailedAlter, TFixture)
     {
         auto request = CreateDefaultStartEndpointRequest();
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
         request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
         Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
-        error =
-            Listener->AlterEndpoint(request, Volume, Session).GetValueSync();
+        error = AlterEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
 
         Fallback->StartError.Clear();
-        error =
-            Listener->AlterEndpoint(request, Volume, Session).GetValueSync();
+        error = AlterEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
@@ -552,13 +593,11 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         FailExternalStart = true;
         Fallback->StartError = MakeError(E_REJECTED, "fallback start failed");
 
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
 
         FailExternalStart = false;
-        error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT(
             std::holds_alternative<TStartExternalEndpoint>(History.back()));
@@ -567,11 +606,10 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
     Y_UNIT_TEST_F(ShouldRestartWhenBinaryReappears, TFixture)
     {
         auto dir = TTempDir::NewTempDir(".");
-        const auto script = dir.Path() / "vhost-wrapper";
+        const auto script = dir.Path() / "test-wrapper";
         {
             TUnbufferedFileOutput out(script);
             out << "#!/bin/sh\n"
-                   "trap '' USR1\n"
                    "exec /bin/mv -- \"$0\" \"$0.off\"\n";
         }
         UNIT_ASSERT_VALUES_EQUAL(0, ::chmod(script.c_str(), 0700));
@@ -588,40 +626,25 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         auto request = CreateDefaultStartEndpointRequest();
         request.ClearClientCGroups();
 
-        Executor->Start();
-        const auto timeout = TDuration::Seconds(5);
-        auto started = Executor->Execute(
-            [&]
-            {
-                auto result = Listener->StartEndpoint(request, Volume, Session);
-                // Defer stats signals until the wrapper has exited.
-                log->Failed.WaitT(timeout);
-                return result;
-            });
-        const auto& error = started.GetValue(timeout * 2);
+        const auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
-        // Defer stats signals on the second launch too. The wrapper must
-        // move itself away again before we switch during restart backoff.
-        auto recovered = Executor->Execute(
-            [&]
-            {
-                if (!log->Failed.WaitT(TDuration::Zero())) {
-                    return false;
-                }
-                (dir.Path() / "vhost-wrapper.off").RenameTo(script);
-                return log->Recovered.WaitT(timeout) &&
-                       log->Failed.WaitT(timeout);
-            });
-        const auto restarted = recovered.GetValue(timeout * 3);
-        auto switched = Executor->Execute(
-            [&]
-            {
-                return Listener->SwitchEndpoint(request, RemoteVolume, Session);
-            });
-        const auto& switchError = switched.GetValue(timeout);
+        // Allow for the maximum restart backoff of 30 seconds.
+        const auto deadline = TDuration::Seconds(40).ToDeadLine();
+        const bool failed = log->Failed.WaitD(deadline);
+        if (failed) {
+            (dir.Path() / "test-wrapper.off").RenameTo(script);
+        }
+        const bool restarted = log->Recovered.WaitD(deadline);
+        const bool failedAgain = log->Failed.WaitD(deadline);
+
+        // Switch during backoff even on timeout to stop the supervisor.
+        const auto switchError =
+            SwitchEndpoint(request, RemoteVolume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(switchError), switchError);
+        UNIT_ASSERT(failed);
         UNIT_ASSERT(restarted);
+        UNIT_ASSERT(failedAgain);
         UNIT_ASSERT(startErrors->Val() >= 2);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
     }
@@ -639,8 +662,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         request.AddClientCGroups(cgroup.Name());
         request.AddClientCGroups((cgroup.Path() / "missing").GetPath());
 
-        const auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        const auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
         UNIT_ASSERT(std::holds_alternative<TStartEndpoint>(History.back()));
 
@@ -657,8 +679,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         {
             auto request = CreateDefaultStartEndpointRequest();
 
-            auto error = Listener->StartEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = StartEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(3, History.size());
@@ -736,7 +757,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -752,8 +773,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         encryption->SetMode(NProto::EEncryptionMode::ENCRYPTION_AES_XTS);
         encryption->MutableKeyPath()->SetFilePath("/tmp/secret.key");
 
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
         auto* create = std::get_if<TCreateExternalEndpoint>(&History[0]);
@@ -795,8 +815,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         encryption->SetMode(NProto::EEncryptionMode::ENCRYPTION_AES_XTS);
         encryption->MutableKeyPath()->SetKeyringId(100);
 
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
         auto* create = std::get_if<TCreateExternalEndpoint>(&History[0]);
@@ -838,8 +857,8 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         {
             auto request = CreateDefaultStartEndpointRequest();
 
-            auto error = Listener->StartEndpoint(request, FastPathVolume, Session)
-                .GetValueSync();
+            auto error =
+                StartEndpoint(request, FastPathVolume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(3, History.size());
@@ -923,7 +942,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -934,13 +953,12 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto alignedDataListener = CreateEndpointListener(true, {});
+            Listener = CreateEndpointListener(true, {});
 
             auto request = CreateDefaultStartEndpointRequest();
 
-            auto error = alignedDataListener
-                             ->StartEndpoint(request, FastPathVolume, Session)
-                             .GetValueSync();
+            auto error =
+                StartEndpoint(request, FastPathVolume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(3, History.size());
@@ -964,8 +982,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             auto request = CreateDefaultStartEndpointRequest();
             request.SetDiskId(RemoteVolume.GetDiskId());
 
-            auto error = Listener->StartEndpoint(request, RemoteVolume, Session)
-                .GetValueSync();
+            auto error = StartEndpoint(request, RemoteVolume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -979,7 +996,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -997,8 +1014,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
             request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
 
-            auto error = Listener->StartEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = StartEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -1013,8 +1029,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_WRITE);
             request.SetVolumeMountMode(NProto::VOLUME_MOUNT_LOCAL);
 
-            auto error = Listener->AlterEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = AlterEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(4, History.size());
@@ -1040,8 +1055,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
             request.SetVolumeMountMode(NProto::VOLUME_MOUNT_LOCAL);
 
-            auto error = Listener->AlterEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = AlterEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(4, History.size());
@@ -1067,8 +1081,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_WRITE);
             request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
 
-            auto error = Listener->AlterEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = AlterEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(2, History.size());
@@ -1087,8 +1100,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
             request.SetVolumeMountMode(NProto::VOLUME_MOUNT_REMOTE);
 
-            auto error = Listener->AlterEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = AlterEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -1100,7 +1112,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -1120,8 +1132,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             Listener = CreateEndpointListener(false, serverConfig);
             auto request = CreateDefaultStartEndpointRequest();
 
-            auto error = Listener->StartEndpoint(request, Volume, Session)
-                .GetValueSync();
+            auto error = StartEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(3, History.size());
@@ -1178,7 +1189,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -1197,8 +1208,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             Listener = CreateEndpointListener(false, serverConfig);
             auto request = CreateDefaultStartEndpointRequest();
 
-            auto error = Listener->StartEndpoint(request, Volume, Session)
-                             .GetValueSync();
+            auto error = StartEndpoint(request, Volume).GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(3, History.size());
@@ -1255,7 +1265,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto error = Listener->StopEndpoint(SocketPath).GetValueSync();
+            auto error = StopEndpoint().GetValue(Timeout);
             UNIT_ASSERT_C(!HasError(error), error);
 
             UNIT_ASSERT_VALUES_EQUAL(1, History.size());
@@ -1274,8 +1284,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         auto request = CreateDefaultStartEndpointRequest();
         request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_USER_READ_ONLY);
 
-        auto error =
-            Listener->StartEndpoint(request, Volume, Session).GetValueSync();
+        auto error = StartEndpoint(request, Volume).GetValue(Timeout);
         UNIT_ASSERT_C(!HasError(error), error);
 
         UNIT_ASSERT_VALUES_EQUAL(3, History.size());

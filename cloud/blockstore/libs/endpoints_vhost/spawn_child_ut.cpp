@@ -34,12 +34,11 @@ TString ReadAll(TFileHandle& handle)
     return TUnbufferedFileInput(TFile(handle.Release())).ReadAll();
 }
 
-ui64 ReadBlockedSignals(TFileHandle& output)
+ui64 ReadSignalMask(TStringBuf status, TStringBuf field)
 {
-    const auto status = ReadAll(output);
     TStringBuf prefix;
     TStringBuf signals;
-    UNIT_ASSERT(TStringBuf(status).TrySplit("SigBlk:\t", prefix, signals));
+    UNIT_ASSERT(status.TrySplit(field, prefix, signals));
     constexpr auto HexBase = 16;
     return IntFromString<ui64, HexBase>(signals.Before('\n'));
 }
@@ -94,7 +93,8 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
 
         auto plain = SpawnChild("/bin/cat", {"/proc/self/status"}, {});
         UNIT_ASSERT_VALUES_EQUAL(S_OK, plain.Wait().GetCode());
-        const auto inherited = ReadBlockedSignals(plain.StdOut);
+        const auto inherited =
+            ReadSignalMask(ReadAll(plain.StdOut), "SigBlk:\t");
         const auto requested = (1ULL << (SIGINT - 1)) | (1ULL << (SIGUSR1 - 1));
         UNIT_ASSERT_VALUES_EQUAL(0, inherited & requested);
         UNIT_ASSERT(inherited & (1ULL << (SIGUSR2 - 1)));
@@ -106,7 +106,7 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
         UNIT_ASSERT_VALUES_EQUAL(0, sent);
         UNIT_ASSERT_VALUES_EQUAL(
             inherited | requested,
-            ReadBlockedSignals(child.StdOut));
+            ReadSignalMask(ReadAll(child.StdOut), "SigBlk:\t"));
 
         UNIT_ASSERT_VALUES_EQUAL(
             0,
@@ -114,6 +114,30 @@ Y_UNIT_TEST_SUITE(TSpawnChildTest)
         UNIT_ASSERT_VALUES_EQUAL(0, ::sigismember(&mask, SIGINT));
         UNIT_ASSERT_VALUES_EQUAL(0, ::sigismember(&mask, SIGUSR1));
         UNIT_ASSERT_VALUES_EQUAL(1, ::sigismember(&mask, SIGUSR2));
+    }
+
+    Y_UNIT_TEST(ShouldKeepBlockedSignalPendingWhenIgnoredByParent)
+    {
+        struct sigaction ignore{};
+        ignore.sa_handler = SIG_IGN;
+        ::sigemptyset(&ignore.sa_mask);
+        struct sigaction original{};
+        UNIT_ASSERT_VALUES_EQUAL(0, ::sigaction(SIGUSR1, &ignore, &original));
+        Y_DEFER
+        {
+            ::sigaction(SIGUSR1, &original, nullptr);
+        };
+
+        auto child = SpawnChild("/bin/sleep", {"60"}, {SIGUSR1});
+        UNIT_ASSERT_VALUES_EQUAL(0, child.SendSignal(SIGUSR1));
+
+        const auto status =
+            TFileInput("/proc/" + ToString(child.GetPid()) + "/status")
+                .ReadAll();
+        const auto usr1 = 1ULL << (SIGUSR1 - 1);
+        UNIT_ASSERT(ReadSignalMask(status, "SigIgn:\t") & usr1);
+        UNIT_ASSERT(ReadSignalMask(status, "SigBlk:\t") & usr1);
+        UNIT_ASSERT(ReadSignalMask(status, "ShdPnd:\t") & usr1);
     }
 
     Y_UNIT_TEST(ShouldResolveBinaryPathThroughPath)
