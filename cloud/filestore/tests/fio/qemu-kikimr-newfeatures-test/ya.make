@@ -30,6 +30,10 @@ SET(FILESTORE_VHOST_QUEUE_COUNT 8)
 
 SET(QEMU_VIRTIO fs)
 
+IF (OPENSOURCE)
+    SET(IC_RDMA_INTERFACE "eth0")
+ENDIF()
+
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/service-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-kikimr.inc)
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/vhost-endpoint.inc)

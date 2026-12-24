@@ -51,6 +51,7 @@ def start(argv):
         type=int,
         default=PDISK_SIZE)
     parser.add_argument("--enable-external-data-channel", action="store_true", default=False)
+    parser.add_argument("--ic-rdma-interface", default="")
     parser.add_argument("--bs-cache-file-path", action="store", default=None)
     args = parser.parse_args(argv)
 
@@ -66,6 +67,7 @@ def start(argv):
         static_pdisk_size=args.static_pdisk_size,
         output_path=common.output_path("kikimr_working_dir"),
         enable_external_data_channel=args.enable_external_data_channel,
+        use_ic_rdma_interface=args.ic_rdma_interface,
         bs_cache_file_path=args.bs_cache_file_path)
 
     ydb_file = os.path.abspath(YDB_FILE_NAME)
