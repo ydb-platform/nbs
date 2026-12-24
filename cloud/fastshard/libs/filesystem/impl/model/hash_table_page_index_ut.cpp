@@ -16,8 +16,6 @@ namespace {
 
 constexpr size_t PageSize = 4_KB;
 constexpr ui64 PageClusterCount = 64;
-constexpr ui64 ExpectedGroupCapacity =
-    PageClusterCount * PageClusterPageCount * PageSize;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -56,7 +54,7 @@ TEST(HashTablePageIndexTest, PutsGetsAndDeletes)
 {
     TFixture fx;
     THashTablePageIndex index;
-    index.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    index.Init(PageClusterCount, 0 /* firstPageNo */, fx.PageStore);
 
     const TNodePageClusterKey key{.NodeId = 2, .PageClusterId = 3};
     ui64 storagePageClusterId = 0;
@@ -94,7 +92,7 @@ TEST(PageAllocatorTest, AllocatesAndDeallocates)
 {
     TFixture fx;
     TPageAllocator allocator;
-    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    allocator.Init(PageClusterCount, 0 /* firstPageNo */, fx.PageStore);
     ASSERT_EQ(PageClusterCount, allocator.GetBitCount());
 
     const auto getUsedPageCount = [&]
@@ -141,7 +139,7 @@ TEST(PageAllocatorTest, RollsBackFailedDeallocation)
 {
     TFixture fx;
     TPageAllocator allocator;
-    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    allocator.Init(PageClusterCount, 0 /* firstPageNo */, fx.PageStore);
 
     const auto getUsedPageCount = [&]
     {
@@ -183,7 +181,7 @@ TEST(PageAllocatorTest, DoesNotReusePinnedDeallocatedClusters)
 {
     TFixture fx;
     TPageAllocator allocator;
-    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    allocator.Init(PageClusterCount, 0 /* firstPageNo */, fx.PageStore);
 
     const auto allocate = [&](TVector<ui64>* ids)
     {
@@ -230,7 +228,7 @@ TEST(PageAllocatorTest, DoesNotReuseClustersOfUncommittedDeallocation)
 {
     TFixture fx;
     TPageAllocator allocator;
-    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    allocator.Init(PageClusterCount, 0 /* firstPageNo */, fx.PageStore);
 
     TVector<ui64> ids;
     auto error = fx.Write(
@@ -275,7 +273,7 @@ TEST(PageAllocatorTest, DoesNotReuseClustersOfUncommittedDeallocation)
     ASSERT_EQ(TVector<ui64>{ids[0]}, newIds);
 }
 
-TEST(PageAllocatorTest, SizesDataAreaByCapacity)
+TEST(PageAllocatorTest, SizesDataAreaByPageClusterCount)
 {
     TFixture fx;
     const ui64 capacity = 1_TB;
@@ -283,12 +281,12 @@ TEST(PageAllocatorTest, SizesDataAreaByCapacity)
         capacity / (PageClusterPageCount * PageSize);
 
     TPageAllocator allocator;
-    allocator.Init(capacity, 0 /* firstPageNo */, fx.PageStore);
+    allocator.Init(pageClusterCount, 0 /* firstPageNo */, fx.PageStore);
     ASSERT_EQ(pageClusterCount, allocator.GetBitCount());
     ASSERT_EQ(capacity, allocator.GetDataSize());
 
     THashTablePageIndex pageIndex;
-    pageIndex.Init(capacity, 0 /* firstPageNo */, fx.PageStore);
+    pageIndex.Init(pageClusterCount, 0 /* firstPageNo */, fx.PageStore);
     ASSERT_LE(
         pageClusterCount + pageClusterCount / PageIndexSpareSlotShare,
         pageIndex.GetSlotCount());

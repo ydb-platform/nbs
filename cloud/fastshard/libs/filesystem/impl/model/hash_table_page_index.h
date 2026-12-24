@@ -68,20 +68,6 @@ struct TLoggingContext
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/**
- * Calculates the number of the page clusters in the data area of a storage
- * group.
- *
- * @param expectedGroupCapacity - Expected capacity of the storage group.
- * @param pageSize - Page size.
- * @return - Number of the page clusters.
- */
-[[nodiscard]] ui64 CalcPageClusterCount(
-    ui64 expectedGroupCapacity,
-    ui64 pageSize);
-
-////////////////////////////////////////////////////////////////////////////////
-
 using THashTablePageIndexBase =
     TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
 class THashTablePageIndex: public THashTablePageIndexBase
@@ -94,24 +80,26 @@ public:
     /**
      * Calculates the number of the pages occupied by the index.
      *
-     * @param expectedGroupCapacity - Expected capacity of the storage group.
+     * @param pageClusterCount - Number of the page clusters in the data
+     *  area.
      * @param pageSize - Page size.
      * @return - Number of the pages.
      */
     [[nodiscard]] static ui64 CalcRequiredPageCount(
-        ui64 expectedGroupCapacity,
+        ui64 pageClusterCount,
         ui32 pageSize);
 
     /**
      * Initializes the index over the pages starting at firstPageNo.
      *
-     * @param expectedGroupCapacity - Expected capacity of the storage group.
+     * @param pageClusterCount - Number of the page clusters in the data
+     *  area.
      * @param firstPageNo - First page of the index.
      * @param pageStore - Page store.
      * @return - Number of the pages occupied by the index.
      */
     ui64 Init(
-        ui64 expectedGroupCapacity,
+        ui64 pageClusterCount,
         ui64 firstPageNo,
         IPageStorePtr pageStore);
 
@@ -219,26 +207,28 @@ public:
      * Calculates the number of the metadata pages occupied by the allocator.
      * The data area is not taken into account - unlike in Init.
      *
-     * @param expectedGroupCapacity - Expected capacity of the storage group.
+     * @param pageClusterCount - Number of the page clusters in the data
+     *  area.
      * @param pageSize - Page size.
      * @return - Number of the pages.
      */
     [[nodiscard]] static ui64 CalcRequiredPageCount(
-        ui64 expectedGroupCapacity,
+        ui64 pageClusterCount,
         ui32 pageSize);
 
     /**
      * Initializes the allocator over the pages starting at firstPageNo. The
      * data area follows the metadata, aligned to the page cluster size.
      *
-     * @param expectedGroupCapacity - Expected capacity of the storage group.
+     * @param pageClusterCount - Number of the page clusters in the data
+     *  area.
      * @param firstPageNo - First page of the allocator.
      * @param pageStore - Page store.
      * @return - Number of the pages occupied by the allocator, the data area
      *  included.
      */
     ui64 Init(
-        ui64 expectedGroupCapacity,
+        ui64 pageClusterCount,
         ui64 firstPageNo,
         IPageStorePtr pageStore);
 

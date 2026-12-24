@@ -1,5 +1,7 @@
 #include "session_table.h"
 
+#include "helpers.h"
+
 #include <cloud/storage/core/libs/filesystem/error.h>
 
 #include <util/string/builder.h>
@@ -107,7 +109,9 @@ NProto::TError CheckSessionId(
     return ValidateSessionId(sessionId);
 }
 
-/* static */ ui64 TSessionTable::CalcRequiredPageCount(ui32 pageSize)
+/* static */ ui64 TSessionTable::CalcRequiredPageCount(
+    ui64 sessionCount,
+    ui32 pageSize)
 {
     ui64 totalPageCount = 0;
 
@@ -121,12 +125,20 @@ NProto::TError CheckSessionId(
     // Slots.
     //
 
-    totalPageCount += SessionTableSize / pageSize;
+    const ui64 slotsPerPage = pageSize / SessionSlotSize;
+    const ui64 pageCount =
+        Min(RoundUp(sessionCount, slotsPerPage),
+            (SessionTableSize / pageSize) * slotsPerPage) /
+        slotsPerPage;
+    totalPageCount += pageCount;
 
     return totalPageCount;
 }
 
-ui64 TSessionTable::Init(ui64 firstPageNo, IPageStorePtr pageStore)
+ui64 TSessionTable::Init(
+    ui64 sessionCount,
+    ui64 firstPageNo,
+    IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder("SessionTable");
 
@@ -141,7 +153,11 @@ ui64 TSessionTable::Init(ui64 firstPageNo, IPageStorePtr pageStore)
     {
         debuilder.RegisterOffset("Slots", firstPageNo);
 
-        const ui64 pageCount = SessionTableSize / pageSize;
+        const ui64 slotsPerPage = pageSize / SessionSlotSize;
+        const ui64 pageCount =
+            Min(RoundUp(sessionCount, slotsPerPage),
+                (SessionTableSize / pageSize) * slotsPerPage) /
+            slotsPerPage;
         memset(Tombstone.ClientId, TombstoneClientIdChar, ClientIdCapacity - 1);
         Slots = std::make_unique<THt>(
             firstPageNo,

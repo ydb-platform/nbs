@@ -405,7 +405,7 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(FastShardDiskRegistryLookupTimeout, TDuration,  TDuration::Minutes(1) )\
     xxx(FastShardDevicePoolName,            TString,    ""                    )\
     xxx(FastShardAllocationSize,            ui64,       93_GB                 )\
-    xxx(FastShardReservedSize,              ui64,       3_GB                  )\
+    xxx(FastShardReservedSize,              ui64,       128_MB                )\
     xxx(MinFastShardCount,                  ui32,       0                     )\
                                                                                \
     xxx(EnableNodeRefCompression,               bool,   false                 )\

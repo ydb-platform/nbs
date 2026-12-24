@@ -84,6 +84,7 @@ private:
     const NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
     const ui64 PageSize;
     const ui64 PageClusterSize;
+    ui64 DataPageClusterCount = 0;
 
     IStorageGroupPtr Storage;
     std::atomic<bool> Initialized = false;
@@ -122,7 +123,8 @@ public:
 private:
     static ui64 CalcRequiredMetadataPageCount(
         const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config,
-        ui32 pageSize);
+        ui32 pageSize,
+        ui64* dataPageClusterCount);
 
     void InitDataStructures();
 

@@ -17,6 +17,7 @@ namespace {
 
 constexpr size_t PageSize = 4_KB;
 constexpr ui64 FirstPageNo = 10;
+constexpr ui64 SessionCount = 10'000;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -83,7 +84,7 @@ struct TFixture
 
     TFixture()
     {
-        Table.Init(FirstPageNo, PageStore);
+        Table.Init(SessionCount, FirstPageNo, PageStore);
     }
 
     template <typename F>
@@ -540,7 +541,7 @@ TEST(SessionTableTest, PersistsCommittedAndDropsRolledBackWrites)
     //
 
     TSessionTable table2;
-    table2.Init(FirstPageNo, fx.PageStore);
+    table2.Init(SessionCount, FirstPageNo, fx.PageStore);
 
     TSessionTableSlot slot{};
     error = table2.GetForLookup("committed", "s1", &slot);

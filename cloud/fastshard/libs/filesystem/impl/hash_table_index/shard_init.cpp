@@ -175,7 +175,7 @@ NProto::TError THashTableIndexShardImpl::Format()
 
     //
     // The layout covers all the pages this shard may ever touch: the
-    // metadata structures and the data region sized from
+    // metadata structures and the data region which takes the rest of
     // ExpectedGroupCapacity.
     //
 
