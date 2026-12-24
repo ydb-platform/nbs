@@ -7336,6 +7336,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                         UNIT_ASSERT_VALUES_EQUAL(2, partition.GetBlobCount());
                         bool completed = false;
                         ui32 compactions = 0;
+                        ui64 tidyUpCompactions = 0;
+                        ui64 blobCountCompactions = 0;
                         runtime->SetEventFilter(
                             [&](auto&, auto& event)
                             {
@@ -7354,10 +7356,31 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                                 if (IsTidyUpCompleted(*event)) {
                                     completed = true;
                                 }
+                                if (event->GetTypeRewrite() ==
+                                    TEvStatsService::EvVolumePartCounters)
+                                {
+                                    const auto& counters = event
+                                        ->template Get<TEvStatsService::
+                                            TEvVolumePartCounters>()
+                                        ->DiskCounters->Cumulative;
+                                    tidyUpCompactions +=
+                                        counters.CompactionByTidyUp.Value;
+                                    blobCountCompactions +=
+                                        counters.CompactionByBlobCountPerDisk.Value;
+                                }
                                 return false;
                             });
                         env.Reboot(partition);
                         UNIT_ASSERT_VALUES_EQUAL(true, completed);
+                        partition.SendToPipe(std::make_unique<
+                            TEvPartitionPrivate::TEvUpdateCounters>());
+                        TDispatchOptions options;
+                        options.FinalEvents.emplace_back(
+                            TEvStatsService::EvVolumePartCounters);
+                        runtime->DispatchEvents(options);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            compactions, tidyUpCompactions);
+                        UNIT_ASSERT_VALUES_EQUAL(0, blobCountCompactions);
                         UNIT_ASSERT_VALUES_EQUAL(
                             (maxBlobs <= 1) ? 1 : 2,
                             partition.GetBlobCount());
