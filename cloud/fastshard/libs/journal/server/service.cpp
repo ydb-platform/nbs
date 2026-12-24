@@ -485,6 +485,60 @@ public:
             { return TErrorResponse(future.GetValue()); });
     }
 
+    [[nodiscard]] TFuture<NProto::TDescribeDeviceResponse> DescribeDevice(
+        NProto::TDescribeDeviceRequest request) final
+    {
+        const auto& deviceUUID = request.GetDeviceUUID();
+        const auto& clientId = request.GetHeaders().GetClientId();
+
+        auto [spec, error] =
+            GetDeviceSpec(deviceUUID, clientId, NProto::ACCESS_READ_ONLY);
+
+        if (HasError(error)) {
+            return MakeFuture<NProto::TDescribeDeviceResponse>(
+                TErrorResponse(std::move(error)));
+        }
+
+        auto device = spec->GetDevice();
+        if (!device) {
+            return MakeFuture<NProto::TDescribeDeviceResponse>(TErrorResponse(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Device " << deviceUUID.Quote() << " is not started"));
+        }
+
+        //
+        // Count the pages of the data part and of the journal apart: the
+        // journal parts do not hold user data
+        //
+
+        const auto& config = spec->Config;
+        const ui64 deviceSize = config.BlocksCount * config.BlockSize;
+        const ui64 dataPageCount =
+            (deviceSize - config.LogMetaSize - config.LogDataSize) /
+            config.BlockSize;
+        const ui64 journalPageCount =
+            (config.LogMetaSize + config.LogDataSize) / config.BlockSize;
+
+        return device->DescribeJournal().Apply(
+            [dataPageCount, journalPageCount](
+                const auto& future) -> NProto::TDescribeDeviceResponse
+            {
+                const auto& result = future.GetValue();
+                if (HasError(result)) {
+                    return TErrorResponse(result.GetError());
+                }
+
+                const auto& state = result.GetResult();
+
+                NProto::TDescribeDeviceResponse response;
+                response.SetDataPageCount(dataPageCount);
+                response.SetJournalPageCount(journalPageCount);
+                response.SetLsnLowWatermark(state.LsnLowWatermark);
+                return response;
+            });
+    }
+
 private:
     // Runs an operation on every device with at most |limit| of them in
     // flight: each device that completes lets the next one in.

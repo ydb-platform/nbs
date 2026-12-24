@@ -113,4 +113,14 @@ NProto::TWritePagesResponse TFakeStorageNode::WritePages(
     }
 }
 
+NProto::TDescribeDeviceResponse TFakeStorageNode::DescribeDevice(
+    TFastShardContext&,
+    NProto::TDescribeDeviceRequest request)
+{
+    with_lock (Lock) {
+        DescribeDeviceCalls.push_back(std::move(request));
+        return PopResponse(DescribeDeviceRespQueue, DescribeDeviceResp);
+    }
+}
+
 }   // namespace NCloud::NFastShard

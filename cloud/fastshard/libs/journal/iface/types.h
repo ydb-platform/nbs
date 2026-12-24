@@ -57,6 +57,11 @@ struct TJournalRecord
     TVector<TPageRange> Ranges;
 };
 
+struct TJournalState
+{
+    ui64 LsnLowWatermark = 0;
+};
+
 struct TJournalTail
 {
     ui64 LsnLowWatermark = 0;

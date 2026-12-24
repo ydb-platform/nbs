@@ -43,6 +43,9 @@ struct IJournalledDevice
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> AdvanceWatermark(
         ui64 lsnLowWatermark) = 0;
 
+    [[nodiscard]] virtual auto DescribeJournal()
+        -> NThreading::TFuture<TResultOrError<TJournalState>> = 0;
+
     // Writes the pages right to the data area, past the journal. The caller
     // must not read or write the same pages at the same time, and must keep
     // the pages alive until the future is set.

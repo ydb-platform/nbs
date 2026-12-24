@@ -69,6 +69,8 @@ struct IJournal
     [[nodiscard]] virtual NProto::TError AdvanceLsnLowWatermark(
         ui64 lsnLowWatermark) = 0;
 
+    [[nodiscard]] virtual TJournalState GetState() const = 0;
+
     //
     // Background cleanup
     //

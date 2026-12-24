@@ -134,6 +134,14 @@ Prints `OK`.
 
 Reads the page data from input and writes it past the journal; prints `OK`.
 
+### DescribeDevice
+
+ * `--device-uuid` - device to describe; **mandatory**
+
+Prints `DataPageCount` - the number of pages that hold user data, without the
+journal parts - and `JournalPageCount` - the number of pages that the
+journal takes - then `LsnLowWatermark`.
+
 ## Examples
 
 In the FASTSHARD.md setup the devices are those of the `fastshard0` volume;

@@ -406,6 +406,8 @@ public:
     [[nodiscard]] NProto::TError AdvanceLsnLowWatermark(
         ui64 lsnLowWatermark) override;
 
+    [[nodiscard]] TJournalState GetState() const override;
+
     [[nodiscard]] TResultOrError<TJournalRecords> GetRecordsToFlush(
         ui64 maxAllowedLsn,
         ui64 maxPageCount) const override;
@@ -1101,6 +1103,13 @@ TResultOrError<TJournalTail> TJournal::ReadTail(
     }
 
     return tail;
+}
+
+TJournalState TJournal::GetState() const
+{
+    return {
+        .LsnLowWatermark = LsnLowWatermark.load(std::memory_order_acquire),
+    };
 }
 
 NProto::TError TJournal::AdvanceLsnLowWatermark(ui64 lsnLowWatermark)

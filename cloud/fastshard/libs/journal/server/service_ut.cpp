@@ -202,6 +202,9 @@ struct TTestJournalledDevice final: public IJournalledDevice
     char ReadFill = 'r';
     ui64 LastAckedLsn = 0;
 
+    // DescribeJournal returns this state.
+    TJournalState JournalState;
+
     explicit TTestJournalledDevice(TString name)
         : Name(std::move(name))
     {}
@@ -305,6 +308,12 @@ public:
     {
         ++RequestCount;
         return MakeFuture<NProto::TError>();
+    }
+
+    TFuture<TResultOrError<TJournalState>> DescribeJournal() final
+    {
+        ++RequestCount;
+        return MakeFuture<TResultOrError<TJournalState>>(JournalState);
     }
 
     TFuture<NProto::TError> WritePages(
@@ -633,6 +642,13 @@ struct TFixture: public NUnitTest::TBaseFixture
                  .GetValueSync()
                  .GetError(),
              NProto::ACCESS_READ_WRITE},
+            {Service
+                 ->DescribeDevice(MakeRequest<NProto::TDescribeDeviceRequest>(
+                     deviceUUID,
+                     clientId))
+                 .GetValueSync()
+                 .GetError(),
+             NProto::ACCESS_READ_ONLY},
         };
     }
 
@@ -1596,6 +1612,34 @@ Y_UNIT_TEST_SUITE(TServiceTest)
                     config.LogDataSize,
                 info.GetDataSize());
         }
+    }
+
+    Y_UNIT_TEST_F(ShouldDescribeDevice, TFixture)
+    {
+        StartService();
+
+        Devices[0]->JournalState = {.LsnLowWatermark = 5};
+
+        const auto& config = Configs[0];
+
+        const auto response =
+            Service
+                ->DescribeDevice(MakeRequest<NProto::TDescribeDeviceRequest>(
+                    config.DeviceUUID,
+                    ClientId))
+                .GetValueSync();
+        const auto& error = response.GetError();
+        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+
+        // the journal parts are not counted: 1024 - 16 - 64
+
+        UNIT_ASSERT_VALUES_EQUAL(944, response.GetDataPageCount());
+
+        // both parts of the journal are counted: 16 + 64
+
+        UNIT_ASSERT_VALUES_EQUAL(80, response.GetJournalPageCount());
+
+        UNIT_ASSERT_VALUES_EQUAL(5, response.GetLsnLowWatermark());
     }
 
     Y_UNIT_TEST_F(ShouldListDevicesSortedByUUID, TFixture)

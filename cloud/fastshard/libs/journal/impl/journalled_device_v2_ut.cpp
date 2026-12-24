@@ -186,6 +186,9 @@ struct TTestJournal final: public IJournal
     // When set, a read fails with this error
     NProto::TError ReadError;
 
+    // GetState returns this state
+    TJournalState State;
+
     // The future that Read returns is set only when this one is set
     TFuture<void> ReadBarrier = MakeFuture();
 
@@ -291,6 +294,11 @@ struct TTestJournal final: public IJournal
         Y_UNUSED(lsnLowWatermark);
 
         return {};
+    }
+
+    TJournalState GetState() const override
+    {
+        return State;
     }
 
     // Hands out the records the way the journal does: from the front, up to
@@ -887,6 +895,18 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, ReadJournalTail().GetCode());
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceWatermark().GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldDescribeJournal, TFixture)
+    {
+        Journal->State = {.LsnLowWatermark = 5};
+
+        const auto response = Device->DescribeJournal().GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response.GetError().GetCode(),
+            FormatError(response.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(5, response.GetResult().LsnLowWatermark);
     }
 
     Y_UNIT_TEST_F(ShouldWritePagesToDataStorePastJournal, TFixture)

@@ -2050,6 +2050,20 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(E_IO, ReadTail(0).GetError().GetCode());
     }
 
+    Y_UNIT_TEST_F(ShouldReturnState, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        auto state = Journal->GetState();
+        UNIT_ASSERT_VALUES_EQUAL(0, state.LsnLowWatermark);
+
+        WriteThreeRecords();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
+
+        state = Journal->GetState();
+        UNIT_ASSERT_VALUES_EQUAL(2, state.LsnLowWatermark);
+    }
+
     // Advancing the lsn low watermark
 
     Y_UNIT_TEST_F(ShouldAdvanceLsnLowWatermark, TFixture)
