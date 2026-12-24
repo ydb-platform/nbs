@@ -34,6 +34,12 @@ using TExternalEndpointFactory = std::function<IExternalEndpointPtr (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Call listener methods from coroutines on the supplied executor. Wait for
+// each operation to finish before starting another on the same socket.
+//
+// The external server starts with SIGINT and SIGUSR1 blocked. It must wait
+// for them or unblock them to handle shutdown and stats requests. Wrappers
+// should exec the server so that StopEndpoint can stop it with SIGINT.
 IEndpointListenerPtr CreateExternalVhostEndpointListener(
     TServerAppConfigPtr serverConfig,
     ILoggingServicePtr logging,
