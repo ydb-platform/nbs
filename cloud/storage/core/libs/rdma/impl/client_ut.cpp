@@ -184,6 +184,15 @@ void RespondToRequest(NVerbs::TTestContextPtr context)
         });
 }
 
+// requests are accepted only by a connected endpoint
+void WaitForConnected(IClientEndpoint& endpoint)
+{
+    auto handler = std::make_shared<TClientHandler>();
+    while (HasError(endpoint.AllocateRequest(handler, nullptr, 0, 0))) {
+        SpinLockPause();
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // TODO: use custom timer
@@ -1113,6 +1122,7 @@ TEST(TRdmaClientTest, ShouldReconnect)
     do {
         recv = AtomicGet(testContext->PostRecvCounter);
     } while (recv != 2 * clientConfig->QueueSize);
+    WaitForConnected(*endpoint);
 
     struct TResponse
     {
@@ -2239,6 +2249,7 @@ TEST(TRdmaClientTest, ShouldRejectRequestFromStaleBufferPoolGeneration)
     do {
         recv = AtomicGet(testContext->PostRecvCounter);
     } while (recv != 2 * clientConfig->QueueSize);
+    WaitForConnected(*endpoint);
 
     // the endpoint is Connected again, so the request is accepted and
     // enqueued - the stale generation is detected on the CQ thread, in
