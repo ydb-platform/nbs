@@ -362,7 +362,8 @@ def test_should_delay_local_mount_on_endpoint_restore(tmp_path):
         nbs, client = start(hw)
         disk_id = "restore"
         client.create_volume(disk_id, 4096, 2048, storage_media_kind=protos.STORAGE_MEDIA_SSD)
-        client.start_endpoint(socket_path, disk_id, protos.IPC_GRPC, "client",
+        client.start_endpoint(
+            socket_path, disk_id, protos.IPC_GRPC, "client",
             access_mode=protos.VOLUME_ACCESS_READ_ONLY, persistent=True)
         tablet_id = json.loads(client.execute_DescribeVolume(DiskId=disk_id))["VolumeTabletId"]
 
