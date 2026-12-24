@@ -36,9 +36,7 @@ class AccessServiceMockState(object):
     def _check_subject(subject):
         if subject is not None and not isinstance(subject, (v1.Subject, v2.Subject)):
             if not isinstance(subject, dict) or len(subject.keys()) != 1:
-                raise ValueError(
-                    'subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}'
-                )
+                raise ValueError('subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}')
 
             if "anonymous_account" in subject:
                 AccessServiceMockState._check_anonymous_account(subject["anonymous_account"])
@@ -47,9 +45,7 @@ class AccessServiceMockState(object):
             elif "service_account" in subject:
                 AccessServiceMockState._check_service_account(subject["service_account"])
             else:
-                raise ValueError(
-                    'subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}'
-                )
+                raise ValueError('subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}')
 
     @property
     def authenticate_subject(self):
@@ -100,9 +96,7 @@ class _AccessServiceMockServicer:
     def Authorize(self, request, context):
         subject = self._state.authorize_subject
         if subject is None:
-            context.abort(
-                grpc.StatusCode.PERMISSION_DENIED, "You do not currenly have permissions to access the resource"
-            )
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "You do not currenly have permissions to access the resource")
 
         response = self.proto.AuthorizeResponse()
         self._copy_subject(subject, response.subject)

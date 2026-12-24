@@ -9,6 +9,7 @@ PY_SRCS(
 PEERDIR(
     contrib/ydb/public/api/client/yc_private/accessservice
     contrib/ydb/public/api/client/yc_private/servicecontrol
+
     contrib/python/Flask
 )
 
