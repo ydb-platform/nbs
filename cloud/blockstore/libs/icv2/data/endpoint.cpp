@@ -230,8 +230,8 @@ public:
 
     NThreading::TFuture<void> RequestStop() override
     {
-        const auto queue = Queue;
-        return queue->RequestStop();
+        const auto keepAlive = Queue;
+        return keepAlive->RequestStop();
     }
 
     NThreading::TFuture<void> WhenClosed() const override

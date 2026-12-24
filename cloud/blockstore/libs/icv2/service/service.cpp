@@ -31,6 +31,7 @@
 #include <util/generic/map.h>
 #include <util/generic/scope.h>
 #include <util/generic/vector.h>
+#include <util/generic/ylimits.h>
 #include <util/network/address.h>
 #include <util/system/guard.h>
 #include <util/system/mutex.h>
@@ -73,6 +74,12 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr int TestListenerBacklog = 128;
+
+template <typename T>
+T LimitOrMax(T limit)
+{
+    return limit ? limit : Max<T>();
+}
 
 enum class EServicePhase
 {
@@ -315,8 +322,6 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
             {
                 .EventTypes = {DataEventTypes.begin(), DataEventTypes.end()},
                 .SendPings = sendPings,
-                .MaxPendingRequests =
-                    Config->GetIcV2Config().GetMaxOutgoingInflightRequests(),
             },
             Timer,
             Scheduler,
@@ -456,8 +461,10 @@ public:
             std::move(handler),
             State->Peers,
             {
-                .MaxInflightRequests = options.GetMaxOutgoingInflightRequests(),
-                .MaxInflightBytes = options.GetMaxOutgoingInflightBytes(),
+                .MaxInflightRequests =
+                    LimitOrMax(options.GetMaxOutgoingInflightRequests()),
+                .MaxInflightBytes =
+                    LimitOrMax(options.GetMaxOutgoingInflightBytes()),
             },
             CreatePeerMetrics(peerCounters),
             MakeOutgoingDataCounters(cellCounters));
@@ -631,8 +638,6 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
         !options.GetHandshakeTimeout() ||
         !options.GetMaxIncomingConnections() ||
         !options.GetMaxOutgoingConnections() ||
-        !options.GetMaxOutgoingInflightRequests() ||
-        !options.GetMaxOutgoingInflightBytes() ||
         !options.GetMaxIncomingInflightRequests() ||
         !options.GetMaxIncomingInflightBytes() ||
         !options.GetMaxTotalOutputQueueBytes() ||
