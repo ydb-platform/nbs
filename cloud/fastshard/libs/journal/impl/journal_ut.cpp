@@ -765,6 +765,11 @@ struct TFixture: public NUnitTest::TBaseFixture
         return Run([&] { return Journal->CleanupFlushedRecords(); }).GetCode();
     }
 
+    void CleanupStrandedRecords()
+    {
+        Journal->CleanupStrandedRecords();
+    }
+
     // Marks the records up to |lsn| as flushed. The ranges are the whole
     // device: these tests do not track which pages a batch has written.
     void MarkRecordsAsFlushed(ui64 lsn)
@@ -1419,6 +1424,10 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(4));
         FlushUpTo(4);
 
+        // the flush cycle cleans up the stranded records when it is idle
+        UNIT_ASSERT(!third.HasValue());
+        CleanupStrandedRecords();
+
         UNIT_ASSERT_VALUES_EQUAL(
             E_INVALID_STATE,
             third.GetValueSync().GetCode());
@@ -1546,6 +1555,7 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(2, 1, 'B', {{20, 2}}));
 
         // journal pages 0 and 3 are free now, pages 1 and 2 are not
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(1));
         FlushUpTo(1);
 
         UNIT_ASSERT_VALUES_EQUAL(
@@ -1553,6 +1563,7 @@ Y_UNIT_TEST_SUITE(TJournalTest)
             WriteRecord(3, 2, 'C', {{30, 2}}));
 
         // the rejected record has released its pages, a flush joins them
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
         FlushUpTo(2);
 
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(3, 2, 'C', {{30, 4}}));
@@ -1765,6 +1776,8 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(1, 0, 'A', {{10, 1}}));
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(2, 1, 'B', {{20, 1}}));
 
+        // only the records up to the lsn low watermark are flushed
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(1));
         MarkRecordsAsFlushed(1);
 
         // lsn 1 is on the device now, the reader is expected to go there
@@ -1807,6 +1820,8 @@ Y_UNIT_TEST_SUITE(TJournalTest)
 
         UNIT_ASSERT_VALUES_EQUAL("", MissingRanges({{10, 1}, {20, 1}}));
 
+        // only the records up to the lsn low watermark are flushed
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(1));
         MarkRecordsAsFlushed(1);
 
         // lsn 1 is on the device now, the same pages Read stops returning
