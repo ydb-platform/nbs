@@ -19,7 +19,7 @@ matched by `RequestId`. The methods:
 | `WriteLogRecord` | Write one log record: several page groups plus a `LogSequenceNumber`. |
 | `ReadJournalTail` | Read the log records still kept in the journal - needed for storage group recovery. |
 | `AdvanceLsnLowWatermark` | Move the LSN low watermark so that the storage node can apply and drop the journal records below it. |
-| `DescribeDevice` | Return the LSN low watermark and the numbers of user data pages and journal pages of a device. |
+| `DescribeDevice` | Return the LSN low watermark, the max seen LSN and the numbers of user data pages and journal pages of a device. |
 
 On the shard side the same methods form the `IStorageNode` interface
 (`sn/iface/storage_node.h`); `sn/client` speaks the TCP protocol from silk

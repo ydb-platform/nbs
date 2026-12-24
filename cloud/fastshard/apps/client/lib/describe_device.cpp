@@ -53,6 +53,7 @@ protected:
             out << "DataPageCount: " << response.GetDataPageCount() << Endl;
             out << "JournalPageCount: "
                 << response.GetJournalPageCount() << Endl;
+            out << "MaxSeenLsn: " << response.GetMaxSeenLsn() << Endl;
             out << "LsnLowWatermark: "
                 << response.GetLsnLowWatermark() << Endl;
         }

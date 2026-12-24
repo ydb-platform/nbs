@@ -357,8 +357,12 @@ message TDescribeDeviceResponse
     // of its records.
     uint64 JournalPageCount = 4;
 
+    // The highest lsn that the journal has seen. A new writer must start
+    // above it.
+    uint64 MaxSeenLsn = 5;
+
     // The current lsn low watermark of the journal.
-    uint64 LsnLowWatermark = 5;
+    uint64 LsnLowWatermark = 6;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

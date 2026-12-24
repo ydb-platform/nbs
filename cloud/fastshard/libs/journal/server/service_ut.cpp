@@ -1618,7 +1618,7 @@ Y_UNIT_TEST_SUITE(TServiceTest)
     {
         StartService();
 
-        Devices[0]->JournalState = {.LsnLowWatermark = 5};
+        Devices[0]->JournalState = {.MaxSeenLsn = 9, .LsnLowWatermark = 5};
 
         const auto& config = Configs[0];
 
@@ -1639,6 +1639,7 @@ Y_UNIT_TEST_SUITE(TServiceTest)
 
         UNIT_ASSERT_VALUES_EQUAL(80, response.GetJournalPageCount());
 
+        UNIT_ASSERT_VALUES_EQUAL(9, response.GetMaxSeenLsn());
         UNIT_ASSERT_VALUES_EQUAL(5, response.GetLsnLowWatermark());
     }
 

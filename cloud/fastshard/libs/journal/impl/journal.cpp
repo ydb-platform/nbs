@@ -375,6 +375,7 @@ private:
     std::atomic<bool> Closed = false;
     std::atomic<bool> AdvancingLsnLowWatermark = false;
     std::atomic<ui64> LsnLowWatermark = 0;
+    std::atomic<ui64> MaxSeenLsn = 0;
 
 public:
     TJournal(
@@ -438,6 +439,8 @@ private:
 
     void RejectUnchainedRecords();
 
+    void UpdateMaxSeenLsn(ui64 lsn);
+
     // Reads the pages at |locations| of the data store into new buffers -
     // one buffer per page, in the order of the locations. Waits for the read.
     TResultOrError<TVector<TBuffer>> ReadLocations(
@@ -496,6 +499,7 @@ TResultOrError<ui64> TJournal::Restore()
     }
 
     ui64 lsnLowWatermark = LsnLowWatermark.load();
+    UpdateMaxSeenLsn(lsnLowWatermark);
 
     //
     // Deserialize and validate the records
@@ -539,6 +543,7 @@ TResultOrError<ui64> TJournal::Restore()
 
         // the store holds one buffer per key and the key is the lsn
         lsnToRecord.emplace(record->Lsn, record);
+        UpdateMaxSeenLsn(record->Lsn);
     }
 
     //
@@ -737,6 +742,12 @@ TFuture<NProto::TError> TJournal::Write(
     }
 
     auto record = CreateRecord(lsn, prevLsn);
+
+    //
+    // Count the lsn before the record is added to the chain
+    //
+
+    UpdateMaxSeenLsn(lsn);
 
     //
     // Add the record to the chain, which holds it under its prev lsn - answer
@@ -1105,9 +1116,22 @@ TResultOrError<TJournalTail> TJournal::ReadTail(
     return tail;
 }
 
+void TJournal::UpdateMaxSeenLsn(ui64 lsn)
+{
+    ui64 current = MaxSeenLsn.load(std::memory_order_acquire);
+    while (current < lsn && !MaxSeenLsn.compare_exchange_weak(
+                                current,
+                                lsn,
+                                std::memory_order_release,
+                                std::memory_order_acquire))
+    {
+    }
+}
+
 TJournalState TJournal::GetState() const
 {
     return {
+        .MaxSeenLsn = MaxSeenLsn.load(std::memory_order_acquire),
         .LsnLowWatermark = LsnLowWatermark.load(std::memory_order_acquire),
     };
 }

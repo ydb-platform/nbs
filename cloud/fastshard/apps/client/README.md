@@ -140,7 +140,7 @@ Reads the page data from input and writes it past the journal; prints `OK`.
 
 Prints `DataPageCount` - the number of pages that hold user data, without the
 journal parts - and `JournalPageCount` - the number of pages that the
-journal takes - then `LsnLowWatermark`.
+journal takes - then `MaxSeenLsn` and `LsnLowWatermark`.
 
 ## Examples
 

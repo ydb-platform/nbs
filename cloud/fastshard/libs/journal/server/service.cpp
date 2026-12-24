@@ -534,6 +534,7 @@ public:
                 NProto::TDescribeDeviceResponse response;
                 response.SetDataPageCount(dataPageCount);
                 response.SetJournalPageCount(journalPageCount);
+                response.SetMaxSeenLsn(state.MaxSeenLsn);
                 response.SetLsnLowWatermark(state.LsnLowWatermark);
                 return response;
             });
