@@ -12,6 +12,7 @@ import (
 	client_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	fastshard_protos "github.com/ydb-platform/nbs/cloud/fastshard/public/api/protos"
 	private_protos "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos"
 	"github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
@@ -208,6 +209,29 @@ func (c *client) Close() error {
 	return c.nfs.Close()
 }
 
+func getFastShardStorageKind(
+	kind types.FilesystemFastshardKind,
+) (*fastshard_protos.EFastShardStorageKind, error) {
+
+	var result fastshard_protos.EFastShardStorageKind
+
+	switch kind {
+	case types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE:
+		return nil, nil
+	case types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL:
+		result = fastshard_protos.EFastShardStorageKind_FAST_SHARD_STORAGE_NONREPL
+	case types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR:
+		result = fastshard_protos.EFastShardStorageKind_FAST_SHARD_STORAGE_QUORUM_MIRROR
+	default:
+		return nil, errors.NewNonRetriableErrorf(
+			"unknown fastshard kind %v",
+			kind,
+		)
+	}
+
+	return &result, nil
+}
+
 func (c *client) withFilestoreControlRequestsTimeout(
 	ctx context.Context,
 ) context.Context {
@@ -228,16 +252,24 @@ func (c *client) Create(
 		return err
 	}
 
+	fastShardStorageKind, err := getFastShardStorageKind(
+		params.FastshardKind,
+	)
+	if err != nil {
+		return err
+	}
+
 	err = c.nfs.CreateFileStore(
 		c.withFilestoreControlRequestsTimeout(ctx),
 		filesystemID,
 		&nfs_client.CreateFileStoreOpts{
-			FolderID:         params.FolderID,
-			CloudID:          params.CloudID,
-			BlockSize:        params.BlockSize,
-			BlocksCount:      params.BlocksCount,
-			StorageMediaKind: mediaKind,
-			ShardCount:       params.ShardCount,
+			FolderID:             params.FolderID,
+			CloudID:              params.CloudID,
+			BlockSize:            params.BlockSize,
+			BlocksCount:          params.BlocksCount,
+			StorageMediaKind:     mediaKind,
+			ShardCount:           params.ShardCount,
+			FastShardStorageKind: fastShardStorageKind,
 		},
 	)
 

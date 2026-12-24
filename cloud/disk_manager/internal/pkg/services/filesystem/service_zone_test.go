@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -9,6 +10,9 @@ import (
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	task_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 	grpc_codes "google.golang.org/grpc/codes"
@@ -74,6 +78,74 @@ func TestFilesystemServiceZoneValidation(t *testing.T) {
 			factory.AssertExpectations(t)
 		})
 	}
+}
+
+func requireInvalidArgument(t *testing.T, err error) {
+	require.Error(t, err)
+	detailedError := &task_errors.DetailedError{}
+	require.True(t, errors.As(err, &detailedError))
+	require.Equal(t, int64(codes.InvalidArgument), detailedError.Details.Code)
+}
+
+func TestCreateFilesystemWithFastShards(t *testing.T) {
+	ctx := context.Background()
+	factory := nfs_mocks.NewFactoryMock()
+	scheduler := &task_mocks.SchedulerMock{}
+	s := &service{
+		factory:   factory,
+		scheduler: scheduler,
+		config:    &config.FilesystemConfig{},
+	}
+	factory.On("HasZone", "zone").Return(true)
+
+	newRequest := func() *disk_manager.CreateFilesystemRequest {
+		return &disk_manager.CreateFilesystemRequest{
+			FilesystemId: &disk_manager.FilesystemId{
+				ZoneId:       "zone",
+				FilesystemId: "fs",
+			},
+			BlockSize:     4096,
+			Size:          4096 * 1024,
+			FastshardKind: disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL,
+		}
+	}
+
+	scheduler.On(
+		"ScheduleTask",
+		ctx,
+		"filesystem.CreateFilesystem",
+		"",
+		mock.MatchedBy(func(params *protos.CreateFilesystemRequest) bool {
+			return params.FastshardKind ==
+				types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL
+		}),
+	).Return("task", nil).Once()
+
+	taskID, err := s.CreateFilesystem(ctx, newRequest())
+	require.NoError(t, err)
+	require.Equal(t, "task", taskID)
+
+	// Fast shards are not supported for external filesystems.
+	req := newRequest()
+	req.IsExternal = true
+	_, err = s.CreateFilesystem(ctx, req)
+	requireInvalidArgument(t, err)
+
+	// Fast shards are not supported for creation from snapshot.
+	req = newRequest()
+	req.Src = &disk_manager.CreateFilesystemRequest_SrcSnapshotId{
+		SrcSnapshotId: "snapshot",
+	}
+	_, err = s.CreateFilesystem(ctx, req)
+	requireInvalidArgument(t, err)
+
+	// Unknown kinds are rejected.
+	req = newRequest()
+	req.FastshardKind = 100
+	_, err = s.CreateFilesystem(ctx, req)
+	requireInvalidArgument(t, err)
+
+	mock.AssertExpectationsForObjects(t, scheduler)
 }
 
 func TestDeleteFilesystemZoneExceptions(t *testing.T) {

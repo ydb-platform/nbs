@@ -18,7 +18,8 @@ type CreateFilesystemParams struct {
 	// Explicit shard count. If nil, the shard count is derived from the
 	// filesystem size, provided that automatic shard creation is enabled.
 	// Zero is a valid explicit value: the filesystem is created without shards.
-	ShardCount *uint32
+	ShardCount    *uint32
+	FastshardKind types.FilesystemFastshardKind
 }
 
 type FilesystemPerformanceProfile struct {

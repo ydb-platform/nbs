@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 
+	fastshard_protos "github.com/ydb-platform/nbs/cloud/fastshard/public/api/protos"
 	protos "github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
 	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	coreprotos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
@@ -22,7 +23,9 @@ type CreateFileStoreOpts struct {
 	BlocksCount      uint64
 	StorageMediaKind coreprotos.EStorageMediaKind
 
-	ShardCount *uint32
+	ShardCount           *uint32
+	FastShardCount       *uint32
+	FastShardStorageKind *fastshard_protos.EFastShardStorageKind
 }
 
 type AlterFileStoreOpts struct {
@@ -193,6 +196,8 @@ func (client *Client) CreateFileStore(
 		req.BlocksCount = opts.BlocksCount
 		req.StorageMediaKind = opts.StorageMediaKind
 		req.ShardCount = opts.ShardCount
+		req.FastShardCount = opts.FastShardCount
+		req.FastShardStorageKind = opts.FastShardStorageKind
 	}
 
 	_, err := client.Impl.CreateFileStore(ctx, req)

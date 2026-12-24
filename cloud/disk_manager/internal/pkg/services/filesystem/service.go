@@ -67,6 +67,25 @@ func prepareFilesystemKind(kind disk_manager.FilesystemKind) (types.FilesystemKi
 	}
 }
 
+func prepareFastshardKind(
+	kind disk_manager.FilesystemFastshardKind,
+) (types.FilesystemFastshardKind, error) {
+
+	switch kind {
+	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE:
+		return types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE, nil
+	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL:
+		return types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONREPL, nil
+	case disk_manager.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR:
+		return types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR, nil
+	default:
+		return 0, common.NewInvalidArgumentError(
+			"unknown filesystem fastshard kind %v",
+			kind,
+		)
+	}
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type service struct {
@@ -192,17 +211,35 @@ func (s *service) CreateFilesystem(
 		return "", err
 	}
 
+	fastshardKind, err := prepareFastshardKind(
+		req.FastshardKind,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	withFastShards := fastshardKind !=
+		types.FilesystemFastshardKind_FILESYSTEM_FASTSHARD_KIND_NONE
+
+	if withFastShards && req.IsExternal {
+		return "", common.NewInvalidArgumentError(
+			"fast shards are not supported for external filesystems, req=%v",
+			req,
+		)
+	}
+
 	params := &protos.CreateFilesystemRequest{
 		Filesystem: &protos.FilesystemId{
 			ZoneId:       req.FilesystemId.ZoneId,
 			FilesystemId: req.FilesystemId.FilesystemId,
 		},
-		CloudId:     req.CloudId,
-		FolderId:    req.FolderId,
-		BlockSize:   blockSize,
-		BlocksCount: blocksCount,
-		Kind:        kind,
-		IsExternal:  req.IsExternal,
+		CloudId:       req.CloudId,
+		FolderId:      req.FolderId,
+		BlockSize:     blockSize,
+		BlocksCount:   blocksCount,
+		Kind:          kind,
+		IsExternal:    req.IsExternal,
+		FastshardKind: fastshardKind,
 	}
 
 	if src, ok := req.Src.(*disk_manager.CreateFilesystemRequest_SrcSnapshotId); ok {
@@ -216,6 +253,13 @@ func (s *service) CreateFilesystem(
 		if params.IsExternal {
 			return "", common.NewInvalidArgumentError(
 				"external filesystem creation from snapshot is not supported, req=%v",
+				req,
+			)
+		}
+
+		if withFastShards {
+			return "", common.NewInvalidArgumentError(
+				"creation of filesystem with fast shards from snapshot is not supported, req=%v",
 				req,
 			)
 		}

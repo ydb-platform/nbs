@@ -79,6 +79,12 @@ enum FilesystemKind {
     FILESYSTEM_KIND_HDD = 1;
 }
 
+enum FilesystemFastshardKind {
+    FILESYSTEM_FASTSHARD_KIND_NONE = 0;
+    FILESYSTEM_FASTSHARD_KIND_NONREPL = 1;
+    FILESYSTEM_FASTSHARD_KIND_QUORUM_MIRROR = 2;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 enum DiskState {
