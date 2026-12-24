@@ -16,6 +16,7 @@ PEERDIR(
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/icv2/request_channel
     library/cpp/monlib/dynamic_counters
+    library/cpp/time_provider
 )
 
 END()

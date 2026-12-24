@@ -857,7 +857,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             f.CellCounters.Tracker.InflightBytes->Val());
     }
 
-    Y_UNIT_TEST(CountsLocalRejections)
+    Y_UNIT_TEST(CountsPostponedRequestsSeparatelyFromRejections)
     {
         TDataConfig config;
         config.MaxInflightRequests = 1;
@@ -877,9 +877,18 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
         UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Zero->Errors->Val());
         UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT(!f.Counters->FindCounter("OutgoingAdmissionLimitReached"));
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            f.CellCounters.Tracker.AdmissionLimitReached->Val());
+            f.CellCounters.Tracker.PostponedRequests->Val());
+        UNIT_ASSERT(
+            f.Counters->FindCounter("OutgoingPostponedRequests") ==
+            f.CellCounters.Tracker.PostponedRequests);
+        UNIT_ASSERT(
+            f.Counters->FindCounter("OutgoingPostponedTimeUs") ==
+            f.CellCounters.Tracker.PostponedTimeUs);
+        UNIT_ASSERT(!f.Counters->FindCounter("IncomingPostponedRequests"));
+        UNIT_ASSERT(!f.Counters->FindCounter("IncomingPostponedTimeUs"));
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.InflightRequests->Val());

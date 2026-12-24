@@ -6,6 +6,13 @@ namespace NCloud::NBlockStore::NIcV2 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+i64 TRequestQueue::TPendingRequest::GetWaitTimeUs() const
+{
+    return static_cast<i64>((TMonotonic::Now() - EnqueuedAt).MicroSeconds());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TRequestQueue::TRequestQueue(
     IDataRequestSenderPtr sender,
     TDataConfig config,
@@ -29,7 +36,40 @@ NProto::TError TRequestQueue::CheckRequest(ui64 bytes) const
     return {};
 }
 
-void TRequestQueue::Submit(TRequest request)
+NThreading::TFuture<void> TRequestQueue::RequestStop()
+{
+    auto closed = Closed;
+    TDeque<TPendingRequest> pending;
+    {
+        TGuard<TMutex> guard(Mutex);
+        if (State.load().Phase == EPhase::Stopping) {
+            return closed.GetFuture();
+        }
+        SetPhase(EPhase::Stopping);
+        pending.swap(Pending);
+        TryFinishStop();
+    }
+
+    for (auto& item: pending) {
+        Counters.PostponedTimeUs->Add(item.GetWaitTimeUs());
+        item.Request.Complete({});
+    }
+    NThreading::WaitAll(Idle.GetFuture(), Sender->Close())
+        .Subscribe(
+            [closed](const NThreading::TFuture<void>& completed) mutable
+            {
+                Y_UNUSED(completed);
+                closed.SetValue();
+            });
+    return closed.GetFuture();
+}
+
+NThreading::TFuture<void> TRequestQueue::WhenClosed() const
+{
+    return Closed.GetFuture();
+}
+
+void TRequestQueue::Enqueue(TPreparedRequest request)
 {
     if (TryAcquire(request.Bytes, EPhase::Ready)) {
         Send(std::move(request));
@@ -46,7 +86,8 @@ void TRequestQueue::Submit(TRequest request)
     if (Pending.empty() && !Draining) {
         SetPhase(EPhase::Queued);
     }
-    Pending.push_back(std::move(request));
+    Pending.push_back({.Request = std::move(request)});
+    ++*Counters.PostponedRequests;
     Drain();
 }
 
@@ -70,38 +111,6 @@ void TRequestQueue::Release(ui64 bytes)
             return;
         }
     }
-}
-
-NThreading::TFuture<void> TRequestQueue::RequestStop()
-{
-    auto closed = Closed;
-    TDeque<TRequest> pending;
-    {
-        TGuard<TMutex> guard(Mutex);
-        if (State.load().Phase == EPhase::Stopping) {
-            return closed.GetFuture();
-        }
-        SetPhase(EPhase::Stopping);
-        pending.swap(Pending);
-        TryFinishStop();
-    }
-
-    for (auto& request: pending) {
-        request.Complete({});
-    }
-    NThreading::WaitAll(Idle.GetFuture(), Sender->Close())
-        .Subscribe(
-            [closed](const NThreading::TFuture<void>& completed) mutable
-            {
-                Y_UNUSED(completed);
-                closed.SetValue();
-            });
-    return closed.GetFuture();
-}
-
-NThreading::TFuture<void> TRequestQueue::WhenClosed() const
-{
-    return Closed.GetFuture();
 }
 
 // A queued request can complete inline even after Sender->Close().
@@ -136,9 +145,6 @@ bool TRequestQueue::TryAcquire(ui64 bytes, EPhase phase)
     auto used = Bytes.load();
     while (bytes) {
         if (bytes > Config.MaxInflightBytes - used) {
-            if (phase == EPhase::Ready) {
-                ++*Counters.ByteBudgetExceeded;
-            }
             return false;
         }
         if (Bytes.compare_exchange_weak(used, used + bytes)) {
@@ -153,11 +159,6 @@ bool TRequestQueue::TryAcquire(ui64 bytes, EPhase phase)
             state.Requests == Config.MaxInflightRequests)
         {
             Bytes.fetch_sub(bytes);
-            if (phase == EPhase::Ready &&
-                state.Requests == Config.MaxInflightRequests)
-            {
-                ++*Counters.AdmissionLimitReached;
-            }
             return false;
         }
         auto next = state;
@@ -170,7 +171,7 @@ bool TRequestQueue::TryAcquire(ui64 bytes, EPhase phase)
     }
 }
 
-void TRequestQueue::Send(TRequest request)
+void TRequestQueue::Send(TPreparedRequest request)
 {
     Sender->Request(std::move(request.Event), request.Timeout)
         .Subscribe(std::move(request.Complete));
@@ -185,12 +186,13 @@ void TRequestQueue::Drain()
     // Synchronous completions may reenter Drain while Send runs.
     Draining = true;
     while (!Pending.empty() &&
-           TryAcquire(Pending.front().Bytes, EPhase::Queued))
+           TryAcquire(Pending.front().Request.Bytes, EPhase::Queued))
     {
-        auto request = std::move(Pending.front());
+        auto item = std::move(Pending.front());
         Pending.pop_front();
+        Counters.PostponedTimeUs->Add(item.GetWaitTimeUs());
         auto unlock = Unguard(Mutex);
-        Send(std::move(request));
+        Send(std::move(item.Request));
     }
     Draining = false;
     if (State.load().Phase == EPhase::Stopping) {

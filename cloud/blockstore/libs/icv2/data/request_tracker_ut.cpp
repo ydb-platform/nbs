@@ -167,15 +167,15 @@ Y_UNIT_TEST_SUITE(TRequestTrackerTest)
         config.MaxInflightBytes = 32;
         auto tracker = std::make_shared<TRequestTracker>(
             config,
-            MakeOutgoingDataCounters(counters).Tracker);
+            MakeIncomingDataCounters(counters).Tracker);
         const auto inflightRequests =
-            counters->GetCounter("OutgoingInflightRequests", false);
+            counters->GetCounter("IncomingInflightRequests", false);
         const auto inflightBytes =
-            counters->GetCounter("OutgoingInflightBytes", false);
+            counters->GetCounter("IncomingInflightBytes", false);
         const auto admissionLimit =
-            counters->GetCounter("OutgoingAdmissionLimitReached", true);
+            counters->GetCounter("IncomingAdmissionLimitReached", true);
         const auto byteBudget =
-            counters->GetCounter("OutgoingByteBudgetExceeded", true);
+            counters->GetCounter("IncomingByteBudgetExceeded", true);
 
         auto rejected = tracker->Acquire(33);
         UNIT_ASSERT(HasError(rejected.GetError()));

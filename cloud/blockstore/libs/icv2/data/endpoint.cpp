@@ -367,52 +367,22 @@ private:
             return Fail<TResponse>(*requestCounters, error);
         }
 
-        auto promise = NThreading::NewPromise<TResponse>();
-        auto future = promise.GetFuture();
-        queue->Submit({
-            .Bytes = bytes,
-            .Event = std::move(event),
-            .Timeout = TDuration::MilliSeconds(
-                request->GetHeaders().GetRequestTimeout()),
-            .Complete =
-                [queue,
-                 request = std::move(request),
-                 context = std::move(context),
-                 promise = std::move(promise),
-                 counters = std::move(requestCounters),
-                 bytes]   //
-            (TDataResponseFuture reply) mutable
+        const auto timeout =
+            TDuration::MilliSeconds(request->GetHeaders().GetRequestTimeout());
+        return queue->Submit<TResponse>(
             {
-                auto response = SafeExecute<TResponse>(
-                    [&]() -> TResponse
-                    {
-                        if (!reply.Initialized()) {
-                            return TErrorResponse(
-                                E_REJECTED,
-                                "IC V2 data endpoint is stopping");
-                        }
-                        auto result = reply.ExtractValue();
-                        if (HasError(result.GetError())) {
-                            return TErrorResponse(result.GetError());
-                        }
-                        auto response = DecodeResponse<TResponse>(
-                            *request,
-                            result.GetResult());
-                        ProcessThrottleTime(context, response);
-                        return response;
-                    });
-                if (HasError(response.GetError())) {
-                    CountError(*counters, response.GetError());
-                } else {
-                    CountBytes(*counters, bytes);
-                }
-                if (reply.Initialized()) {
-                    queue->Release(bytes);
-                }
-                promise.SetValue(std::move(response));
+                .Bytes = bytes,
+                .Event = std::move(event),
+                .Timeout = timeout,
+                .Counters = std::move(requestCounters),
             },
-        });
-        return future;
+            [request = std::move(request), context = std::move(context)]   //
+            (const TDataResponse& reply)
+            {
+                auto response = DecodeResponse<TResponse>(*request, reply);
+                ProcessThrottleTime(context, response);
+                return response;
+            });
     }
 };
 
