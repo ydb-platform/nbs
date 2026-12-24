@@ -812,26 +812,16 @@ void TFileSystem::DoWrite(
     const auto handle = fi->fh;
     const auto reqId = callContext->RequestId;
 
-    bool enqueued = false;
-    const auto enqueueToFSyncQueue = [&]
-    {
-        Y_ABORT_UNLESS(!enqueued);
-        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
-        enqueued = true;
-    };
+    auto writeFuture = WriteBackCache
+        ? WriteBackCache.WriteData(callContext, std::move(request))
+        : Session->WriteData(callContext, std::move(request));
 
-    TFuture<NProto::TWriteDataResponse> writeFuture;
-    if (WriteBackCache) {
-        writeFuture = WriteBackCache.WriteData(
-            callContext,
-            std::move(request),
-            enqueueToFSyncQueue);
-    } else {
-        enqueueToFSyncQueue();
-        writeFuture = Session->WriteData(callContext, std::move(request));
+    // Register pending writes before Subscribe can run the completion callback
+    const bool enqueued = !writeFuture.IsReady();
+    if (enqueued) {
+        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
     }
 
-    // Capture enqueued after WriteData decides whether to register the write
     auto callback = [=, ptr = weak_from_this()](const auto& future)
     {
         auto self = ptr.lock();

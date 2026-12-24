@@ -204,23 +204,20 @@ public:
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect,
-        std::function<void()> onBypassCache)
+        bool isDirect)
     {
         return Execute(
             [this,
              callContext = std::move(callContext),
              request = std::move(request),
-             isDirect,
-             onBypassCache = std::move(onBypassCache)]() mutable
+             isDirect]() mutable
             {
                 if (isDirect) {
                     request->SetBypassCache(true);
                 }
                 return Cache.WriteData(
                     std::move(callContext),
-                    std::move(request),
-                    onBypassCache);
+                    std::move(request));
             });
     }
 
@@ -325,14 +322,9 @@ TFuture<NProto::TReadDataResponse> TTestWriteBackCache::ReadData(
 TFuture<NProto::TWriteDataResponse> TTestWriteBackCache::WriteData(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteDataRequest> request,
-    bool isDirect,
-    std::function<void()> onBypassCache)
+    bool isDirect)
 {
-    return Impl->WriteData(
-        std::move(callContext),
-        std::move(request),
-        isDirect,
-        std::move(onBypassCache));
+    return Impl->WriteData(std::move(callContext), std::move(request), isDirect);
 }
 
 TFuture<NProto::TError> TTestWriteBackCache::FlushNodeData(ui64 nodeId)

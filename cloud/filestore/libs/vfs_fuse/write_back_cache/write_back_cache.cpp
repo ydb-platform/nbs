@@ -312,18 +312,15 @@ public:
 
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> onBypassCache)
+        std::shared_ptr<NProto::TWriteDataRequest> request)
     {
         if (State.IsDrained()) {
-            onBypassCache();
             return Session->WriteData(
                 std::move(callContext),
                 std::move(request));
         }
         if (request->GetBypassCache() || HasWriteSyncFlags(request->GetFlags()))
         {
-            onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
 
@@ -343,7 +340,6 @@ public:
             return std::move(*future);
         }
 
-        onBypassCache();
         return WriteDataDirect(std::move(callContext), std::move(request));
     }
 
@@ -782,13 +778,9 @@ TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadData(
 
 TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteData(
     TCallContextPtr callContext,
-    std::shared_ptr<NProto::TWriteDataRequest> request,
-    TFunctionRef<void()> onBypassCache)
+    std::shared_ptr<NProto::TWriteDataRequest> request)
 {
-    return Impl->WriteData(
-        std::move(callContext),
-        std::move(request),
-        onBypassCache);
+    return Impl->WriteData(std::move(callContext), std::move(request));
 }
 
 TFuture<NProto::TError> TWriteBackCache::FlushNodeData(ui64 nodeId)
