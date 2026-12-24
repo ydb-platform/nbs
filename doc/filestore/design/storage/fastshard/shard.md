@@ -107,8 +107,12 @@ bit per 8-page cluster, stored in page-sized chunks (with
 `PageSize == 4KiB` each chunk stores `2^15 bits`), plus an in-memory stack of
 chunks that have zero bits.
 
-The data area holds `ExpectedGroupCapacity` from the persistent shard config,
-rounded up to whole page clusters. There is no other limit on its size.
+`ExpectedGroupCapacity` from the persistent shard config is the total capacity
+of the storage group: the metadata and the data. The data area takes what is
+left after the metadata: the largest number of page clusters, a multiple of 8,
+for which the metadata, the alignment of the data area and the data area itself
+fit into `ExpectedGroupCapacity`. The page index and the page allocator bitmap
+grow with the data area, so the shard finds this number by a binary search.
 
 V1 version - one bit per 4-page min-size cluster, larger clusters will be
 tracked as groups of 4-page clusters.
@@ -184,8 +188,9 @@ answered `E_FS_INVAL`.
 ## Per-group layout
 
 The layout follows from the persistent shard config
-(`TPersistentFastShardConfig`): N = `NodesPerGroup` and M =
-`ExpectedGroupCapacity` / 32KiB page clusters. Each component is rounded up to
+(`TPersistentFastShardConfig`): N = `NodesPerGroup` and M = the number of the
+32KiB data page clusters, the largest multiple of 8 for which the whole layout
+fits into `ExpectedGroupCapacity`. Each component is rounded up to
 whole pages and starts with its format page. The components follow each other
 in this order, and the data area starts at the first page cluster boundary
 after the page allocator bitmap:
@@ -212,7 +217,7 @@ size is also the memory the shard needs for them.
 A shard is supposed to hold 1TiB of data. With `ExpectedGroupCapacity ==
 1TiB`, `NodesPerGroup = ExpectedGroupCapacity / SizeToNodesRatio` (65536, the
 way the service sets it) and `PageSize == 4KiB`, N == 16'777'216 and M ==
-33'554'432, and the layout is:
+33'416'056, and the layout is:
 
 | Component | Offset | Size | Slots |
 |-----------|--------|------|-------|
@@ -222,14 +227,15 @@ way the service sets it) and `PageSize == 4KiB`, N == 16'777'216 and M ==
 | Handle table | 1GiB | 2.14GiB | 55'050'318 + 5'505'024 |
 | Lock table | 3.14GiB | 256MiB | 65'536 |
 | Session table | 3.39GiB | 32MiB | 32'768 |
-| Page index | 3.42GiB | 819.2MiB | 35'651'720 |
-| Page allocator bitmap | 4.22GiB | 4MiB | 33'554'432 bits |
-| Data pages | 4.23GiB | 1TiB | 33'554'432 |
+| Page index | 3.42GiB | 815.8MiB | 35'504'670 |
+| Page allocator bitmap | 4.22GiB | 3.99MiB | 33'416'056 bits |
+| Data pages | 4.22GiB | 1019.78GiB | 33'416'056 |
 
-The metadata takes 4.23GiB. The node and name tables reach their 512MiB caps,
-so the shard holds at most 5'505'024 nodes - a third of N - and the handle
-table is sized for them, not for N. The handle table is the largest part of
-the metadata. The page index grows with the data area by about 0.08% of it.
+The metadata takes 4.22GiB, the data area takes the rest of the 1TiB. The
+node and name tables reach their 512MiB caps, so the shard holds at most
+5'505'024 nodes - a third of N - and the handle table is sized for them, not
+for N. The handle table is the largest part of the metadata. The page index
+grows with the data area by about 0.08% of it.
 
 ## Multiple groups
 
