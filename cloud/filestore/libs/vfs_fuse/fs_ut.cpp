@@ -8819,6 +8819,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         {
             // Cached read
             auto rq = std::make_shared<TReadRequest>(NodeId, HandleId, 0, 11);
+            rq->In->Body.flags |= O_SYNC | O_DSYNC;
             auto read = bootstrap.Fuse->SendRequest(rq);
             UNIT_ASSERT_NO_EXCEPTION(read.GetValue(WaitTimeout));
             UNIT_ASSERT_VALUES_EQUAL(1, readDataCalled.load());
