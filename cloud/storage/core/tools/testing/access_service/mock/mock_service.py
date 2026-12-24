@@ -1,8 +1,15 @@
 import grpc
 
-from contrib.ydb.public.api.client.yc_private.servicecontrol import access_service_pb2_grpc
-from contrib.ydb.public.api.client.yc_private.servicecontrol.access_service_pb2 import \
-    AuthenticateResponse, AuthorizeResponse, Subject
+from contrib.ydb.public.api.client.yc_private.accessservice import (
+    access_service_pb2 as v2,
+    access_service_pb2_grpc as v2_grpc,
+)
+from contrib.ydb.public.api.client.yc_private.servicecontrol import (
+    access_service_pb2 as v1,
+    access_service_pb2_grpc as v1_grpc,
+)
+
+_INVALID_CREDENTIALS = "The provided credentials are invalid or may have expired"
 
 
 class AccessServiceMockState(object):
@@ -27,9 +34,11 @@ class AccessServiceMockState(object):
 
     @staticmethod
     def _check_subject(subject):
-        if subject is not None and not isinstance(subject, Subject):
+        if subject is not None and not isinstance(subject, (v1.Subject, v2.Subject)):
             if not isinstance(subject, dict) or len(subject.keys()) != 1:
-                raise ValueError('subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}')
+                raise ValueError(
+                    'subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}'
+                )
 
             if "anonymous_account" in subject:
                 AccessServiceMockState._check_anonymous_account(subject["anonymous_account"])
@@ -38,7 +47,9 @@ class AccessServiceMockState(object):
             elif "service_account" in subject:
                 AccessServiceMockState._check_service_account(subject["service_account"])
             else:
-                raise ValueError('subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}')
+                raise ValueError(
+                    'subject must be either {"anonymous_account": ...}, {"user_account": ...} or {"service_account": ...}'
+                )
 
     @property
     def authenticate_subject(self):
@@ -59,13 +70,16 @@ class AccessServiceMockState(object):
         self._authorize_subject = value
 
 
-class AccessServiceMockServicer(access_service_pb2_grpc.AccessServiceServicer):
+class _AccessServiceMockServicer:
     def __init__(self, state):
         self._state = state
 
     @staticmethod
     def _copy_subject(src, dst):
-        if "anonymous_account" in src:
+        if isinstance(src, (v1.Subject, v2.Subject)):
+            # The two Subject types have the same wire format but cannot use CopyFrom across versions.
+            dst.ParseFromString(src.SerializeToString())
+        elif "anonymous_account" in src:
             dst.anonymous_account.SetInParent()
         elif "user_account" in src:
             dst.user_account.id = src["user_account"]["id"]
@@ -76,9 +90,9 @@ class AccessServiceMockServicer(access_service_pb2_grpc.AccessServiceServicer):
     def Authenticate(self, request, context):
         subject = self._state.authenticate_subject
         if subject is None:
-            context.abort(grpc.StatusCode.UNAUTHENTICATED, "The provided credentials are invalid or may have expired")
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, _INVALID_CREDENTIALS)
 
-        response = AuthenticateResponse()
+        response = self.proto.AuthenticateResponse()
         self._copy_subject(subject, response.subject)
 
         return response
@@ -86,9 +100,57 @@ class AccessServiceMockServicer(access_service_pb2_grpc.AccessServiceServicer):
     def Authorize(self, request, context):
         subject = self._state.authorize_subject
         if subject is None:
-            context.abort(grpc.StatusCode.PERMISSION_DENIED, "You do not currenly have permissions to access the resource")
+            context.abort(
+                grpc.StatusCode.PERMISSION_DENIED, "You do not currenly have permissions to access the resource"
+            )
 
-        response = AuthorizeResponse()
+        response = self.proto.AuthorizeResponse()
         self._copy_subject(subject, response.subject)
 
         return response
+
+
+class AccessServiceMockServicer(_AccessServiceMockServicer, v1_grpc.AccessServiceServicer):
+    proto = v1
+
+
+class AccessServiceMockServicerV2(_AccessServiceMockServicer, v2_grpc.AccessServiceServicer):
+    proto = v2
+
+    @staticmethod
+    def _actions(request):
+        for action in request.actions.items:
+            yield action.permission, action.resource_path
+        for path in request.action_matrix.resource_paths:
+            for permission in request.action_matrix.permissions:
+                yield permission, path.path
+
+    def BulkAuthorize(self, request, context):
+        response = v2.BulkAuthorizeResponse()
+        subject = self._state.authorize_subject
+        if subject is not None:
+            self._copy_subject(subject, response.subject)
+            return response
+
+        # BulkAuthorize reports authentication and permission errors in the response.
+        subject = self._state.authenticate_subject
+        if subject is None:
+            response.unauthenticated_error.message = _INVALID_CREDENTIALS
+            return response
+
+        self._copy_subject(subject, response.subject)
+        for permission, resource_path in self._actions(request):
+            result = v2.BulkAuthorizeResponse.Result(permission=permission, resource_path=resource_path)
+            result.permission_denied_error.message = "Access Denied"
+            if request.result_mask.paths:
+                request.result_mask.MergeMessage(result, response.results.items.add())
+            else:
+                response.results.items.append(result)
+            if request.result_filter != v2.BulkAuthorizeRequest.ALL_FAILED:
+                break
+        return response
+
+
+def register_access_services(server, state):
+    v1_grpc.add_AccessServiceServicer_to_server(AccessServiceMockServicer(state), server)
+    v2_grpc.add_AccessServiceServicer_to_server(AccessServiceMockServicerV2(state), server)
