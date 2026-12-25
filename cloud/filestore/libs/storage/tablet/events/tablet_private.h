@@ -21,6 +21,7 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/maybe.h>
 #include <util/generic/set.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -251,19 +252,19 @@ struct TEvIndexTabletPrivate
     };
 
     //
-    // SyncShardSessionsBatch, see TBatchedSyncShardSessionsActor
+    // SyncShardSessionsBatch: both have an element per shard of the batch
     //
 
     struct TSyncShardSessionsBatchRequest
     {
-        // Shards[i]: the sessions which the i-th shard of the batch has
-        TVector<NProtoPrivate::TDescribeSessionsResponse> Shards;
+        TVector<TMaybe<NProtoPrivate::TDescribeSessionsResponse>>
+            DescribeSessionsResponses;
     };
 
     struct TSyncShardSessionsBatchResponse
     {
-        // ShardRequests[i]: the sessions which the i-th shard needs
-        TVector<NProtoPrivate::TSyncShardSessionsRequest> ShardRequests;
+        TVector<NProtoPrivate::TSyncShardSessionsRequest>
+            SyncShardSessionsRequests;
     };
 
     //

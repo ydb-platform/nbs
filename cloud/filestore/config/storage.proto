@@ -1087,10 +1087,10 @@ message TStorageConfig
     // shards are in one batch. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsBatchSize = 579;
 
-    // How long the shard sessions sync waits for the shards of a batch (in
-    // milliseconds): once for DescribeSessions, once for SyncShardSessions.
-    // The shards which haven't responded by then are skipped, and the sync
-    // completes with E_TIMEOUT or with an error which it gets later.
+    // How long (in ms) the shard sessions sync waits for the shards of a
+    // batch: once for DescribeSessions, once for SyncShardSessions. The shards
+    // which haven't responded by then are skipped, and the sync completes with
+    // E_TIMEOUT or with an error which it gets later.
     // 0 - no limit. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsBatchTimeout = 580;
 }

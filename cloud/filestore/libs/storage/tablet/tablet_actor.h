@@ -376,7 +376,6 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
-    // see tablet_actor_syncshardsessions.cpp
     void StartBatchedSyncShardSessions(
         const NActors::TActorContext& ctx,
         TVector<TString> shardIds,
