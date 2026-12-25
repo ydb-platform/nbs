@@ -912,6 +912,11 @@ void TPartitionActor::HandleAddBlobs(
     const TEvPartitionPrivate::TEvAddBlobsRequest::TPtr& ev,
     const TActorContext& ctx)
 {
+    using TMethod = TEvPartitionPrivate::TAddBlobsMethod;
+    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
+        return;
+    }
+
     auto* msg = ev->Get();
 
     if (CompactionMapLoadState) {
@@ -947,7 +952,7 @@ void TPartitionActor::HandleAddBlobs(
         "AddBlobs",
         requestInfo->CallContext->RequestId);
 
-    AddTransaction<TEvPartitionPrivate::TAddBlobsMethod>(*requestInfo);
+    AddTransaction<TMethod>(*requestInfo);
 
     ExecuteTx(
         ctx,

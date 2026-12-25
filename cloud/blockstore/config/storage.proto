@@ -1501,7 +1501,9 @@ message TStorageServiceConfig
     // Number of fresh channels per partition for HDD disks.
     optional uint32 FreshChannelCountHDD = 473 [(NMarkers.AllowRuntimeUpdate) = true];
 
-    // Reject request if GetRejectProbability()*100 is greater than this value
+    // Reject writes when the tablet executor's reject probability exceeds this
+    // percentage. Partition v1 also postpones compaction, flush, cleanup and
+    // AddBlobs. Zero disables the check.
     optional uint32 TabletExecutorRejectionThreshold = 474 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Interval between resync range requests (in milliseconds).
@@ -1918,4 +1920,8 @@ message TStorageServiceConfig
     // and rotmirror. A missing or invalid erasure for any channel
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
+
+    // Retry interval in milliseconds for partition v1 requests postponed by
+    // TabletExecutorRejectionThreshold. Zero uses 1 ms.
+    optional uint32 TabletExecutorRejectionRetryTimeout = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 }

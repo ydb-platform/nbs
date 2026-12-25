@@ -2075,6 +2075,11 @@ void TPartitionActor::HandleCompaction(
     const TEvPartitionPrivate::TEvCompactionRequest::TPtr& ev,
     const TActorContext& ctx)
 {
+    using TMethod = TEvPartitionPrivate::TCompactionMethod;
+    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
+        return;
+    }
+
     auto* msg = ev->Get();
 
     auto requestInfo = CreateRequestInfo(
@@ -2245,7 +2250,7 @@ void TPartitionActor::HandleCompaction(
     State->GetCleanupQueue().AcquireBarrier(commitId);
     State->GetGarbageQueue().AcquireBarrier(commitId);
 
-    AddTransaction<TEvPartitionPrivate::TCompactionMethod>(*requestInfo);
+    AddTransaction<TMethod>(*requestInfo);
 
     const bool splitCompactionTxEnabled =
         Config->GetSplitCompactionTxEnabled() ||
