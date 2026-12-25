@@ -5,6 +5,12 @@
 #include <library/cpp/deprecated/atomic/atomic.h>
 #include <library/cpp/lwtrace/shuttle.h>
 
+#include <util/system/spinlock.h>
+
+namespace NCloud::NProto {
+class TThrottlerInfo;
+}   // namespace NCloud::NProto
+
 namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -31,6 +37,15 @@ struct TRequestTime
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct IPostponeTimeProvider
+{
+    virtual ~IPostponeTimeProvider() = default;
+
+    virtual TDuration GetPossiblePostponeDuration() const = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TCallContextBase
     : public TThrRefBase
 {
@@ -38,8 +53,18 @@ private:
     TAtomic Stage2Time[static_cast<int>(EProcessingStage::Last) + 1] = {};
     TAtomic RequestStartedCycles = 0;
     TAtomic ResponseSentCycles = 0;
-    TAtomic PossiblePostponeMicroSeconds = 0;
     TAtomic PostponeTsCycles = 0;
+
+    struct TPostponePrediction
+    {
+        std::shared_ptr<const IPostponeTimeProvider> Provider;
+        TDuration FixedDuration;
+
+        TDuration GetDuration() const;
+    };
+
+    mutable TAdaptiveLock ThrottlerLock;
+    TPostponePrediction PostponePrediction;
 
     // Used only in tablet throttler.
     TInstant PostponeTs = TInstant::Zero();
@@ -52,6 +77,9 @@ public:
 
     TDuration GetPossiblePostponeDuration() const;
     void SetPossiblePostponeDuration(TDuration d);
+    void SetPostponeTimeProvider(
+        std::shared_ptr<const IPostponeTimeProvider> provider);
+    void ConsumeThrottlerInfo(NProto::TThrottlerInfo& info);
 
     ui64 GetRequestStartedCycles() const;
     void SetRequestStartedCycles(ui64 cycles);

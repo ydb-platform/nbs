@@ -241,7 +241,8 @@ void TServiceActor::ForwardRequest(
     }
 
     if (volume->VolumeActor) {
-        // forward request directly to the volume
+        // The local Volume records its queue wait directly in this context.
+        msg->CallContext->SetPostponeTimeProvider(nullptr);
         LOG_TRACE(ctx, TBlockStoreComponents::SERVICE,
             "Forward %s request to volume: %lu %s",
             TMethod::Name,

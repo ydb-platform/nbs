@@ -1,6 +1,9 @@
 #include "context.h"
 
+#include <cloud/storage/core/protos/throttler.pb.h>
+
 #include <util/datetime/cputimer.h>
+#include <util/system/guard.h>
 
 namespace NCloud {
 
@@ -28,28 +31,68 @@ TRequestTime TCallContextBase::CalcRequestTime(ui64 nowCycles) const
         nowCycles = postponeStart;
     }
 
-    const auto postponeDuration = Time(EProcessingStage::Postponed);
     const auto backoffTime = Time(EProcessingStage::Backoff);
-    const auto shapingTime = Time(EProcessingStage::Shaping);
 
     auto responseSentCycles = GetResponseSentCycles();
     auto responseDuration = CyclesToDurationSafe(
         (responseSentCycles ? responseSentCycles : nowCycles) - startCycles);
 
-    requestTime.ExecutionTime = responseDuration - postponeDuration -
-        backoffTime - shapingTime - GetPossiblePostponeDuration();
+    // Take one snapshot across a concurrent reply. Query the volume outside
+    // the lock so its predictor cannot block the reply handler.
+    TPostponePrediction prediction;
+    with_lock (ThrottlerLock) {
+        prediction = PostponePrediction;
+        requestTime.ExecutionTime =
+            responseDuration - Time(EProcessingStage::Postponed) - backoffTime -
+            Time(EProcessingStage::Shaping);
+    }
+    requestTime.ExecutionTime -= prediction.GetDuration();
 
     return requestTime;
 }
 
+TDuration TCallContextBase::TPostponePrediction::GetDuration() const
+{
+    return Provider ? Provider->GetPossiblePostponeDuration() : FixedDuration;
+}
+
 TDuration TCallContextBase::GetPossiblePostponeDuration() const
 {
-    return TDuration::MicroSeconds(AtomicGet(PossiblePostponeMicroSeconds));
+    TPostponePrediction prediction;
+    with_lock (ThrottlerLock) {
+        prediction = PostponePrediction;
+    }
+    return prediction.GetDuration();
 }
 
 void TCallContextBase::SetPossiblePostponeDuration(TDuration d)
 {
-    AtomicSet(PossiblePostponeMicroSeconds, d.MicroSeconds());
+    with_lock (ThrottlerLock) {
+        PostponePrediction = {.FixedDuration = d};
+    }
+}
+
+void TCallContextBase::SetPostponeTimeProvider(
+    std::shared_ptr<const IPostponeTimeProvider> provider)
+{
+    with_lock (ThrottlerLock) {
+        PostponePrediction = {.Provider = std::move(provider)};
+    }
+}
+
+void TCallContextBase::ConsumeThrottlerInfo(NProto::TThrottlerInfo& info)
+{
+    with_lock (ThrottlerLock) {
+        AddTime(
+            EProcessingStage::Postponed,
+            TDuration::MicroSeconds(info.GetDelay()));
+        AddTime(
+            EProcessingStage::Shaping,
+            TDuration::MicroSeconds(info.GetShapingDelay()));
+        PostponePrediction = {};
+    }
+    info.SetDelay(0);
+    info.SetShapingDelay(0);
 }
 
 ui64 TCallContextBase::GetRequestStartedCycles() const

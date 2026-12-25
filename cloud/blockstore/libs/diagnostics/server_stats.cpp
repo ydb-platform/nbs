@@ -14,7 +14,6 @@
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
-#include <cloud/storage/core/libs/diagnostics/postpone_time_predictor.h>
 
 #include <library/cpp/monlib/service/pages/html_mon_page.h>
 #include <library/cpp/monlib/service/pages/index_mon_page.h>
@@ -333,15 +332,13 @@ void TServerStats::RequestStarted(
         req.RequestBytes,
         req.AccessMode,
         req.MountMode);
-    callContext.SetRequestStartedCycles(started);
-
     if (req.VolumeInfo) {
         req.VolumeInfo->RequestStarted(req.RequestType, req.RequestBytes);
         if (IsReadWriteRequest(req.RequestType)) {
-            callContext.SetPossiblePostponeDuration(
-                req.VolumeInfo->GetPossiblePostponeDuration());
+            callContext.SetPostponeTimeProvider(req.VolumeInfo);
         }
     }
+    callContext.SetRequestStartedCycles(started);
 }
 
 void TServerStats::RequestAcquired(
