@@ -623,6 +623,10 @@ void TServer::HandleRequest(
             ProcessRequest<TWritePagesMethod>(conn, std::move(request));
             break;
         }
+        case ERequestCase::kDescribeDevice: {
+            ProcessRequest<TDescribeDeviceMethod>(conn, std::move(request));
+            break;
+        }
         default: {
             NProto::TDeviceProtocolResponse response;
             response.SetRequestId(requestId);

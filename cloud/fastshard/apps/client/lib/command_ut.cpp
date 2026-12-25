@@ -94,6 +94,7 @@ TEST(TFastShardClientTest, ShouldListEveryStorageNodeMethod)
     const TVector<TString> expected = {
         "acquiredevices",
         "advancelsnlowwatermark",
+        "describedevice",
         "formatdevice",
         "listdevices",
         "readjournaltail",
@@ -266,6 +267,29 @@ TEST(TFastShardClientTest, ShouldAdvanceLsnLowWatermark)
     EXPECT_EQ("OK\n", f.Output->Str());
 }
 
+TEST(TFastShardClientTest, ShouldDescribeDevice)
+{
+    TFixture f;
+    auto& resp = f.Storage->DescribeDeviceResp;
+    resp.SetDataPageCount(6000);
+    resp.SetJournalPageCount(1600);
+    resp.SetMaxSeenLsn(44);
+    resp.SetLsnLowWatermark(42);
+    resp.SetLastAckedLsn(43);
+
+    EXPECT_TRUE(f.Run("describedevice", {"--device-uuid", "d1"}));
+
+    ASSERT_EQ(1u, f.Storage->DescribeDeviceCalls.size());
+    EXPECT_EQ("d1", f.Storage->DescribeDeviceCalls[0].GetDeviceUUID());
+    EXPECT_EQ(
+        "DataPageCount: 6000\n"
+        "JournalPageCount: 1600\n"
+        "MaxSeenLsn: 44\n"
+        "LsnLowWatermark: 42\n"
+        "LastAckedLsn: 43\n",
+        f.Output->Str());
+}
+
 TEST(TFastShardClientTest, ShouldFormatDevice)
 {
     TFixture f;
@@ -363,6 +387,10 @@ TEST(TFastShardClientTest, ShouldAcquireWithAccessModeOfCommand)
          {},
          NProto::ACCESS_READ_ONLY},
         {"readjournaltail",
+         {"--acquire", "--device-uuid", "d1"},
+         {},
+         NProto::ACCESS_READ_ONLY},
+        {"describedevice",
          {"--acquire", "--device-uuid", "d1"},
          {},
          NProto::ACCESS_READ_ONLY},

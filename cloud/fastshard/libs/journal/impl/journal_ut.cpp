@@ -2050,6 +2050,105 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(E_IO, ReadTail(0).GetError().GetCode());
     }
 
+    // Max seen lsn
+
+    Y_UNIT_TEST_F(ShouldReturnMaxSeenLsnOfWrittenRecords, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+        UNIT_ASSERT_VALUES_EQUAL(0, Journal->GetState().MaxSeenLsn);
+
+        WriteThreeRecords();
+        UNIT_ASSERT_VALUES_EQUAL(3, Journal->GetState().MaxSeenLsn);
+
+        // a retry of an old record does not move it back
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(2, 1, 'B', {{20, 1}}));
+        UNIT_ASSERT_VALUES_EQUAL(3, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldCountRecordBehindGapInMaxSeenLsn, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        // held until lsn 6 shows up, so it is not in the tail
+        auto seventh = WriteAsync(MakeRecord(7, 6, 'G', {{70, 1}}));
+        UNIT_ASSERT(!seventh.HasValue());
+
+        auto response = ReadTail(0);
+        UNIT_ASSERT_VALUES_EQUAL("", DescribeRecords(response));
+        UNIT_ASSERT_VALUES_EQUAL(7, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldCountFailedWriteInMaxSeenLsn, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        Device->FailWrites.store(true);
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, WriteRecord(5, 0, 'A', {{10, 1}}));
+        Device->FailWrites.store(false);
+
+        UNIT_ASSERT_VALUES_EQUAL(5, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldRestoreMaxSeenLsnFromRecords, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        WriteThreeRecords();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
+
+        RecreateJournal();
+
+        UNIT_ASSERT_VALUES_EQUAL(3, RestoreOrFail());
+        UNIT_ASSERT_VALUES_EQUAL(3, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldRestoreMaxSeenLsnFromWatermark, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        WriteThreeRecords();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(3));
+        FlushUpTo(3);
+        UNIT_ASSERT_VALUES_EQUAL("", StoredKeys());
+
+        RecreateJournal();
+
+        // the records are gone, only the watermark tells what was used
+        UNIT_ASSERT_VALUES_EQUAL(3, RestoreOrFail());
+        UNIT_ASSERT_VALUES_EQUAL(3, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldCountDroppedRecordsInMaxSeenLsnOnRestore, TFixture)
+    {
+        // the chain is 0 -> 1; lsn 9 <- 8 waits behind a gap and is dropped
+        PutRecord(1, 0);
+        PutRecord(9, 8);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, RestoreOrFail());
+
+        auto response = ReadTail(0);
+        UNIT_ASSERT_VALUES_EQUAL("1<-0", DescribeRecords(response));
+        UNIT_ASSERT_VALUES_EQUAL(9, Journal->GetState().MaxSeenLsn);
+    }
+
+    Y_UNIT_TEST_F(ShouldReturnState, TFixture)
+    {
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        auto state = Journal->GetState();
+        UNIT_ASSERT_VALUES_EQUAL(0, state.MaxSeenLsn);
+        UNIT_ASSERT_VALUES_EQUAL(0, state.LsnLowWatermark);
+        UNIT_ASSERT_VALUES_EQUAL(0, state.LastAckedLsn);
+
+        WriteThreeRecords();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
+
+        state = Journal->GetState();
+        UNIT_ASSERT_VALUES_EQUAL(3, state.MaxSeenLsn);
+        UNIT_ASSERT_VALUES_EQUAL(2, state.LsnLowWatermark);
+        UNIT_ASSERT_VALUES_EQUAL(3, state.LastAckedLsn);
+    }
+
     // Advancing the lsn low watermark
 
     Y_UNIT_TEST_F(ShouldAdvanceLsnLowWatermark, TFixture)

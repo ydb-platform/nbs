@@ -19,6 +19,7 @@ namespace NCloud::NFastShard {
     xxx(ReadJournalTail, __VA_ARGS__)                                          \
     xxx(AdvanceLsnLowWatermark, __VA_ARGS__)                                   \
     xxx(WritePages, __VA_ARGS__)                                               \
+    xxx(DescribeDevice, __VA_ARGS__)                                           \
 // SN_METHODS
 
 /**

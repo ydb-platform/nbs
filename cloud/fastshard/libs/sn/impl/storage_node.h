@@ -16,6 +16,8 @@ namespace NCloud::NFastShard {
  *   - ListDevices returns an empty list, as the file has no device UUID.
  *   - There is no journal, so ReadJournalTail returns an empty record
  *     list and AdvanceLsnLowWatermark is a no-op; both return S_OK.
+ *   - DescribeDevice returns E_NOT_IMPLEMENTED: the file has no journal
+ *     and no page size.
  *   - WriteLogRecord writes every page in every TDevicePageGroup
  *     straight to `path` at offset (FirstPageNo + i) * pageSize, where
  *     pageSize is the size of the first Content entry of that group.

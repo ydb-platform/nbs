@@ -272,4 +272,36 @@ NProto::TWritePagesResponse TJournalledStorageNode::WritePages(
         WaitInFiber(Device->WritePages(MakePageRangeViews(request))));
 }
 
+NProto::TDescribeDeviceResponse TJournalledStorageNode::DescribeDevice(
+    TFastShardContext&,
+    NProto::TDescribeDeviceRequest request)
+{
+    ++Counters.DescribeDevice;
+    if (auto error = CheckDeviceUUID(request.GetDeviceUUID(), DeviceUUID);
+        HasError(error))
+    {
+        return TErrorResponse(std::move(error));
+    }
+
+    if (!Started) {
+        return TErrorResponse(E_INVALID_STATE, "not started");
+    }
+
+    auto result = WaitInFiber(Device->DescribeJournal());
+    if (HasError(result)) {
+        return TErrorResponse(result.GetError());
+    }
+
+    const auto& state = result.GetResult();
+
+    NProto::TDescribeDeviceResponse response;
+    response.SetDataPageCount(Layout.DataPageCount);
+    response.SetJournalPageCount(
+        Layout.LogMetaPageCount + Layout.LogDataPageCount);
+    response.SetMaxSeenLsn(state.MaxSeenLsn);
+    response.SetLsnLowWatermark(state.LsnLowWatermark);
+    response.SetLastAckedLsn(state.LastAckedLsn);
+    return response;
+}
+
 }   // namespace NCloud::NFastShard
