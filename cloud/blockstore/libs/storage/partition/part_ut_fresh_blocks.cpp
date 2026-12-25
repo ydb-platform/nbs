@@ -1277,6 +1277,72 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
         UNIT_ASSERT_VALUES_EQUAL(0, GetFreshBlobsCount(partition));
     }
 
+    Y_UNIT_TEST(ShouldAddFreshBlocksAfterRequestBufferIsReleased)
+    {
+        auto config = DefaultConfig();
+        config.SetFreshChannelWriteRequestsEnabled(true);
+
+        auto runtime = PrepareTestActorRuntime(config);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        std::unique_ptr<IEventHandle> addFreshBlocksRequest;
+        bool interceptAddFreshBlocksRequest = true;
+        bool tabletDied = false;
+
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvPartitionCommonPrivate::EvAddFreshBlocksRequest &&
+                    interceptAddFreshBlocksRequest)
+                {
+                    addFreshBlocksRequest.reset(event.Release());
+                    return true;
+                }
+
+                tabletDied |=
+                    event->GetTypeRewrite() == TEvTablet::EvTabletDead;
+
+                return false;
+            });
+
+        TString buffer = GetBlockContent('1');
+
+        auto request =
+            partition.CreateWriteBlocksLocalRequest(1, TStringBuf(buffer));
+        // Shares the guard with the list in the request.
+        auto sglist = request->Record.Sglist;
+        partition.SendToPipe(std::move(request));
+
+        // The blob is written, the block is not in the fresh cache yet.
+        runtime->DispatchEvents({}, 10ms);
+        UNIT_ASSERT(addFreshBlocksRequest);
+        interceptAddFreshBlocksRequest = false;
+
+        // That is what a client does after its request is cancelled, e.g. on
+        // a pipe reset: the buffer is released and gets reused.
+        sglist.Close();
+        memset(buffer.begin(), '2', buffer.size());
+
+        runtime->SendAsync(addFreshBlocksRequest.release());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvWriteBlocksLocalResponse()->GetStatus());
+
+        UNIT_ASSERT(!tabletDied);
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('1'),
+            GetBlockContent(partition.ReadBlocks(1)));
+
+        // The block must be the same after it is loaded from the blob.
+        partition.RebootTablet();
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('1'),
+            GetBlockContent(partition.ReadBlocks(1)));
+    }
+
     Y_UNIT_TEST(
         ShouldHandleFlushCorrectlyWhileBlockFromFreshChannelIsBeingDeleted)
     {
