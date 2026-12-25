@@ -543,7 +543,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
                         // shard 2. Shard 1 gets its request now, and shard 2
                         // gets its one when shard 1 responds.
                         shard2Request = event.Release();
-                        runtime.Send(shard1Request.Release(), nodeIdx);
+                        runtime.Send(
+                            shard1Request.Release(),
+                            nodeIdx,
+                            true);  // viaActorSystem
                         return true;
                     }
                 }
@@ -557,7 +560,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
                     && event->Sender != sync;
                 if (shard1Response && shard2Request) {
                     shard1Responded = true;
-                    runtime.Send(shard2Request.Release(), nodeIdx);
+                    runtime.Send(
+                        shard2Request.Release(),
+                        nodeIdx,
+                        true);  // viaActorSystem
                 }
 
                 return requests.OnEvent(fsConfig.FsId, event);

@@ -257,7 +257,7 @@ void TSyncShardSessionsActor::HandlePrepareSyncShardSessionsResponse(
     auto* msg = ev->Get();
 
     if (HasError(msg->GetError())) {
-        // the tablet is not in StateWork and rejects the requests
+        // the tablet rejects the requests: it's not in StateWork or it's frozen
         Error = msg->GetError();
         ReplyAndDie(ctx);
         return;
