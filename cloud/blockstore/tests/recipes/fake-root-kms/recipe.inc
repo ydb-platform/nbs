@@ -11,6 +11,7 @@ DATA(
     arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/server.crt
     arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/server.key
     arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/client.crt
+    arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/client-expired.crt
     arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/client.key
     arcadia/cloud/blockstore/tests/recipes/fake-root-kms/certs/nbs.key
 )

@@ -69,7 +69,8 @@ struct TServerModuleFactories
 
     std::function<IRootKmsClientPtr(
         const NProto::TRootKmsConfig& config,
-        ILoggingServicePtr logging)> RootKmsClientFactory;
+        ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring)> RootKmsClientFactory;
 
     std::function<ITraceServiceClientPtr(
         const ::NCloud::NProto::TGrpcClientConfig& config,

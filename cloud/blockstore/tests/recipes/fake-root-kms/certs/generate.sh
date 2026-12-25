@@ -58,6 +58,24 @@ openssl x509 -req -sha256 \
     -out client.crt \
     -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth")
 
+# expired client certificate for the same key
+
+CA_DIR=$(mktemp -d)
+touch $CA_DIR/index.txt
+
+openssl ca -batch -notext -md sha256 -create_serial \
+    -startdate 20200101000000Z \
+    -enddate 20200102000000Z \
+    -in client.csr \
+    -cert ca.crt \
+    -keyfile ca.key \
+    -out client-expired.crt \
+    -outdir $CA_DIR \
+    -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth") \
+    -config <(printf "[ca]\ndefault_ca=expired\n[expired]\ndatabase=$CA_DIR/index.txt\nserial=$CA_DIR/serial\npolicy=subject\n[subject]\ncountryName=supplied\nstateOrProvinceName=supplied\nlocalityName=supplied\norganizationName=supplied\norganizationalUnitName=supplied\ncommonName=supplied\n")
+
+rm -r $CA_DIR
+
 # generate RSA key for nbs
 
 openssl genrsa -out nbs.key 4096

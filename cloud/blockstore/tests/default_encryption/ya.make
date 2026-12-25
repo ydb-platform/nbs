@@ -13,6 +13,8 @@ DEPENDS(
 
 PEERDIR(
     cloud/blockstore/tests/python/lib
+
+    contrib/python/cryptography
 )
 
 INCLUDE(${ARCADIA_ROOT}/cloud/blockstore/tests/recipes/fake-root-kms/recipe.inc)

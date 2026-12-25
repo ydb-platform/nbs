@@ -1,6 +1,10 @@
+import calendar
 import json
 import os
 import pytest
+
+from cryptography import x509
+from cryptography.hazmat.backends import default_backend
 
 import cloud.blockstore.tests.python.lib.daemon as daemon
 
@@ -198,3 +202,18 @@ def test_create_volume_with_default_ecnryption(nbs, disk_agent, method):
 
     assert error.get("Code") == 1   # S_FALSE
     assert error.get("Message") == "Used block tracking not set up"
+
+
+def test_report_root_kms_certificate_expiration(nbs):
+    cert_file = os.environ.get("FAKE_ROOT_KMS_CLIENT_CRT")
+    with open(cert_file, "rb") as f:
+        cert = x509.load_pem_x509_certificate(f.read(), default_backend())
+
+    sensor = nbs.counters.find({
+        "component": "certificates",
+        "path": cert_file,
+        "client": "root_kms",
+        "sensor": "ExpireTs"})
+
+    assert sensor is not None
+    assert sensor["value"] == calendar.timegm(cert.not_valid_after.timetuple())
