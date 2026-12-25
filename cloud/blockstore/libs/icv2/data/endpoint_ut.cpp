@@ -467,12 +467,17 @@ struct TFixture
         Endpoint->Stop();
     }
 
-    void Run(size_t index)
+    void Submit(size_t index)
     {
         Target->HandleRequest(
             std::make_unique<TTestIncomingRequest>(
                 Channel,
                 Channel->Take(index)));
+    }
+
+    void Run(size_t index)
+    {
+        Submit(index);
         Executor->Run();
     }
 
@@ -936,7 +941,9 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.IncomingCounters.Tracker.InflightRequests->Val());
-        UNIT_ASSERT(f.IncomingCounters.Tracker.InflightBytes->Val() > 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            data.size(),
+            f.IncomingCounters.Tracker.InflightBytes->Val());
         f.WriteCompletion.SetValue({});
         f.Executor->Run();
         UNIT_ASSERT(!HasError(Wait(write)));
@@ -981,10 +988,9 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
 
     Y_UNIT_TEST(CountsIncomingRejectionsAndErrors)
     {
-        // The incoming byte budget also covers the request event itself.
         TDataConfig config;
         config.MaxInflightRequests = 1;
-        config.MaxInflightBytes = 3 * BlockSize;
+        config.MaxInflightBytes = 2 * BlockSize;
         TFixture f({}, config);
         f.DelayRead();
         TString buffer(2 * BlockSize, '?');
@@ -1327,7 +1333,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         }
     }
 
-    Y_UNIT_TEST(TargetRejectsReadBufferThatExceedsBudget)
+    Y_UNIT_TEST(TargetRejectsReadOverBudgetBeforeExecution)
     {
         TDataConfig config;
         config.MaxInflightBytes = BlockSize;
@@ -1336,7 +1342,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         auto read = f.Endpoint->ReadBlocksLocal(
             MakeIntrusive<TCallContext>(),
             MakeRead(buffer));
-        f.Run(0);
+        f.Submit(0);
+        UNIT_ASSERT(read.HasValue());
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(read).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(0, f.Reads);
         auto zero =
@@ -1387,42 +1394,56 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(2, f.Writes);
     }
 
-    Y_UNIT_TEST(TargetSharesByteBudgetBetweenReadsAndWrites)
+    Y_UNIT_TEST(TargetReservesDataBytesBeforeExecution)
     {
         TString readBuffer(2 * BlockSize, '?');
         const TString writeBuffer(2 * BlockSize, 'w');
         TDataConfig targetConfig;
         targetConfig.MaxInflightRequests = 2;
-        targetConfig.MaxInflightBytes = 3 * BlockSize;
+        targetConfig.MaxInflightBytes = 2 * BlockSize;
         TFixture f({}, targetConfig);
-        f.DelayRead();
+        const auto& tracker = f.IncomingCounters.Tracker;
         auto read = f.Endpoint->ReadBlocksLocal(
             MakeIntrusive<TCallContext>(),
             MakeRead(readBuffer));
-        f.Run(0);
-        UNIT_ASSERT_VALUES_EQUAL(1, f.Reads);
+        f.Submit(0);
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Reads);
+        UNIT_ASSERT_VALUES_EQUAL(
+            readBuffer.size(),
+            tracker.InflightBytes->Val());
 
         auto write = f.Endpoint->WriteBlocksLocal(
             MakeIntrusive<TCallContext>(),
             MakeWrite(writeBuffer));
-        f.Target->HandleRequest(
-            std::make_unique<TTestIncomingRequest>(
-                f.Channel,
-                f.Channel->Take(1)));
+        f.Submit(1);
         UNIT_ASSERT(write.HasValue());
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(write).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(0, f.Writes);
+        UNIT_ASSERT_VALUES_EQUAL(1, tracker.ByteBudgetExceeded->Val());
 
-        f.ReadCompletion.SetValue({});
+        auto zero =
+            f.Endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), MakeZero());
+        f.Submit(2);
+        UNIT_ASSERT_VALUES_EQUAL(2, tracker.InflightRequests->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            readBuffer.size(),
+            tracker.InflightBytes->Val());
         f.Executor->Run();
         UNIT_ASSERT(!HasError(Wait(read)));
+        UNIT_ASSERT(!HasError(Wait(zero)));
+        UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightBytes->Val());
 
         auto retry = f.Endpoint->WriteBlocksLocal(
             MakeIntrusive<TCallContext>(),
             MakeWrite(writeBuffer));
-        f.Run(2);
+        f.Submit(3);
+        UNIT_ASSERT_VALUES_EQUAL(
+            writeBuffer.size(),
+            tracker.InflightBytes->Val());
+        f.Executor->Run();
         UNIT_ASSERT(!HasError(Wait(retry)));
         UNIT_ASSERT_VALUES_EQUAL(1, f.Writes);
+        UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightBytes->Val());
     }
 
     Y_UNIT_TEST(StorageErrorsAndExceptionsAreReturnedWithoutRetry)
