@@ -91,6 +91,11 @@ void TPartitionActor::HandleCleanup(
     const TEvPartitionPrivate::TEvCleanupRequest::TPtr& ev,
     const TActorContext& ctx)
 {
+    using TMethod = TEvPartitionPrivate::TCleanupMethod;
+    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
+        return;
+    }
+
     auto* msg = ev->Get();
 
     auto requestInfo = CreateRequestInfo(
@@ -178,7 +183,7 @@ void TPartitionActor::HandleCleanup(
 
     State->GetCleanupState().SetStatus(EOperationStatus::Started, ctx.Now());
 
-    AddTransaction<TEvPartitionPrivate::TCleanupMethod>(*requestInfo);
+    AddTransaction<TMethod>(*requestInfo);
 
     const bool checkpointAware = State->IsCheckpointAwareCleanupEnabled();
     auto tx = CreateTx<TCleanup>(

@@ -43,6 +43,7 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_events.h>
 #include <contrib/ydb/core/control/immediate_control_board_impl.h>
+#include <contrib/ydb/core/tablet/resource_broker.h>
 #include <contrib/ydb/core/testlib/basics/storage.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -1805,6 +1806,109 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             compactionTotalTime >= compactionTxTime + compactionReadBlobsTime +
                                       compactionWriteBlobsTime +
                                       compactionAddBlobsTime);
+    }
+
+    Y_UNIT_TEST(ShouldRetryRequestsWhenTabletExecutorIsOverloaded)
+    {
+        auto config = DefaultConfig();
+        config.SetTabletExecutorRejectionThreshold(10);
+        config.SetTabletExecutorRejectionRetryTimeout(100);
+        config.SetWriteBlobThreshold(4_MB);
+        config.SetFlushThresholdHDD(128_MB);
+
+        auto runtime = PrepareTestActorRuntime(config, 3 * MaxBlocksCount);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        // Give cleanup work of its own so it can retry alongside compaction.
+        const auto mergedRange =
+            TBlockRange32::WithLength(MaxBlocksCount, MaxBlocksCount);
+        partition.WriteBlocks(mergedRange, 'x');
+        partition.WriteBlocks(mergedRange, 'x');
+        partition.Compaction(mergedRange.Start);
+        partition.WriteBlocks(mergedRange, 'y');
+
+        const auto zeroRange =
+            TBlockRange32::WithLength(2 * MaxBlocksCount, MaxBlocksCount);
+        partition.WriteBlocks(zeroRange, 'z');
+
+        // Hold off YDB compaction while filling the fresh blocks table until
+        // the executor starts rejecting writes.
+        TVector<IEventHandlePtr> allocations;
+        auto blocker = runtime->AddObserver<
+            NResourceBroker::TEvResourceBroker::TEvResourceAllocated>(
+            [&](auto& ev) { allocations.emplace_back(ev.Release()); });
+        const auto range =
+            TBlockRange32::WithLength(0, 2_MB / DefaultBlockSize);
+        for (ui32 i = 0; i < 32; ++i) {
+            partition.SendWriteBlocksRequest(range, 'a');
+            auto response = partition.RecvWriteBlocksResponse();
+            if (response->GetStatus() == E_REJECTED) {
+                break;
+            }
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        }
+        partition.SendWriteBlocksRequest(0, 'b');
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            partition.RecvWriteBlocksResponse()->GetStatus());
+
+        THashMap<ui32, ui32> attempts;
+        auto observer = runtime->AddObserver(
+            [&](const auto& ev) { ++attempts[ev->GetTypeRewrite()]; });
+
+        partition.SendCompactionRequest(mergedRange.Start);
+        partition.SendFlushRequest();
+        partition.SendCleanupRequest();
+        // A large zero request uses AddBlobs to commit its deletion marker.
+        partition.SendZeroBlocksRequest(zeroRange);
+        runtime->SimulateSleep(250ms);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            attempts[TEvPartitionPrivate::EvCompactionRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            attempts[TEvPartitionPrivate::EvFlushRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            attempts[TEvPartitionPrivate::EvCleanupRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            attempts[TEvPartitionPrivate::EvAddBlobsRequest]);
+        UNIT_ASSERT(
+            partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('z'),
+            GetBlockContent(partition.ReadBlocks(zeroRange.Start)));
+
+        blocker.Remove();
+        for (auto& ev: allocations) {
+            runtime->Send(ev.release(), 0, true);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvCompactionResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvFlushResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvCleanupResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            partition.RecvZeroBlocksResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('a'),
+            GetBlockContent(partition.ReadBlocks(0)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('y'),
+            GetBlockContent(partition.ReadBlocks(mergedRange.Start)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "",
+            GetBlockContent(partition.ReadBlocks(zeroRange.Start)));
     }
 
     Y_UNIT_TEST(ShouldRespectCleanupDelay)
