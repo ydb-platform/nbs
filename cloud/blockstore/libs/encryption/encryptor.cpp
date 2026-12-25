@@ -4,6 +4,7 @@
 #include <util/string/builder.h>
 #include <util/system/sanitizers.h>
 
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 
@@ -59,12 +60,17 @@ class TAesXtsEncryptor final
         std::unique_ptr<EVP_CIPHER_CTX, decltype(&::EVP_CIPHER_CTX_free)>;
 
 private:
+    const EVP_CIPHER* const Cipher;
     unsigned char Key[EVP_MAX_KEY_LENGTH] = {};
 
 public:
-    explicit TAesXtsEncryptor(TStringBuf key)
+    TAesXtsEncryptor(const EVP_CIPHER* cipher, TStringBuf key)
+        : Cipher(cipher)
     {
-        memcpy(Key, key.data(), Min<ui32>(key.size(), EVP_MAX_KEY_LENGTH));
+        Y_ABORT_UNLESS(
+            key.size() == static_cast<size_t>(EVP_CIPHER_key_length(cipher)));
+        static_assert(AesXts256KeyLength <= EVP_MAX_KEY_LENGTH);
+        memcpy(Key, key.data(), key.size());
     }
 
     ~TAesXtsEncryptor() override
@@ -99,7 +105,7 @@ public:
 
         TEvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), ::EVP_CIPHER_CTX_free);
 
-        if (!EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_xts(), nullptr, Key, iv)) {
+        if (!EVP_EncryptInit_ex(ctx.get(), Cipher, nullptr, Key, iv)) {
             return MakeOpenSSLError("EVP_EncryptInit_ex");
         }
 
@@ -151,7 +157,7 @@ public:
 
         TEvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), ::EVP_CIPHER_CTX_free);
 
-        if (!EVP_DecryptInit_ex(ctx.get(), EVP_aes_128_xts(), nullptr, Key, iv)) {
+        if (!EVP_DecryptInit_ex(ctx.get(), Cipher, nullptr, Key, iv)) {
             return MakeOpenSSLError("EVP_DecryptInit_ex");
         }
 
@@ -243,9 +249,45 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TResultOrError<IEncryptorPtr> TryCreateAesXtsEncryptor(TEncryptionKey key)
+{
+    const TString& k = key.GetKey();
+
+    switch (k.size()) {
+        case AesXts128KeyLength:
+            return IEncryptorPtr(
+                std::make_shared<TAesXtsEncryptor>(EVP_aes_128_xts(), k));
+
+        case AesXts256KeyLength: {
+            // K1 == K2 weakens XTS (IEEE 1619, NIST SP 800-38E). Constant-time
+            // compare: the key is secret.
+            const size_t half = AesXts256KeyLength / 2;
+            if (CRYPTO_memcmp(k.data(), k.data() + half, half) == 0) {
+                return MakeError(
+                    E_ARGUMENT,
+                    "invalid AES-256-XTS key: the data key and the tweak key "
+                    "are equal");
+            }
+            return IEncryptorPtr(
+                std::make_shared<TAesXtsEncryptor>(EVP_aes_256_xts(), k));
+        }
+
+        default:
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "invalid AES-XTS key size: " << k.size() << ", expected "
+                    << AesXts128KeyLength << " or " << AesXts256KeyLength);
+    }
+}
+
 IEncryptorPtr CreateAesXtsEncryptor(TEncryptionKey key)
 {
-    return std::make_shared<TAesXtsEncryptor>(key.GetKey());
+    auto [encryptor, error] = TryCreateAesXtsEncryptor(std::move(key));
+    if (HasError(error)) {
+        throw TServiceError(error);
+    }
+    return encryptor;
 }
 
 IEncryptorPtr CreateTestCaesarEncryptor(size_t shift)

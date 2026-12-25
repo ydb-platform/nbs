@@ -61,6 +61,12 @@ enum EncryptionMode {
 
     // Encryption with a Root KMS provided key.
     ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY = 2;
+
+    // Encryption with a user provided 64-byte AES-256-XTS key.
+    ENCRYPTION_AES_256_XTS = 3;
+
+    // Encryption with a Root KMS provided AES-256-XTS key.
+    ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256 = 4;
 }
 
 message KmsKey {

@@ -83,6 +83,10 @@ func prepareEncryptionMode(
 		return types.EncryptionMode_ENCRYPTION_AES_XTS, nil
 	case disk_manager.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
 		return types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY, nil
+	case disk_manager.EncryptionMode_ENCRYPTION_AES_256_XTS:
+		return types.EncryptionMode_ENCRYPTION_AES_256_XTS, nil
+	case disk_manager.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256:
+		return types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY_AES_256, nil
 	default:
 		return 0, common.NewInvalidArgumentError(
 			"unknown encryption mode %v",
@@ -462,13 +466,8 @@ func isEncryptionSupportedForCreationFromBaseDisk(
 		return true
 	}
 
-	switch encryptionDesc.Mode {
-	case types.EncryptionMode_NO_ENCRYPTION,
-		types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY:
-		return true
-	default:
-		return false
-	}
+	return encryptionDesc.Mode == types.EncryptionMode_NO_ENCRYPTION ||
+		common.IsRootKmsEncryptionMode(encryptionDesc.Mode)
 }
 
 // Checks whether the disk should be filled from a base disk from the pool (via

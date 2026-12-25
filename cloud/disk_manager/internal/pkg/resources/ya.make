@@ -15,6 +15,7 @@ SRCS(
 GO_TEST_SRCS(
     common_test.go
     disks_test.go
+    encryption_test.go
     filesystems_test.go
     filesystem_quotas_test.go
     filesystem_snapshots_test.go

@@ -83,7 +83,9 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
         WaitReady();
 
         {
-            auto gen = Client->GenerateDataEncryptionKey(KekId);
+            auto gen = Client->GenerateDataEncryptionKey(
+                KekId,
+                ERootKmsDataKeySpec::Aes256);
 
             auto [key, genError] = gen.GetValueSync();
 
@@ -98,11 +100,13 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
                 S_OK,
                 decryptError.GetCode(),
                 decryptError);
-            UNIT_ASSERT_VALUES_UNEQUAL("", decryptedDEK.GetKey());
+            UNIT_ASSERT_VALUES_EQUAL(32, decryptedDEK.GetKey().size());
         }
 
         {
-            auto future = Client->GenerateDataEncryptionKey("unknown");
+            auto future = Client->GenerateDataEncryptionKey(
+                "unknown",
+                ERootKmsDataKeySpec::Aes256);
 
             auto [key, error] = future.GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -120,6 +124,18 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
                 error.GetCode(),
                 error);
         }
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectAes256XtsDataKeySpec, TFixture)
+    {
+        StartClient();
+
+        auto future = Client->GenerateDataEncryptionKey(
+            KekId,
+            ERootKmsDataKeySpec::Aes256Xts);
+
+        auto [key, error] = future.GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL_C(E_ARGUMENT, error.GetCode(), error);
     }
 
     Y_UNIT_TEST_F(ShouldReturnDeadlineExceededOnRequestTimeout, TFixture)

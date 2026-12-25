@@ -94,7 +94,8 @@ public:
 
         Opts.AddLongOption(
                 "encryption-mode",
-                "encryption mode [no|aes-xts|default|test]")
+                "encryption mode "
+                "[no|aes-xts|aes-256-xts|default|root-kms-aes-256|test]")
             .RequiredArgument("STR")
             .Handler1T<TString>([this] (const auto& s) {
                 EncryptionMode = EncryptionModeFromString(s);

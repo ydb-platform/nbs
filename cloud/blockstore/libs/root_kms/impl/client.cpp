@@ -206,7 +206,9 @@ public:
     auto Decrypt(const TString& keyId, const TString& ciphertext)
         -> TFuture<TResultOrError<TEncryptionKey>> override;
 
-    auto GenerateDataEncryptionKey(const TString& keyId)
+    auto GenerateDataEncryptionKey(
+        const TString& keyId,
+        ERootKmsDataKeySpec keySpec)
         -> TFuture<TResultOrError<NProto::TKmsKey>> override;
 
 private:
@@ -285,10 +287,19 @@ auto TRootKmsClient::Decrypt(const TString& keyId, const TString& ciphertext)
     return future;
 }
 
-auto TRootKmsClient::GenerateDataEncryptionKey(const TString& keyId)
-    -> TFuture<TResultOrError<NProto::TKmsKey>>
+auto TRootKmsClient::GenerateDataEncryptionKey(
+    const TString& keyId,
+    ERootKmsDataKeySpec keySpec) -> TFuture<TResultOrError<NProto::TKmsKey>>
 {
     STORAGE_DEBUG("Generate DEK with key " << keyId.Quote());
+
+    // yandex.cloud.priv.kms.v1 has no AES-256-XTS data key spec.
+    if (keySpec != ERootKmsDataKeySpec::Aes256) {
+        return MakeFuture<TResultOrError<NProto::TKmsKey>>(MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "Unsupported data key spec: "
+                             << static_cast<int>(keySpec)));
+    }
 
     auto requestHandler = std::make_unique<TGenerateDataKeyRequestHandler>(
         Params.RequestTimeout,

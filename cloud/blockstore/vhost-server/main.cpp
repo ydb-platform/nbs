@@ -144,7 +144,11 @@ IEncryptorPtr CreateEncryptor(
     }
     auto key = keyOrError.ExtractResult();
     STORAGE_ERROR("Got encryption key with hash " << key.GetHash());
-    return CreateAesXtsEncryptor(std::move(key));
+    auto [encryptor, error] = TryCreateAesXtsEncryptor(std::move(key));
+    if (HasError(error)) {
+        Y_ABORT("Error creating encryptor: %s", ToString(error).c_str());
+    }
+    return encryptor;
 }
 
 IBackendPtr CreateBackend(
