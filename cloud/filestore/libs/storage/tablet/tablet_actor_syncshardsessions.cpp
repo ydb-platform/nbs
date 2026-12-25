@@ -166,17 +166,11 @@ void TSyncShardSessionsActor::FinishShard(
     SyncNextShards(ctx);
 }
 
-// Returns the shard if it waits for the response of the step. A request to a
-// shard may get two responses: the one of the shard and the E_TIMEOUT one of
-// SendToShard. The first one is handled, the second one doesn't find the shard
-// at the step.
+// Returns the shard if it waits for the response of the step.
 TSyncShardSessionsActor::TShardInFlight* TSyncShardSessionsActor::FindShard(
     ui32 shardIdx,
     EStep step)
 {
-    // the requests are about the shards [0, NextShardIdx)
-    TABLET_VERIFY(shardIdx < NextShardIdx);
-
     auto* shard = ShardIdx2ShardInFlight.FindPtr(shardIdx);
     return shard && shard->Step == step ? shard : nullptr;
 }
@@ -244,7 +238,11 @@ void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
     using TRequest = TEvIndexTabletPrivate::TEvPrepareSyncShardSessionsRequest;
     auto request = std::make_unique<TRequest>();
     request->DescribeSessionsResponse = std::move(msg->Record);
-    NCloud::Send(ctx, Tablet, std::move(request), shardIdx);
+    NCloud::Send(
+        ctx,
+        Tablet,
+        std::move(request),
+        shardIdx);  // cookie
 }
 
 void TSyncShardSessionsActor::HandlePrepareSyncShardSessionsResponse(
