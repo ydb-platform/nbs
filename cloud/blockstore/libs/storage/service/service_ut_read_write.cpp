@@ -36,9 +36,61 @@ void SendUndeliverableRequest(
             event->Sender,
             event->Release<TRequest>().Release(),
             event->Flags,
-            0,
+            event->Cookie,
             &undeliveryActor),
         nodeIdx);
+}
+
+TString MountRemoteWriter(TServiceClient& service)
+{
+    auto response = service.MountVolume(
+        DefaultDiskId,
+        "",
+        "",
+        NProto::IPC_VHOST,
+        NProto::VOLUME_ACCESS_READ_WRITE,
+        NProto::VOLUME_MOUNT_REMOTE);
+    return response->Record.GetSessionId();
+}
+
+auto ObserveVolumeClient(TTestActorRuntime& runtime, TActorId& volumeClient)
+{
+    // Capture the recipient before it creates the pipe and starts connecting.
+    return runtime.AddObserver<TEvVolume::TEvAddClientRequest>(
+        [&volumeClient](auto& event)
+        {
+            if (event->Recipient == event->GetRecipientRewrite()) {
+                volumeClient = event->Recipient;
+            }
+        });
+}
+
+void StartVolumeLocally(TServiceClient& owner)
+{
+    owner.CreateVolume();
+    owner.MountVolume(
+        DefaultDiskId,
+        "",
+        "",
+        NProto::IPC_GRPC,
+        NProto::VOLUME_ACCESS_READ_ONLY,
+        NProto::VOLUME_MOUNT_LOCAL);
+}
+
+void SendLocalWrite(
+    TServiceClient& service,
+    const TString& sessionId,
+    TGuardedSgList sglist,
+    ui32 blocksCount = 1)
+{
+    auto write = std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
+    service.PrepareRequestHeaders(*write);
+    write->Record.SetDiskId(DefaultDiskId);
+    write->Record.SetSessionId(sessionId);
+    write->Record.SetBlockSize(DefaultBlockSize);
+    write->Record.BlocksCount = blocksCount;
+    write->Record.Sglist = std::move(sglist);
+    service.SendRequest(MakeStorageServiceId(), std::move(write));
 }
 
 };  // namespace
@@ -322,154 +374,366 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
         UNIT_ASSERT(!detectedWriteBlocksLocalRequestSentToVolumeActor);
     }
 
-    Y_UNIT_TEST(ShouldConvertWriteBlocksLocalToGrpcForRemotelyMountedVolumeTablet)
+    Y_UNIT_TEST(ShouldConvertLocalRequestsOnlyAfterVolumeMovesToAnotherNode)
     {
-        TTestEnv env;
-        ui32 nodeIdx = SetupTestEnv(env);
-
-        ui32 writeBlocksRequestUsingLocalIpcCount = 0;
-        ui32 writeBlocksRequestUsingGrpcIpcCount = 0;
+        TTestEnv env(1, 2);
+        const auto nodeIdx = SetupTestEnv(env);
         auto& runtime = env.GetRuntime();
-
         TServiceClient service(runtime, nodeIdx);
-        service.CreateVolume();
-        service.AssignVolume(DefaultDiskId, "foo", "bar");
 
-        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
-                // non-matching recipient and recipient rewrite mean
-                // the event went through pipe i.e. it has reached
-                // volume or partition actor
-                if (event->Recipient != event->GetRecipientRewrite()) {
-                    switch (event->GetTypeRewrite()) {
-                        case TEvService::EvWriteBlocksRequest: {
-                            ++writeBlocksRequestUsingGrpcIpcCount;
+        // Only this node can host the tablet until the second service starts.
+        service.CreateVolume();
+        service.WaitForVolume();
+
+        TActorId volume;
+        TActorId pipeServer;
+        TActorId volumeClient;
+        TVector<ui32> requests;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                const auto type = event->GetTypeRewrite();
+                if (type == TEvVolume::EvAddClientRequest &&
+                    event->Recipient != event->GetRecipientRewrite())
+                {
+                    const auto* msg =
+                        event->Get<TEvVolume::TEvAddClientRequest>();
+                    if (msg->Record.GetHeaders().GetClientId() ==
+                        service.GetClientId())
+                    {
+                        volume = event->GetRecipientRewrite();
+                        pipeServer = event->Recipient;
+                        volumeClient = event->Sender;
+                    }
+                }
+
+                // Converted requests must go straight to the pipe.
+                if (volumeClient &&
+                    event->GetRecipientRewrite() == volumeClient)
+                {
+                    UNIT_ASSERT(type != TEvService::EvWriteBlocksRequest);
+                    UNIT_ASSERT(type != TEvService::EvReadBlocksRequest);
+                }
+
+                if (volume && event->GetRecipientRewrite() == volume) {
+                    switch (type) {
+                        case TEvService::EvWriteBlocksLocalRequest:
+                        case TEvService::EvWriteBlocksRequest:
+                        case TEvService::EvReadBlocksLocalRequest:
+                        case TEvService::EvReadBlocksRequest:
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                pipeServer, event->Recipient);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                volumeClient, event->Sender);
+                            requests.push_back(type);
                             break;
-                        }
-                        case TEvService::EvWriteBlocksLocalRequest: {
-                            ++writeBlocksRequestUsingLocalIpcCount;
-                            break;
-                        }
                     }
                 }
                 return TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        // Ensure the volume tablet is ready to prevent service from starting it
-        service.WaitForVolume();
-
-        TString sessionId;
+        auto writeAndRead = [&](const TString& sessionId, char fill)
         {
-            auto response = service.MountVolume(
-                DefaultDiskId,
-                "foo",
-                "bar",
-                NProto::IPC_VHOST,
-                NProto::VOLUME_ACCESS_READ_WRITE,
-                NProto::VOLUME_MOUNT_REMOTE);
-            sessionId = response->Record.GetSessionId();
-        }
+            requests.clear();
+            constexpr ui32 blocksCount = 1024;
+            const auto content = GetBlockContent(fill);
+            TSgList blocks(blocksCount, {content.data(), content.size()});
+            SendLocalWrite(
+                service,
+                sessionId,
+                TGuardedSgList(std::move(blocks)),
+                blocksCount);
+            auto written = service.RecvWriteBlocksLocalResponse();
+            UNIT_ASSERT_C(SUCCEEDED(written->GetStatus()), written->GetError());
 
-        auto writeBlocksRequest = std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
-        writeBlocksRequest->Record.SetDiskId(DefaultDiskId);
-        writeBlocksRequest->Record.SetSessionId(sessionId);
-        writeBlocksRequest->Record.SetStartIndex(0);
-        writeBlocksRequest->Record.MutableHeaders()->SetClientId(service.GetClientId());
-        writeBlocksRequest->Record.SetBlockSize(DefaultBlockSize);
+            TGuardedBuffer buffer(TString(DefaultBlockSize, 0));
+            auto read = service.ReadBlocksLocal(
+                DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
+            UNIT_ASSERT_VALUES_EQUAL(content, buffer.Get());
+            UNIT_ASSERT_VALUES_EQUAL(
+                8, read->Record.GetUnencryptedBlockMask().size());
+            UNIT_ASSERT_VALUES_EQUAL(2, requests.size());
+        };
 
-        ui32 blocksCount = 1024;
-        auto writeBlockContent = GetBlockContent(char(1));
-        TSgList sglist;
-        sglist.resize(blocksCount, {writeBlockContent.data(), writeBlockContent.size()});
-        writeBlocksRequest->Record.Sglist = TGuardedSgList(std::move(sglist));
-        writeBlocksRequest->Record.BlocksCount = blocksCount;
+        const auto sessionId = MountRemoteWriter(service);
+        UNIT_ASSERT_VALUES_EQUAL(service.GetSender().NodeId(), volume.NodeId());
+        const auto localPipe = pipeServer;
+        const auto client = volumeClient;
+        writeAndRead(sessionId, 'A');
+        UNIT_ASSERT(requests[0] == TEvService::EvWriteBlocksLocalRequest);
+        UNIT_ASSERT(requests[1] == TEvService::EvReadBlocksLocalRequest);
 
-        service.SendRequest(MakeStorageServiceId(), std::move(writeBlocksRequest));
-        auto response = service.RecvWriteBlocksLocalResponse();
-
-        UNIT_ASSERT_C(SUCCEEDED(response->GetStatus()), response->GetErrorReason());
-        UNIT_ASSERT(writeBlocksRequestUsingLocalIpcCount == 1);
-        UNIT_ASSERT(writeBlocksRequestUsingGrpcIpcCount > 0);
+        // A local reader on the other node moves the tablet. The original
+        // writer keeps its session and reconnects through a new pipe.
+        TServiceClient reader(runtime, SetupTestEnv(env));
+        reader.MountVolume(
+            DefaultDiskId,
+            "",
+            "",
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_LOCAL);
+        service.WaitForVolume();
+        const auto newSessionId = MountRemoteWriter(service);
+        UNIT_ASSERT_VALUES_EQUAL(sessionId, newSessionId);
+        UNIT_ASSERT_VALUES_EQUAL(client, volumeClient);
+        UNIT_ASSERT_UNEQUAL(localPipe, pipeServer);
+        UNIT_ASSERT_VALUES_EQUAL(reader.GetSender().NodeId(), volume.NodeId());
+        writeAndRead(newSessionId, 'B');
+        UNIT_ASSERT(requests[0] == TEvService::EvWriteBlocksRequest);
+        UNIT_ASSERT(requests[1] == TEvService::EvReadBlocksRequest);
     }
 
-    Y_UNIT_TEST(ShouldConvertReadBlocksLocalToGrpcForRemotelyMountedVolumeTablet)
+    Y_UNIT_TEST(ShouldConvertLocalRequestsWhileReconnecting)
     {
         TTestEnv env;
-        ui32 nodeIdx = SetupTestEnv(env);
-
-        ui32 readBlocksResponseUsingLocalIpcCount = 0;
-        ui32 readBlocksResponseNotUsingLocalIpcCount = 0;
-
+        const auto nodeIdx = SetupTestEnv(env);
         auto& runtime = env.GetRuntime();
-
         TServiceClient service(runtime, nodeIdx);
         service.CreateVolume();
-        service.AssignVolume(DefaultDiskId, "foo", "bar");
+        service.WaitForVolume();
+        const auto sessionId = MountRemoteWriter(service);
 
-        // Write something to be read further
-        TString sessionId;
-        {
-            auto response = service.MountVolume(DefaultDiskId, "foo", "bar");
-            sessionId = response->Record.GetSessionId();
+        // Break each pipe with a read in flight, before the pipe client
+        // forwards it. The next read opens a pipe whose peer is unknown.
+        TVector<ui32> requests;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() == NKikimr::TEvTabletPipe::EvSend &&
+                    (event->Type == TEvService::EvReadBlocksLocalRequest ||
+                     event->Type == TEvService::EvReadBlocksRequest))
+                {
+                    requests.push_back(event->Type);
+                    runtime.Send(
+                        new IEventHandle(
+                            event->Sender,
+                            service.GetSender(),
+                            new TEvServicePrivate::TEvResetPipeClient()),
+                        nodeIdx);
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        for (ui32 i = 0; i < 2; ++i) {
+            TGuardedBuffer buffer(TString(DefaultBlockSize, 0));
+            service.SendReadBlocksLocalRequest(
+                DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
+            auto response = service.RecvReadBlocksLocalResponse();
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
         }
+        UNIT_ASSERT_VALUES_EQUAL(2, requests.size());
+        UNIT_ASSERT(requests[0] == TEvService::EvReadBlocksLocalRequest);
+        UNIT_ASSERT(requests[1] == TEvService::EvReadBlocksRequest);
+    }
 
-        service.WriteBlocks(
-            DefaultDiskId,
-            TBlockRange64::WithLength(0, 1024),
-            sessionId);
-        service.UnmountVolume(DefaultDiskId, sessionId);
+    Y_UNIT_TEST(ShouldRejectLocalRequestsWithoutBlockSizeBeforeConversion)
+    {
+        TTestEnv env(1, 2);
+        auto& runtime = env.GetRuntime();
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        TServiceClient service(runtime, SetupTestEnv(env));
 
-        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
-                switch (event->GetTypeRewrite()) {
-                    case TEvService::EvReadBlocksResponse: {
-                        ++readBlocksResponseNotUsingLocalIpcCount;
-                        break;
-                    }
-                    case TEvService::EvReadBlocksLocalResponse: {
-                        ++readBlocksResponseUsingLocalIpcCount;
-                        break;
+        TActorId volumeClient;
+        auto observer = ObserveVolumeClient(runtime, volumeClient);
+        const auto sessionId = MountRemoteWriter(service);
+        UNIT_ASSERT(volumeClient);
+
+        // Bypass the service which normally supplies the volume's block size.
+        TGuardedBuffer buffer(GetBlockContent('A'));
+        auto read = service.CreateReadBlocksLocalRequest(
+            DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
+        read->Record.ClearBlockSize();
+        service.SendRequest(volumeClient, std::move(read));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT, service.RecvReadBlocksLocalResponse()->GetStatus());
+
+        auto write = std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
+        service.PrepareRequestHeaders(*write);
+        write->Record.SetDiskId(DefaultDiskId);
+        write->Record.SetSessionId(sessionId);
+        write->Record.BlocksCount = 1;
+        write->Record.Sglist = buffer.GetGuardedSgList();
+        service.SendRequest(volumeClient, std::move(write));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT, service.RecvWriteBlocksLocalResponse()->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldNotTouchClosedBufferAfterLocalPipeReset)
+    {
+        TTestEnv env;
+        const auto nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.WaitForVolume();
+        TActorId volumeClient;
+        auto observer = ObserveVolumeClient(runtime, volumeClient);
+        const auto sessionId = MountRemoteWriter(service);
+
+        TActorId volume;
+        ui64 requestId = 0;
+        TAutoPtr<IEventHandle> delayed;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvService::EvReadBlocksLocalRequest) {
+                    if (event->Sender == volumeClient) {
+                        volume = event->GetRecipientRewrite();
+                        requestId = event->Cookie;
+                    } else if (volume && event->Sender == volume) {
+                        // The volume has accepted the read. Hold it just
+                        // before the partition can access the client's buffer.
+                        delayed = event;
+                        service.SendRequest(
+                            volumeClient,
+                            std::make_unique<
+                                TEvServicePrivate::TEvResetPipeClient>());
+                        return TTestActorRuntime::EEventAction::DROP;
                     }
                 }
                 return TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        // Ensure the volume tablet is ready to prevent service from starting it
+        TGuardedBuffer buffer(GetBlockContent('B'));
+        service.SendReadBlocksLocalRequest(
+            DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
+        auto response = service.RecvReadBlocksLocalResponse();
+        UNIT_ASSERT(delayed);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+
+        // The owner closes the SgList on completion. Keep the memory alive
+        // to detect a late zero-fill of the unwritten block.
+        const auto content = buffer.Extract();
+        const auto* read =
+            delayed->Get<TEvService::TEvReadBlocksLocalRequest>();
+        UNIT_ASSERT(!read->Record.Sglist.Acquire());
+
+        runtime.SetObserverFunc(TTestActorRuntime::DefaultObserverFunc);
+        runtime.Send(delayed.Release(), nodeIdx);
+        TDispatchOptions options;
+        options.FinalEvents.emplace_back(
+            [&](IEventHandle& event)
+            {
+                return event.GetTypeRewrite() ==
+                           TEvService::EvReadBlocksLocalResponse &&
+                       event.GetRecipientRewrite() == volumeClient &&
+                       event.Cookie == requestId;
+            });
+        UNIT_ASSERT(runtime.DispatchEvents(options, TDuration::Seconds(1)));
+        UNIT_ASSERT_VALUES_EQUAL(GetBlockContent('B'), content);
+    }
+
+    Y_UNIT_TEST(ShouldNotCountThrottlingTwiceForLocalRequestsOverPipe)
+    {
+        TTestEnv env;
+        const auto nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
         service.WaitForVolume();
 
+        TActorId volumeClient;
+        auto observer = ObserveVolumeClient(runtime, volumeClient);
+        TAutoPtr<IEventHandle> connected;
+        bool converted = false;
+        bool traceInjected = false;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                using TPipe = NKikimr::TEvTabletPipe;
+                const auto type = event->GetTypeRewrite();
+                if (type == TPipe::EvClientConnected &&
+                    event->Recipient == volumeClient && !converted)
+                {
+                    // Let the first read start before the client knows
+                    // that the pipe is local.
+                    connected = event;
+                    return TTestActorRuntime::EEventAction::DROP;
+                } else if (
+                    type == TPipe::EvSend &&
+                    event->Type == TEvService::EvReadBlocksRequest &&
+                    event->Sender == volumeClient && connected)
+                {
+                    converted = true;
+                    runtime.Send(connected.Release(), nodeIdx);
+                } else if (
+                    type == TEvService::EvReadBlocksLocalResponse &&
+                    event->Recipient == volumeClient)
+                {
+                    auto* msg =
+                        event->Get<TEvService::TEvReadBlocksLocalResponse>();
+                    msg->Record.MutableHeaders()
+                        ->MutableTrace()
+                        ->SetRequestStartTime(1);
+                    traceInjected = true;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        const auto sessionId = MountRemoteWriter(service);
+        UNIT_ASSERT(connected);
+
+        auto check = [&](auto request,
+                         auto receive,
+                         TActorId recipient = MakeStorageServiceId())
         {
-            auto response = service.MountVolume(
-                DefaultDiskId,
-                "foo",
-                "bar",
-                NProto::IPC_VHOST,
-                NProto::VOLUME_ACCESS_READ_WRITE,
-                NProto::VOLUME_MOUNT_REMOTE);
-            sessionId = response->Record.GetSessionId();
-        }
+            const auto ctx = request->CallContext;
+            const auto postponed = TDuration::MilliSeconds(10);
+            const auto shaping = TDuration::MilliSeconds(5);
+            ctx->AddTime(EProcessingStage::Postponed, postponed);
+            ctx->AddTime(EProcessingStage::Shaping, shaping);
+            service.SendRequest(recipient, std::move(request));
+            auto response = (service.*receive)();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()), response->GetError());
+            const auto& headers = response->Record.GetHeaders();
+            UNIT_ASSERT(!headers.HasTrace());
+            UNIT_ASSERT_VALUES_EQUAL(0, headers.GetThrottler().GetDelay());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0, headers.GetThrottler().GetShapingDelay());
+            UNIT_ASSERT_VALUES_EQUAL(
+                postponed, ctx->Time(EProcessingStage::Postponed));
+            UNIT_ASSERT_VALUES_EQUAL(
+                shaping, ctx->Time(EProcessingStage::Shaping));
+        };
 
-        auto readBlocksRequest = std::make_unique<TEvService::TEvReadBlocksLocalRequest>();
-        readBlocksRequest->Record.SetDiskId(DefaultDiskId);
-        readBlocksRequest->Record.SetSessionId(sessionId);
-        readBlocksRequest->Record.SetStartIndex(0);
-        readBlocksRequest->Record.SetBlocksCount(1);
-        readBlocksRequest->Record.MutableHeaders()->SetClientId(service.GetClientId());
-        readBlocksRequest->Record.SetBlockSize(DefaultBlockSize);
+        TGuardedBuffer buffer(TString(DefaultBlockSize, 0));
+        auto read = [&]
+        {
+            check(
+                service.CreateReadBlocksLocalRequest(
+                    DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId),
+                &TServiceClient::RecvReadBlocksLocalResponse);
+        };
+        read();
+        UNIT_ASSERT(converted);
+        read();
+        UNIT_ASSERT(traceInjected);
 
-        auto block = TString::Uninitialized(DefaultBlockSize);
-        auto buffer = TGuardedBuffer(std::move(block));
-        readBlocksRequest->Record.Sglist = buffer.GetGuardedSgList();
+        check(
+            service.CreateReadBlocksRequest(DefaultDiskId, 0, sessionId),
+            &TServiceClient::RecvReadBlocksResponse);
+        check(
+            service.CreateWriteBlocksRequest(
+                DefaultDiskId, TBlockRange64::MakeOneBlock(0), sessionId),
+            &TServiceClient::RecvWriteBlocksResponse);
+        check(
+            service.CreateZeroBlocksRequest(DefaultDiskId, 0, sessionId),
+            &TServiceClient::RecvZeroBlocksResponse);
 
-        service.SendRequest(MakeStorageServiceId(), std::move(readBlocksRequest));
-        auto response = service.RecvReadBlocksLocalResponse();
-
-        UNIT_ASSERT_C(SUCCEEDED(response->GetStatus()), response->GetErrorReason());
-        UNIT_ASSERT_VALUES_EQUAL(8, response->Record.GetUnencryptedBlockMask().size());
-
-        UNIT_ASSERT(readBlocksResponseUsingLocalIpcCount > 0);
-
-        // From partition to volume;
-        // from volume to remote request actor;
-        // from remote request actor to service client
-        UNIT_ASSERT(readBlocksResponseNotUsingLocalIpcCount == 3);
+        // DescribeBlocks is a volume method. Exercise the same pipe directly.
+        auto describe = std::make_unique<TEvVolume::TEvDescribeBlocksRequest>();
+        service.PrepareRequestHeaders(*describe);
+        describe->Record.SetDiskId(DefaultDiskId);
+        describe->Record.SetBlocksCount(1);
+        describe->Record.SetBlocksCountToRead(1);
+        check(
+            std::move(describe),
+            &TServiceClient::RecvResponse<TEvVolume::TEvDescribeBlocksResponse>,
+            volumeClient);
     }
 
     Y_UNIT_TEST(ShouldAllowReadWriteZeroBlocksRequestsFromRemotelyMountedService)
@@ -521,175 +785,209 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
         service1.UnmountVolume(service1SessionId);
     }
 
-    Y_UNIT_TEST(ShouldSendConvertedRequestsToVolumeClientWithUndeliveryTracking)
+    Y_UNIT_TEST(ShouldCancelConvertedRequestsWhenRemotePipeBreaks)
     {
-        TTestEnv env;
-        ui32 nodeIdx = SetupTestEnv(env);
-
+        TTestEnv env(1, 2);
         auto& runtime = env.GetRuntime();
-
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        const auto nodeIdx = SetupTestEnv(env);
         TServiceClient service(runtime, nodeIdx);
-        service.CreateVolume();
-        service.AssignVolume(DefaultDiskId, "foo", "bar");
+        const auto sessionId = MountRemoteWriter(service);
 
-        // Write something to be read further
-        TString sessionId;
-        {
-            auto response = service.MountVolume(DefaultDiskId,
-                "foo",
-                "bar",
-                NProto::IPC_GRPC,
-                NProto::VOLUME_ACCESS_READ_WRITE,
-                NProto::VOLUME_MOUNT_REMOTE);
-            sessionId = response->Record.GetSessionId();
-        }
-
-        bool patchRequest = true;
-        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
-                if (event->GetTypeRewrite() == TEvService::EvReadBlocksRequest &&
-                    event->Sender.NodeId() == event->Recipient.NodeId())
+        TActorId pipeClient;
+        TActorId volumeClient;
+        ui64 readId = 0;
+        ui64 writeId = 0;
+        bool disconnected = false;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        NKikimr::TEvTabletPipe::EvClientDestroyed &&
+                    pipeClient && event->Sender == pipeClient)
                 {
-                    if (patchRequest) {
-                        patchRequest = false;
-                        SendUndeliverableRequest<TEvService::TEvReadBlocksRequest>(
-                            runtime,
-                            nodeIdx,
-                            event);
-                        return TTestActorRuntime::EEventAction::DROP;
-                    }
+                    UNIT_ASSERT_VALUES_EQUAL(volumeClient, event->Recipient);
+                    disconnected = true;
+                }
+
+                if (event->GetTypeRewrite() != NKikimr::TEvTabletPipe::EvSend ||
+                    (event->Type != TEvService::EvReadBlocksRequest &&
+                     event->Type != TEvService::EvWriteBlocksRequest))
+                {
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                }
+
+                // Keep both requests in flight. Killing the real pipe client
+                // must cancel both converters through the volume client.
+                if (!pipeClient) {
+                    pipeClient = event->GetRecipientRewrite();
+                    volumeClient = event->Sender;
+                }
+                UNIT_ASSERT_VALUES_EQUAL(
+                    pipeClient, event->GetRecipientRewrite());
+                UNIT_ASSERT_VALUES_EQUAL(volumeClient, event->Sender);
+                UNIT_ASSERT(event->Cookie);
+                if (event->Type == TEvService::EvReadBlocksRequest) {
+                    readId = event->Cookie;
+                } else {
+                    writeId = event->Cookie;
+                }
+                if (readId && writeId) {
+                    UNIT_ASSERT_UNEQUAL(readId, writeId);
+                    runtime.Send(
+                        new IEventHandle(
+                            pipeClient,
+                            service.GetSender(),
+                            new TEvents::TEvPoisonPill()),
+                        nodeIdx);
+                }
+                return TTestActorRuntime::EEventAction::DROP;
+            });
+
+        TGuardedBuffer readBuffer(TString(DefaultBlockSize, 0));
+        TGuardedBuffer writeBuffer(GetBlockContent('W'));
+        service.SendReadBlocksLocalRequest(
+            DefaultDiskId, 0, readBuffer.GetGuardedSgList(), sessionId);
+        SendLocalWrite(service, sessionId, writeBuffer.GetGuardedSgList());
+        auto read = service.RecvReadBlocksLocalResponse();
+        auto write = service.RecvWriteBlocksLocalResponse();
+        UNIT_ASSERT(disconnected);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, read->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, write->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldRejectUndeliveredConvertedRequest)
+    {
+        TTestEnv env(1, 2);
+        auto& runtime = env.GetRuntime();
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        const auto nodeIdx = SetupTestEnv(env);
+        TServiceClient service(runtime, nodeIdx);
+        const auto sessionId = MountRemoteWriter(service);
+
+        bool intercepted = false;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() == NKikimr::TEvTabletPipe::EvSend &&
+                    event->Type == TEvService::EvReadBlocksRequest)
+                {
+                    intercepted = true;
+                    SendUndeliverableRequest<TEvService::TEvReadBlocksRequest>(
+                        runtime,
+                        nodeIdx,
+                        event);
+                    return TTestActorRuntime::EEventAction::DROP;
                 }
                 return TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        auto readBlocksRequest = std::make_unique<TEvService::TEvReadBlocksLocalRequest>();
-        readBlocksRequest->Record.SetDiskId(DefaultDiskId);
-        readBlocksRequest->Record.SetSessionId(sessionId);
-        readBlocksRequest->Record.SetStartIndex(0);
-        readBlocksRequest->Record.SetBlocksCount(1);
-        readBlocksRequest->Record.MutableHeaders()->SetClientId(service.GetClientId());
-        readBlocksRequest->Record.SetBlockSize(DefaultBlockSize);
-
-        auto block = TString::Uninitialized(DefaultBlockSize);
-        auto buffer = TGuardedBuffer(std::move(block));
-        readBlocksRequest->Record.Sglist = buffer.GetGuardedSgList();
-
-        service.SendRequest(MakeStorageServiceId(), std::move(readBlocksRequest));
+        TGuardedBuffer buffer(TString(DefaultBlockSize, 0));
+        service.SendReadBlocksLocalRequest(
+            DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
         auto response = service.RecvReadBlocksLocalResponse();
+        UNIT_ASSERT(intercepted);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+    }
 
-        UNIT_ASSERT(FAILED(response->GetStatus()));
-        UNIT_ASSERT(response->GetStatus() == E_REJECTED);
+    Y_UNIT_TEST(ShouldRejectWriteWhenConversionCannotAcquireSgList)
+    {
+        TTestEnv env(1, 2);
+        auto& runtime = env.GetRuntime();
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        TServiceClient service(runtime, SetupTestEnv(env));
+        const auto sessionId = MountRemoteWriter(service);
+
+        TGuardedBuffer buffer(GetBlockContent('W'));
+        auto sglist = buffer.GetGuardedSgList();
+        sglist.Close();
+        SendLocalWrite(service, sessionId, std::move(sglist));
+        auto response = service.RecvWriteBlocksLocalResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "failed to create remote request",
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldRejectReadWhenConversionCannotAcquireSgList)
+    {
+        TTestEnv env(1, 2);
+        auto& runtime = env.GetRuntime();
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        TServiceClient service(runtime, SetupTestEnv(env));
+        const auto sessionId = MountRemoteWriter(service);
+
+        TGuardedBuffer buffer(GetBlockContent('R'));
+        auto sglist = buffer.GetGuardedSgList();
+        sglist.Close();
+        service.SendReadBlocksLocalRequest(
+            DefaultDiskId, 0, std::move(sglist), sessionId);
+        auto response = service.RecvReadBlocksLocalResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(GetBlockContent('R'), buffer.Get());
     }
 
     Y_UNIT_TEST(ShouldReceiveRemoteThrottlerDelay)
     {
-        TTestEnv env;
-        ui32 nodeIdx = SetupTestEnv(env);
-
-        TActorId volumeActorId;
+        TTestEnv env(1, 2);
         auto& runtime = env.GetRuntime();
+        TServiceClient owner(runtime, SetupTestEnv(env));
+        StartVolumeLocally(owner);
+        TServiceClient service(runtime, SetupTestEnv(env));
+        const auto sessionId = MountRemoteWriter(service);
 
-        TServiceClient service(runtime, nodeIdx);
-
-        service.CreateVolume(
-            DefaultDiskId,
-            DefaultBlocksCount,
-            DefaultBlockSize,
-            "",
-            "",
-            NProto::STORAGE_MEDIA_SSD);
-
-        service.AssignVolume(DefaultDiskId, "foo", "bar");
-
-        auto response = service.MountVolume(
-            DefaultDiskId,
-            "foo",
-            "bar",
-            NProto::IPC_GRPC,
-            NProto::VOLUME_ACCESS_READ_WRITE,
-            NProto::VOLUME_MOUNT_REMOTE);
-        auto sessionId = response->Record.GetSessionId();
-
+        // Add time at the volume, after the request crossed the node boundary.
+        auto addDelay = [&](auto& event)
         {
-            auto response = service.ReadBlocks(DefaultDiskId, 0, sessionId);
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                response->Record.GetHeaders().GetThrottler().GetDelay());
-        }
+            if (event->GetRecipientRewrite().NodeId() ==
+                    owner.GetSender().NodeId() &&
+                event->Recipient != event->GetRecipientRewrite())
+            {
+                const auto& ctx = event->Get()->CallContext;
+                ctx->AddTime(
+                    EProcessingStage::Postponed, TDuration::MicroSeconds(1000));
+                ctx->AddTime(
+                    EProcessingStage::Shaping, TDuration::MicroSeconds(500));
+            }
+        };
+        auto readObserver =
+            runtime.AddObserver<TEvService::TEvReadBlocksRequest>(addDelay);
+        auto writeObserver =
+            runtime.AddObserver<TEvService::TEvWriteBlocksRequest>(addDelay);
 
-        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
-                switch (event->GetTypeRewrite()) {
-                    case TEvService::EvWriteBlocksResponse: {
-                        auto* msg =
-                            event->Get<TEvService::TEvWriteBlocksResponse>();
-                        msg->Record.MutableHeaders()
-                            ->MutableThrottler()
-                            ->SetDelay(1e6);
-                        break;
-                    }
-                    case TEvService::EvReadBlocksResponse: {
-                        auto* msg =
-                            event->Get<TEvService::TEvReadBlocksResponse>();
-                        msg->Record.MutableHeaders()
-                            ->MutableThrottler()
-                            ->SetDelay(1e6);
-                        break;
-                    }
-                    case TEvVolume::EvDescribeBlocksResponse: {
-                        auto* msg =
-                            event->Get<TEvVolume::TEvDescribeBlocksResponse>();
-                        msg->Record.MutableHeaders()
-                            ->MutableThrottler()
-                            ->SetDelay(1e6);
-                        break;
-                    }
-                }
-                return TTestActorRuntime::DefaultObserverFunc(event);
-            });
-
+        auto check = [&](auto request, auto receive)
         {
-            auto request = service.CreateReadBlocksRequest(DefaultDiskId, 0, sessionId);
-            auto callContext = request->CallContext;
-            callContext->SetPossiblePostponeDuration(
-                TDuration::MicroSeconds(1'234));
-            UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::MicroSeconds(1'234),
-                callContext->GetPossiblePostponeDuration());
+            const auto ctx = request->CallContext;
+            ctx->SetPossiblePostponeDuration(TDuration::MicroSeconds(1234));
             service.SendRequest(MakeStorageServiceId(), std::move(request));
-            auto response = service.RecvReadBlocksResponse();
+            auto response = (service.*receive)();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()), response->GetError());
+            const auto& throttler =
+                response->Record.GetHeaders().GetThrottler();
+            UNIT_ASSERT_VALUES_EQUAL(0, throttler.GetDelay());
+            UNIT_ASSERT_VALUES_EQUAL(0, throttler.GetShapingDelay());
             UNIT_ASSERT_VALUES_EQUAL(
-                1e6,
-                response->Record.GetHeaders().GetThrottler().GetDelay());
+                TDuration::MicroSeconds(1000),
+                ctx->Time(EProcessingStage::Postponed));
             UNIT_ASSERT_VALUES_EQUAL(
-                1e6,
-                callContext->Time(EProcessingStage::Postponed).MicroSeconds());
+                TDuration::MicroSeconds(500),
+                ctx->Time(EProcessingStage::Shaping));
             UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::Zero(),
-                callContext->GetPossiblePostponeDuration());
-        }
+                TDuration::Zero(), ctx->GetPossiblePostponeDuration());
+        };
 
-        {
-            auto request = service.CreateWriteBlocksRequest(
-                DefaultDiskId,
-                TBlockRange64::MakeOneBlock(0),
-                sessionId);
-            auto callContext = request->CallContext;
-            callContext->SetPossiblePostponeDuration(
-                TDuration::MicroSeconds(1'234));
-            UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::MicroSeconds(1'234),
-                callContext->GetPossiblePostponeDuration());
-            service.SendRequest(MakeStorageServiceId(), std::move(request));
-            auto response = service.RecvWriteBlocksResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                1e6,
-                response->Record.GetHeaders().GetThrottler().GetDelay());
-            UNIT_ASSERT_VALUES_EQUAL(
-                1e6,
-                callContext->Time(EProcessingStage::Postponed).MicroSeconds());
-            UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::Zero(),
-                callContext->GetPossiblePostponeDuration());
-        }
+        check(
+            service.CreateReadBlocksRequest(DefaultDiskId, 0, sessionId),
+            &TServiceClient::RecvReadBlocksResponse);
+        check(
+            service.CreateWriteBlocksRequest(
+                DefaultDiskId, TBlockRange64::MakeOneBlock(0), sessionId),
+            &TServiceClient::RecvWriteBlocksResponse);
     }
 }
 
