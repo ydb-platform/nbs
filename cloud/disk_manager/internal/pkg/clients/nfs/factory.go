@@ -43,6 +43,36 @@ func (f *factory) IsZoneSupported(zoneID string) bool {
 	return false
 }
 
+// Unsupported zones must not be listed in DisabledZones or NFS Zones.
+func ValidateZoneConfig(
+	config *nfs_config.ClientConfig,
+	disabledZones []string,
+) error {
+
+	supported := make(map[string]bool)
+	for _, zoneID := range config.GetSupportedZones() {
+		supported[zoneID] = true
+	}
+
+	if len(supported) == 0 {
+		return nil
+	}
+
+	for _, zoneID := range disabledZones {
+		if !supported[zoneID] {
+			return fmt.Errorf("disabled zone %q is not supported", zoneID)
+		}
+	}
+
+	for zoneID := range config.GetZones() {
+		if !supported[zoneID] {
+			return fmt.Errorf("configured zone %q is not supported", zoneID)
+		}
+	}
+
+	return nil
+}
+
 func parseNonNegativeTimeout(name string, value string) (time.Duration, error) {
 	timeout, err := time.ParseDuration(value)
 	if err != nil {
