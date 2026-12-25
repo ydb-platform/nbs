@@ -35,6 +35,8 @@ struct IDevice
     virtual NThreading::TFuture<NProto::TError> Resize(
         ui64 deviceSizeInBytes) = 0;
 
+    // returns an empty string if the device was created by CreateFree and
+    // hasn't been started yet
     virtual TString GetPath() const = 0;
 };
 

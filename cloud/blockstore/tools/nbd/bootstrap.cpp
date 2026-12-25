@@ -316,7 +316,8 @@ void TBootstrap::Start()
                 std::move(deviceFactory),
                 prefix,
                 dmPrefix,
-                true);  // mapNewDevices
+                true,   // mapNewDevices
+                false); // temporaryServer
         }
 
         if (devicePath) {
