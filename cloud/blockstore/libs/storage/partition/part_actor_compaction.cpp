@@ -2115,6 +2115,10 @@ void TPartitionActor::HandleCompaction(
         ECompactionType::Forced:
         ECompactionType::Tablet;
 
+    if (msg->ForcedCompactionProgress) {
+        State->SetForcedCompactionProgress(*msg->ForcedCompactionProgress);
+    }
+
     if (State->GetCompactionState(compactionType).Status ==
         EOperationStatus::Started)
     {
@@ -2150,7 +2154,6 @@ void TPartitionActor::HandleCompaction(
                 tops.emplace_back(startIndex, std::move(range));
             }
         }
-        State->OnNewCompactionRange(msg->RangeBlockIndices.size());
     } else if (msg->Mode == TEvPartitionPrivate::BlobCountCompaction) {
         if (batchCompactionEnabled &&
             State->GetCompactionRangeCountPerRun() > 1)

@@ -53,9 +53,7 @@ public:
 private:
     void SendCompactionRequest(const TActorContext& ctx);
 
-    void ReplyAndDie(
-        const TActorContext& ctx,
-        const NProto::TError& error = {});
+    void ReplyAndDie(const TActorContext& ctx, const NProto::TError& error);
 
 private:
     STFUNC(StateWork);
@@ -107,6 +105,8 @@ void TForcedCompactionActor::SendCompactionRequest(const TActorContext& ctx)
             set(ToBit(ECompactionOption::Forced)).
             set(ToBit(ECompactionOption::Full)));
 
+    // Only the preceding batches have been acknowledged, even on a retry.
+    request->ForcedCompactionProgress = CurrentRangeIndex;
     NCloud::Send(ctx, Tablet, std::move(request));
 }
 
@@ -114,11 +114,11 @@ void TForcedCompactionActor::ReplyAndDie(
     const TActorContext& ctx,
     const NProto::TError& error)
 {
-    {
-        auto response = std::make_unique<TEvPartitionPrivate::TEvForcedCompactionCompleted>(error);
-        NCloud::Send(ctx, Tablet, std::move(response));
-    }
-
+    auto response =
+        std::make_unique<TEvPartitionPrivate::TEvForcedCompactionCompleted>(
+            error,
+            CurrentRangeIndex);
+    NCloud::Send(ctx, Tablet, std::move(response));
     Die(ctx);
 }
 
@@ -166,11 +166,12 @@ void TForcedCompactionActor::HandleCompactionResponse(
         return;
     }
 
-    CurrentRangeIndex += RangeCountPerRun;
+    CurrentRangeIndex =
+        Min(CurrentRangeIndex + RangeCountPerRun, RangesToCompact.size());
     if (CurrentRangeIndex < RangesToCompact.size()) {
         SendCompactionRequest(ctx);
     } else {
-        ReplyAndDie(ctx);
+        ReplyAndDie(ctx, {});
     }
 }
 
@@ -206,12 +207,15 @@ void TPartitionActor::HandleGetCompactionStatus(
     if (operationId == stateRunning.OperationId) {
         progress = stateRunning.Progress;
         total = stateRunning.RangesCount;
-    }  else if (GetCompletedForcedCompactionRanges(operationId, ctx.Now(), total)) {
-        progress = total;
-        isCompleted = true;
-    } else if (IsCompactRangePending(operationId, total)) {
-        isCompleted = false;
-    } else {
+    } else if (
+        const auto* completed =
+            FindForcedCompactionResult(operationId, ctx.Now()))
+    {
+        progress = completed->Progress;
+        total = completed->Total;
+        result = completed->Error;
+        isCompleted = !HasError(result);
+    } else if (!IsCompactRangePending(operationId, total)) {
         result = MakeError(E_NOT_FOUND, "Compact operation not found");
     }
 
@@ -226,13 +230,26 @@ void TPartitionActor::HandleForcedCompactionCompleted(
     const TEvPartitionPrivate::TEvForcedCompactionCompleted::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ev);
-    Y_UNUSED(ctx);
-
+    const auto* msg = ev->Get();
     const auto& state = State->GetForcedCompactionState();
-    CompletedForcedCompactionRequests.emplace(
+    if (HasError(msg->GetError())) {
+        LOG_ERROR_S(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            LogTitle.GetWithTime() << " Forced compaction " << state.OperationId
+                                   << " failed after " << msg->Progress
+                                   << " of " << state.RangesCount << " ranges: "
+                                   << FormatError(msg->GetError()));
+    }
+
+    CompletedForcedCompactionRequests.insert_or_assign(
         state.OperationId,
-        TForcedCompactionResult(state.RangesCount, ctx.Now()));
+        TForcedCompactionResult{
+            .Progress = msg->Progress,
+            .Total = state.RangesCount,
+            .Error = msg->GetError(),
+            .CompleteTs = ctx.Now(),
+        });
     State->ResetForcedCompaction();
     Actors.Erase(ev->Sender);
     EnqueueForcedCompaction(ctx);
@@ -365,24 +382,22 @@ void TPartitionActor::EnqueueForcedCompaction(const TActorContext& ctx)
     Actors.Insert(actorId);
 }
 
-bool TPartitionActor::GetCompletedForcedCompactionRanges(
+const TPartitionActor::TForcedCompactionResult*
+TPartitionActor::FindForcedCompactionResult(
     const TString& operationId,
-    TInstant now,
-    ui32& ranges)
+    TInstant now)
 {
     auto it = CompletedForcedCompactionRequests.find(operationId);
     if (it == CompletedForcedCompactionRequests.end()) {
-        return false;
+        return nullptr;
     }
 
     if (it->second.CompleteTs < now - CompactOpHistoryDuration) {
         CompletedForcedCompactionRequests.erase(it);
-        return false;
+        return nullptr;
     }
 
-    ranges = it->second.NumRanges;
-
-    return true;
+    return &it->second;
 }
 
 bool TPartitionActor::IsCompactRangePending(

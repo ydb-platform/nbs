@@ -1272,6 +1272,103 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         UNIT_ASSERT_VALUES_EQUAL(1, statusResponse2->Record.GetTotal());
     }
 
+    Y_UNIT_TEST(ShouldReportFailedForcedCompactionWithPartialProgress)
+    {
+        auto config = DefaultConfig();
+        config.SetBatchCompactionEnabled(true);
+        config.SetForcedCompactionRangeCountPerRun(2);
+        auto runtime = PrepareTestActorRuntime(config, 5 * 1024);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        using TResponse = TEvPartitionPrivate::TEvCompactionResponse;
+        ui32 responses = 0;
+        TResponse::TPtr secondBatch;
+        auto observer = runtime->AddObserver<TResponse>(
+            [&](TResponse::TPtr& ev)
+            {
+                if (++responses == 2) {
+                    secondBatch = ev.Release();
+                }
+            });
+
+        const auto operationId =
+            partition.CompactRange(0, 5 * 1024 - 1)->Record.GetOperationId();
+        UNIT_ASSERT(secondBatch);
+        const auto running = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT(!running->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(2, running->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(5, running->Record.GetTotal());
+
+        const auto nextId =
+            partition.CompactRange(0, 100)->Record.GetOperationId();
+        runtime->Send(
+            secondBatch->Recipient,
+            secondBatch->Sender,
+            new TResponse(MakeError(E_FAIL, "compaction failed")));
+
+        partition.SendGetCompactionStatusRequest(operationId);
+        const auto failed = partition.RecvGetCompactionStatusResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, failed->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("compaction failed", failed->GetErrorReason());
+        UNIT_ASSERT(!failed->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(2, failed->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(5, failed->Record.GetTotal());
+
+        const auto next = partition.GetCompactionStatus(nextId);
+        UNIT_ASSERT(next->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(1, next->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(1, next->Record.GetTotal());
+    }
+
+    Y_UNIT_TEST(ShouldRetryForcedCompactionWithoutAdvancingProgress)
+    {
+        auto config = DefaultConfig();
+        config.SetBatchCompactionEnabled(true);
+        config.SetForcedCompactionRangeCountPerRun(2);
+        config.SetCompactionRetryTimeout(100);
+        auto runtime = PrepareTestActorRuntime(config, 3 * 1024);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        using TResponse = TEvPartitionPrivate::TEvCompactionResponse;
+        ui32 responses = 0;
+        TResponse::TPtr firstBatch;
+        auto observer = runtime->AddObserver<TResponse>(
+            [&](TResponse::TPtr& ev)
+            {
+                if (++responses == 1) {
+                    firstBatch = ev.Release();
+                }
+            });
+
+        const auto operationId =
+            partition.CompactRange(0, 3 * 1024 - 1)->Record.GetOperationId();
+        UNIT_ASSERT(firstBatch);
+        runtime->EnableScheduleForActor(firstBatch->Recipient);
+        runtime->Send(
+            firstBatch->Recipient,
+            firstBatch->Sender,
+            new TResponse(MakeError(E_TRY_AGAIN)));
+
+        const auto running = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT(!running->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(0, running->Record.GetProgress());
+
+        TDispatchOptions options;
+        options.FinalEvents.emplace_back(
+            TEvPartitionPrivate::EvForcedCompactionCompleted);
+        runtime->DispatchEvents(options, 1s);
+
+        UNIT_ASSERT_VALUES_EQUAL(3, responses);
+        const auto completed = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT(completed->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(3, completed->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(3, completed->Record.GetTotal());
+    }
+
     Y_UNIT_TEST(ShouldReturnCompactionStatusForLastCompletedCompaction)
     {
         auto runtime = PrepareTestActorRuntime();

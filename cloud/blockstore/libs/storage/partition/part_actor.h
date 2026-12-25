@@ -94,15 +94,10 @@ class TPartitionActor final
 
     struct TForcedCompactionResult
     {
-        ui32 NumRanges = 0;
-        TInstant CompleteTs = {};
-
-        TForcedCompactionResult(
-                ui32 numRanges,
-                TInstant completeTs)
-            : NumRanges(numRanges)
-            , CompleteTs(completeTs)
-        {}
+        ui32 Progress;
+        ui32 Total;
+        NProto::TError Error;
+        TInstant CompleteTs;
     };
 
     struct TFlushThresholds
@@ -458,10 +453,9 @@ private:
 
     void EnqueueForcedCompaction(const NActors::TActorContext& ctx);
 
-    bool GetCompletedForcedCompactionRanges(
+    const TForcedCompactionResult* FindForcedCompactionResult(
         const TString& operationId,
-        TInstant now,
-        ui32& ranges);
+        TInstant now);
 
     void ChangeRangeCountPerRunIfNeeded(
         ui64 rangeRealCount,
