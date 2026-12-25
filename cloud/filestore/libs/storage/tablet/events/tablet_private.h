@@ -21,7 +21,6 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 
 #include <util/datetime/base.h>
-#include <util/generic/maybe.h>
 #include <util/generic/set.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -54,7 +53,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(FilterAliveNodes,                       __VA_ARGS__)                   \
     xxx(GenerateCommitId,                       __VA_ARGS__)                   \
     xxx(SyncShardSessionsOneByOne,              __VA_ARGS__)                   \
-    xxx(SyncShardSessionsBatch,                 __VA_ARGS__)                   \
+    xxx(PrepareSyncShardSessions,               __VA_ARGS__)                   \
     xxx(LoadCompactionMapChunk,                 __VA_ARGS__)                   \
     xxx(PrepareRenameNodeInSource,              __VA_ARGS__)                   \
     xxx(CommitRenameNodeInSource,               __VA_ARGS__)                   \
@@ -252,19 +251,17 @@ struct TEvIndexTabletPrivate
     };
 
     //
-    // SyncShardSessionsBatch: both have an element per shard of the batch
+    // PrepareSyncShardSessions
     //
 
-    struct TSyncShardSessionsBatchRequest
+    struct TPrepareSyncShardSessionsRequest
     {
-        TVector<TMaybe<NProtoPrivate::TDescribeSessionsResponse>>
-            DescribeSessionsResponses;
+        NProtoPrivate::TDescribeSessionsResponse DescribeSessionsResponse;
     };
 
-    struct TSyncShardSessionsBatchResponse
+    struct TPrepareSyncShardSessionsResponse
     {
-        TVector<NProtoPrivate::TSyncShardSessionsRequest>
-            SyncShardSessionsRequests;
+        NProtoPrivate::TSyncShardSessionsRequest SyncShardSessionsRequest;
     };
 
     //

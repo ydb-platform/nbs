@@ -498,8 +498,8 @@ public:
     bool GetPermanentReadWriteDataActorsEnabled() const;
 
     bool GetLazyShardSessionsEnabled() const;
-    ui32 GetSyncShardSessionsBatchSize() const;
-    TDuration GetSyncShardSessionsBatchTimeout() const;
+    ui32 GetMaxSyncShardSessionsRequestsInFlight() const;
+    TDuration GetSyncShardSessionsRequestTimeout() const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

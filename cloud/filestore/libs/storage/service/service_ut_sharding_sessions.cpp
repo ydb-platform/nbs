@@ -17,6 +17,8 @@
 #include <util/generic/hash.h>
 #include <util/generic/set.h>
 #include <util/generic/size_literals.h>
+#include <util/string/builder.h>
+#include <util/string/join.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -96,8 +98,19 @@ struct TShardSessionRequests
     TSet<TString> ShardsWithCreateSession;
     // the shards which SyncShardSessions is sent to (a request per shard)
     TSet<TString> ShardsWithSyncShardSessions;
-    // SyncShardSessionsBatch requests: one per batch of the sync
-    ui32 BatchCount = 0;
+    // DescribeSessions and SyncShardSessions requests in the order in which
+    // they are sent, e.g. "DescribeSessions <shard id>"
+    TVector<TString> SyncRequests;
+
+    // A request passes the filter on each hop of its way to the shard: it's
+    // recorded once.
+    void AddSyncRequest(TStringBuf name, const TString& fsId)
+    {
+        TString request = TStringBuilder() << name << " " << fsId;
+        if (SyncRequests.empty() || SyncRequests.back() != request) {
+            SyncRequests.push_back(std::move(request));
+        }
+    }
 
     bool OnEvent(const TString& mainFsId, TAutoPtr<IEventHandle>& event)
     {
@@ -113,15 +126,20 @@ struct TShardSessionRequests
                 break;
             }
 
-            case TEvIndexTablet::EvSyncShardSessionsRequest: {
-                using TRequest = TEvIndexTablet::TEvSyncShardSessionsRequest;
-                ShardsWithSyncShardSessions.insert(
+            case TEvIndexTablet::EvDescribeSessionsRequest: {
+                using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+                AddSyncRequest(
+                    "DescribeSessions",
                     event->Get<TRequest>()->Record.GetFileSystemId());
                 break;
             }
 
-            case TEvIndexTabletPrivate::EvSyncShardSessionsBatchRequest: {
-                ++BatchCount;
+            case TEvIndexTablet::EvSyncShardSessionsRequest: {
+                using TRequest = TEvIndexTablet::TEvSyncShardSessionsRequest;
+                const auto& fsId =
+                    event->Get<TRequest>()->Record.GetFileSystemId();
+                ShardsWithSyncShardSessions.insert(fsId);
+                AddSyncRequest("SyncShardSessions", fsId);
                 break;
             }
         }
@@ -136,12 +154,12 @@ struct TShardSessionRequests
 
 Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
 {
-    Y_UNIT_TEST(ShouldSyncShardSessionsInBatches)
+    Y_UNIT_TEST(ShouldLimitSyncShardSessionsRequestsInFlight)
     {
         NProto::TStorageConfig config;
         config.SetLazyShardSessionsEnabled(true);
-        // 2 shards, 1 shard in a batch: the sync has 2 batches
-        config.SetSyncShardSessionsBatchSize(1);
+        // the shards are synced one at a time
+        config.SetMaxSyncShardSessionsRequestsInFlight(1);
 
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
@@ -194,9 +212,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             UNIT_ASSERT(sessions.contains(headers1.SessionId));
         }
 
-        // Batch 1: shard 1 describes 2 orphans and gets both sessions.
-        // Batch 2: shard 2 describes the session of client1 and gets the one
-        // of client2.
+        // Shard 1 describes 2 orphans and gets both sessions. When it's done,
+        // shard 2 describes the session of client1 and gets the one of
+        // client2.
         requests = {};
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
@@ -206,7 +224,17 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         UNIT_ASSERT_VALUES_EQUAL(
             2,
             requests.ShardsWithSyncShardSessions.size());
-        UNIT_ASSERT_VALUES_EQUAL(2, requests.BatchCount);
+
+        // shard 2 is started after the last request to shard 1
+        const TVector<TString> expectedSyncRequests = {
+            "DescribeSessions " + fsConfig.Shard1Id,
+            "SyncShardSessions " + fsConfig.Shard1Id,
+            "DescribeSessions " + fsConfig.Shard2Id,
+            "SyncShardSessions " + fsConfig.Shard2Id,
+        };
+        UNIT_ASSERT_VALUES_EQUAL(
+            JoinSeq(", ", expectedSyncRequests),
+            JoinSeq(", ", requests.SyncRequests));
 
         {
             const auto sessions =
@@ -248,16 +276,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
-        // One batch with both shards (the default batch size). Shard 1
-        // describes no sessions again, so the sync sends it the session in
-        // SyncShardSessions. Shard 2 describes the session and gets nothing.
+        // Shard 1 describes no sessions again, so the sync sends it the
+        // session in SyncShardSessions. Shard 2 describes the session and gets
+        // nothing.
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         UNIT_ASSERT_VALUES_EQUAL(
             TSet<TString>{fsConfig.Shard1Id},
             requests.ShardsWithSyncShardSessions);
         UNIT_ASSERT_VALUES_EQUAL(0, requests.ShardsWithCreateSession.size());
-        UNIT_ASSERT_VALUES_EQUAL(1, requests.BatchCount);
     }
 
     Y_UNIT_TEST(ShouldSendSessionToShardWhichIsBehind)
@@ -324,8 +351,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
     {
         NProto::TStorageConfig config;
         config.SetLazyShardSessionsEnabled(true);
-        // 2 shards, 1 shard in a batch: the sync has 2 batches
-        config.SetSyncShardSessionsBatchSize(1);
+        // the shards are synced one at a time
+        config.SetMaxSyncShardSessionsRequestsInFlight(1);
 
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
@@ -366,10 +393,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
-        // Batch 1: shard 1 fails with E_IO, so the tablet doesn't get its
-        // sessions and nothing is sent to it. Batch 2: shard 2 describes no
-        // sessions and gets the session. The sync completes with the E_IO of
-        // the batch 1.
+        // Shard 1 fails with E_IO, so the tablet doesn't get its sessions and
+        // nothing is sent to it. Then shard 2 describes no sessions and gets
+        // the session. The sync completes with the E_IO of shard 1.
         {
             const auto error =
                 TrySyncSessions(env, nodeIdx, fsInfo.MainTabletId);
@@ -396,9 +422,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
     {
         NProto::TStorageConfig config;
         config.SetLazyShardSessionsEnabled(true);
-        // 2 shards, 1 shard in a batch: the sync has 2 batches
-        config.SetSyncShardSessionsBatchSize(1);
-        config.SetSyncShardSessionsBatchTimeout(
+        // the shards are synced one at a time
+        config.SetMaxSyncShardSessionsRequestsInFlight(1);
+        config.SetSyncShardSessionsRequestTimeout(
             TDuration::Seconds(1).MilliSeconds());
 
         TShardedFileSystemConfig fsConfig;
@@ -430,10 +456,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
                 return type == lostRequestType && fsId == fsConfig.Shard1Id;
             });
 
-        // Batch 1: the request to shard 1 is dropped, and the step which
-        // waits for its response ends in 1s with E_TIMEOUT. Batch 2: shard 2
-        // describes no sessions and gets the session. The sync completes
-        // with E_TIMEOUT.
+        // The request to shard 1 is dropped and times out in 1s. Then shard 2
+        // describes no sessions and gets the session. The sync completes with
+        // E_TIMEOUT.
         {
             const auto error =
                 TrySyncSessions(env, nodeIdx, fsInfo.MainTabletId);
@@ -447,14 +472,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             .contains(headers.SessionId));
     }
 
-    // the step 1 of the batch 1 gets no response
+    // shard 1 doesn't respond to DescribeSessions
     Y_UNIT_TEST(ShouldNotWaitForShardWhichDoesNotDescribeSessionsInTime)
     {
         DoShouldNotWaitForShardWhichDoesNotRespondInTime(
             TEvIndexTablet::EvDescribeSessionsRequest);
     }
 
-    // the step 3 of the batch 1 gets no response
+    // shard 1 doesn't respond to SyncShardSessions
     Y_UNIT_TEST(ShouldNotWaitForShardWhichDoesNotCreateSessionsInTime)
     {
         DoShouldNotWaitForShardWhichDoesNotRespondInTime(

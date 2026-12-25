@@ -445,8 +445,8 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(WaitForLockedNodeRefsEnabled,               bool,      false          )\
                                                                                \
     xxx(LazyShardSessionsEnabled,                   bool,      false          )\
-    xxx(SyncShardSessionsBatchSize,                 ui32,      128            )\
-    xxx(SyncShardSessionsBatchTimeout,                                         \
+    xxx(MaxSyncShardSessionsRequestsInFlight,       ui32,      128            )\
+    xxx(SyncShardSessionsRequestTimeout,                                       \
         TDuration,                                                             \
         TDuration::Seconds(30)                                                )\
 // FILESTORE_STORAGE_CONFIG
