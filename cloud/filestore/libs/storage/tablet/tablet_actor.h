@@ -376,7 +376,7 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
-    void StartBatchedSyncShardSessions(
+    void StartSyncShardSessions(
         const NActors::TActorContext& ctx,
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);

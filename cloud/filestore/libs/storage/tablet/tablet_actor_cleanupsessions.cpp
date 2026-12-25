@@ -418,7 +418,7 @@ void TIndexTabletActor::HandleSyncSessions(
     requestInfo->StartedTs = ctx.Now();
 
     if (Config->GetLazyShardSessionsEnabled()) {
-        StartBatchedSyncShardSessions(
+        StartSyncShardSessions(
             ctx,
             std::move(shardIds),
             std::move(requestInfo));
