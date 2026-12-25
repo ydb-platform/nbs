@@ -67,6 +67,15 @@ constexpr bool RequiresMount = IsReadOrWriteMethod<TMethod>;
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TMethod>
+constexpr bool RequiresPartitionsForUse =
+    std::is_same_v<TMethod, TEvVolume::TCompactRangeMethod> ||
+    std::is_same_v<TMethod, TEvVolume::TCheckRangeMethod> ||
+    std::is_same_v<TMethod, TEvVolume::TScanDiskMethod> ||
+    std::is_same_v<TMethod, TEvVolume::TRebuildMetadataMethod>;
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TMethod>
 constexpr bool RequiresReadWriteAccess = IsWriteMethod<TMethod>;
 
 ////////////////////////////////////////////////////////////////////////////////

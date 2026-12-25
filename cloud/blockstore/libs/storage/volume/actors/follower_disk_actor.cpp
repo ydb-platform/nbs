@@ -143,7 +143,6 @@ bool TFollowerDiskActor::OnMessage(
     const TActorContext& ctx,
     TAutoPtr<NActors::IEventHandle>& ev)
 {
-    Y_UNUSED(ctx);
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvVolume::TEvRdmaUnavailable, HandleRdmaUnavailable);
         HFunc(

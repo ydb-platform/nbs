@@ -703,6 +703,11 @@ void TVolumeActor::ForwardRequest(
         }
     }
 
+    if constexpr (RequiresPartitionsForUse<TMethod>) {
+        // Manual maintenance must keep partitions alive after GC completes.
+        StartPartitionsIfNeeded(ctx);
+    }
+
     if (State->GetPartitionsState() != TPartitionInfo::READY) {
         StartPartitionsIfNeeded(ctx);
 
