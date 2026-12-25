@@ -3,10 +3,8 @@ from concurrent import futures
 
 import grpc
 
-from .mock_service import AccessServiceMockState, AccessServiceMockServicer
+from .mock_service import AccessServiceMockState, register_access_services
 from .control_service import ControlServer
-
-from contrib.ydb.public.api.client.yc_private.servicecontrol import access_service_pb2_grpc
 
 
 def parse_args():
@@ -33,8 +31,7 @@ def run(host="0.0.0.0", port=4284, control_server_port=2484, max_workers=1):
     )
 
     mock_state = AccessServiceMockState()
-    access_service = AccessServiceMockServicer(mock_state)
-    access_service_pb2_grpc.add_AccessServiceServicer_to_server(access_service, server)
+    register_access_services(server, mock_state)
 
     server.add_insecure_port("{0}:{1}".format(host, port))
     server.start()
