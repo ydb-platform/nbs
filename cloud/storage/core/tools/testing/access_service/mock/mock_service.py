@@ -111,14 +111,6 @@ class AccessServiceMockServicer(_AccessServiceMockServicer, v1_grpc.AccessServic
 class AccessServiceMockServicerV2(_AccessServiceMockServicer, v2_grpc.AccessServiceServicer):
     proto = v2
 
-    @staticmethod
-    def _actions(request):
-        for action in request.actions.items:
-            yield action.permission, action.resource_path
-        for path in request.action_matrix.resource_paths:
-            for permission in request.action_matrix.permissions:
-                yield permission, path.path
-
     def BulkAuthorize(self, request, context):
         response = v2.BulkAuthorizeResponse()
         subject = self._state.authorize_subject
@@ -133,13 +125,9 @@ class AccessServiceMockServicerV2(_AccessServiceMockServicer, v2_grpc.AccessServ
             return response
 
         self._copy_subject(subject, response.subject)
-        for permission, resource_path in self._actions(request):
-            result = v2.BulkAuthorizeResponse.Result(permission=permission, resource_path=resource_path)
+        for action in request.actions.items:
+            result = response.results.items.add(permission=action.permission, resource_path=action.resource_path)
             result.permission_denied_error.message = "Access Denied"
-            if request.result_mask.paths:
-                request.result_mask.MergeMessage(result, response.results.items.add())
-            else:
-                response.results.items.append(result)
             if request.result_filter != v2.BulkAuthorizeRequest.ALL_FAILED:
                 break
         return response
