@@ -36,10 +36,13 @@ public:
 
     TFuture<void> Stop() noexcept final;
 
+    TFuture<NProto::TError> UpdateGeneration(ui32 generation) final;
+
     TFuture<TResultOrError<ui64>> ReadPages(
         TVector<TPageRangeView> rangeViews) final;
 
     TFuture<NProto::TError> WriteLogRecord(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) final;
@@ -48,9 +51,12 @@ public:
         ui64 afterLsn,
         ui32 maxRecordCount) final;
 
-    TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) final;
+    TFuture<NProto::TError> AdvanceWatermark(
+        ui32 generation,
+        ui64 lsnLowWatermark) final;
 
     TFuture<NProto::TError> WritePages(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges) final;
 };
 
@@ -70,6 +76,13 @@ TFuture<void> TJournalledDeviceV1::Stop() noexcept
     return MakeFuture();
 }
 
+TFuture<NProto::TError> TJournalledDeviceV1::UpdateGeneration(ui32 generation)
+{
+    Y_UNUSED(generation);
+
+    return MakeFuture<NProto::TError>();
+}
+
 TFuture<TResultOrError<ui64>> TJournalledDeviceV1::ReadPages(
     TVector<TPageRangeView> rangeViews)
 {
@@ -87,10 +100,13 @@ TFuture<TResultOrError<ui64>> TJournalledDeviceV1::ReadPages(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV1::WriteLogRecord(
+    ui32 generation,
     TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
+    Y_UNUSED(generation);
+
     if (lsn <= prevLsn) {
         return MakeFuture(MakeError(
             E_ARGUMENT,
@@ -128,16 +144,22 @@ TFuture<TResultOrError<TJournalTail>> TJournalledDeviceV1::ReadJournalTail(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV1::AdvanceWatermark(
+    ui32 generation,
     ui64 lsnLowWatermark)
 {
+    Y_UNUSED(generation);
+
     LastAckedLsn.store(lsnLowWatermark, std::memory_order_relaxed);
 
     return MakeFuture<NProto::TError>();
 }
 
 TFuture<NProto::TError> TJournalledDeviceV1::WritePages(
+    ui32 generation,
     TVector<TConstPageRangeView> ranges)
 {
+    Y_UNUSED(generation);
+
     return DataStore->WritePages(std::move(ranges))
         .Apply([](const auto& future) { return ExtractResponse(future); });
 }
