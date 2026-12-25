@@ -64,6 +64,29 @@ Y_UNIT_TEST_SUITE(TFreshBlob)
         }
     }
 
+    Y_UNIT_TEST(ShouldGetBlocksDataOfFreshBlob)
+    {
+        const ui32 blockSize = 4096;
+        const auto buffers = GetBuffers(blockSize);
+
+        const auto blobContent = BuildWriteFreshBlocksBlobContent(
+            GetBlockRanges(),
+            GetHolders(buffers),
+            TInstant::MicroSeconds(1234567));
+
+        TString expected;
+        for (const auto& subBuffers: buffers) {
+            for (const auto& buffer: subBuffers) {
+                expected += buffer;
+            }
+        }
+
+        const auto data = GetFreshBlobBlocksData(blobContent);
+        UNIT_ASSERT_VALUES_EQUAL(expected, data);
+        // No copies: the data is a part of the blob.
+        UNIT_ASSERT(data.data() + data.size() == blobContent.end());
+    }
+
     Y_UNIT_TEST(ShouldRestoreZeroedFreshBlocks)
     {
         constexpr ui64 commitId = 1234;
