@@ -13,9 +13,9 @@ class TBufferPool::TChunk
     : public TIntrusiveListItem<TChunk>
 {
 private:
+    std::shared_ptr<void> Storage;
     NVerbs::TMemoryRegionPtr MemoryRegion;
 
-    void* Address;
     ui32 Length;
     ui32 LKey;
     ui32 RKey;
@@ -26,29 +26,19 @@ private:
     size_t FreedBytes = 0;
 
 public:
-    TChunk(NVerbs::TMemoryRegionPtr mr, bool custom)
-        : MemoryRegion(std::move(mr))
-        , Address(MemoryRegion->addr)
-        , Length(MemoryRegion->length)
-        , LKey(MemoryRegion->lkey)
-        , RKey(MemoryRegion->rkey)
-        , Custom(custom)
-    {}
-
-    // just for tests
-    TChunk(void* addr, ui32 length, ui32 key, bool custom)
-        : MemoryRegion(NVerbs::NullPtr)
-        , Address(addr)
+    TChunk(std::shared_ptr<void> storage, ui32 length,
+           NVerbs::TMemoryRegionPtr mr, bool custom)
+        : Storage(std::move(storage))
+        , MemoryRegion(std::move(mr))
         , Length(length)
-        , LKey(key)
-        , RKey(key)
+        , LKey(MemoryRegion ? MemoryRegion->lkey : 0)
+        , RKey(MemoryRegion ? MemoryRegion->rkey : 0)
         , Custom(custom)
     {}
 
-    ~TChunk()
+    std::shared_ptr<void> ShareStorage() const
     {
-        MemoryRegion.reset();
-        free(Address);
+        return Storage;
     }
 
     bool IsCustom() const
@@ -73,7 +63,8 @@ public:
 
         buffer.LKey = LKey;
         buffer.RKey = RKey;
-        buffer.Address = reinterpret_cast<uintptr_t>(Address) + AllocatedBytes;
+        buffer.Address =
+            reinterpret_cast<uintptr_t>(Storage.get()) + AllocatedBytes;
         buffer.Length = allocSize;
 
         AllocatedBytes += allocSize;
@@ -105,6 +96,11 @@ public:
 TPooledBuffer::operator TStringBuf() const
 {
     return {reinterpret_cast<char*>(Address), Length};
+}
+
+std::shared_ptr<void> TPooledBuffer::ShareStorage() const
+{
+    return Chunk->ShareStorage();
 }
 
 ibv_mr* TPooledBuffer::GetMemoryRegion() const
@@ -242,20 +238,15 @@ private:
 
     TChunk* AllocateChunk(size_t chunkSize, bool custom)
     {
-        std::unique_ptr<void, void(*)(void*)> addr {malloc(chunkSize), free};
-        Y_ABORT_UNLESS(addr);
+        std::shared_ptr<void> storage(malloc(chunkSize), free);
+        Y_ABORT_UNLESS(storage);
 
+        NVerbs::TMemoryRegionPtr mr = NVerbs::NullPtr;
         if (ProtectionDomain) {
-            auto mr = Verbs->RegisterMemoryRegion(
-                ProtectionDomain,
-                addr.get(),
-                chunkSize,
-                Flags);
-            auto* chunk = new TChunk(std::move(mr), custom);
-            addr.release();
-            return chunk;
+            mr = Verbs->RegisterMemoryRegion(ProtectionDomain, storage.get(),
+                                             chunkSize, Flags);
         }
-        return new TChunk(addr.release(), chunkSize, 0, custom);
+        return new TChunk(std::move(storage), chunkSize, std::move(mr), custom);
     }
 
     void FreeChunk(TChunk* chunk)
