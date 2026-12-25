@@ -446,6 +446,8 @@ private:
         const NActors::TActorContext& ctx,
         const TStringBuf& requestName);
 
+    TVector<ui32> GetRangesToCompact(ui64 startIndex, ui32 blocksCount) const;
+
     void AddForcedCompaction(
         const NActors::TActorContext& ctx,
         TVector<ui32> rangesToCompact,
@@ -468,9 +470,8 @@ private:
         const NActors::TActorContext& ctx,
         bool throttlingAllowed);
 
-    bool IsCompactRangePending(
-        const TString& operationId,
-        ui32& ranges) const;
+    const TForcedCompactionInfo* FindPendingForcedCompaction(
+        const TString& operationId) const;
 
     NActors::IActorPtr CreateMetadataRebuildUsedBlocksActor(
         NActors::TActorId tablet,

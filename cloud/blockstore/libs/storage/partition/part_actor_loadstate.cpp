@@ -557,6 +557,7 @@ void TPartitionActor::CompleteLoadCompactionMapChunk(
             "%s Compaction map loaded",
             LogTitle.GetWithTime().c_str());
 
+        EnqueueForcedCompaction(ctx);
         EnqueueCompactionIfNeeded(ctx);
         return;
     }

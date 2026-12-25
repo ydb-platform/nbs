@@ -5,6 +5,7 @@ package NCloud.NBlockStore.NPrivateProto;
 import "cloud/blockstore/private/api/protos/blob.proto";
 import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/drain.proto";
+import "cloud/storage/core/protos/error.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos";
 
@@ -109,14 +110,20 @@ message TGetCompactionStatusRequest
 
 message TGetCompactionStatusResponse
 {
-    // Number of processed ranges.
+    // Ranges in acknowledged batches, including empty ranges.
     uint32 Progress = 1;
 
     // Total number of ranges.
     uint32 Total = 2;
 
-    // Compaction status.
+    // True only when all ranges were processed successfully.
     bool IsCompleted = 3;
+
+    // Terminal failure. Check this before IsCompleted and stop polling on error.
+    NCloud.NProto.TError CompactionError = 4;
+
+    // Status lookup error from older servers. New servers use ExecuteAction.Error.
+    NCloud.NProto.TError Error = 5;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

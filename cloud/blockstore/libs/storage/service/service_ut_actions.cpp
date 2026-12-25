@@ -944,6 +944,73 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldDistinguishCompactionFailureFromStatusLookupError)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetBatchCompactionEnabled(false);
+        const auto nodeIdx = SetupTestEnv(env, std::move(config));
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateVolume("vol0", 2 * 1024);
+        const auto sessionId =
+            service.MountVolume("vol0")->Record.GetSessionId();
+        // The first range is empty. Fail the read of the second range.
+        service.WriteBlocks(
+            "vol0",
+            TBlockRange64::WithLength(1024, 1024),
+            sessionId,
+            char(1));
+        using TGetResult = TEvBlobStorage::TEvGetResult;
+        auto observer = env.GetRuntime().AddObserver<TGetResult>(
+            [](TGetResult::TPtr& ev)
+            {
+                auto* msg = ev->Get();
+                if (msg->ResponseSz && msg->Responses[0].Id.Channel() >= 3) {
+                    msg->Status = NKikimrProto::DEADLINE;
+                    msg->ErrorReason = "compaction read deadline";
+                }
+            });
+
+        const auto start = service.ExecuteAction(
+            "compactrange",
+            R"({"DiskId":"vol0","BlocksCount":2048})");
+        NProto::TCompactRangeResponse operation;
+        UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+                        start->Record.GetOutput(),
+                        &operation)
+                        .ok());
+        UNIT_ASSERT(operation.GetOperationId());
+
+        NPrivateProto::TGetCompactionStatusRequest request;
+        request.SetDiskId("vol0");
+        request.SetOperationId(operation.GetOperationId());
+        TString input;
+        google::protobuf::util::MessageToJsonString(request, &input);
+        const auto response =
+            service.ExecuteAction("getcompactionstatus", input);
+        NPrivateProto::TGetCompactionStatusResponse status;
+        UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+                        response->Record.GetOutput(),
+                        &status)
+                        .ok());
+        UNIT_ASSERT(!status.HasError());
+        UNIT_ASSERT(!status.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(1, status.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(2, status.GetTotal());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            status.GetCompactionError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "compaction read deadline",
+            status.GetCompactionError().GetMessage());
+
+        service.SendExecuteActionRequest(
+            "getcompactionstatus",
+            R"({"DiskId":"vol0","OperationId":"unknown"})");
+        const auto missing = service.RecvExecuteActionResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, missing->GetStatus());
+    }
+
     Y_UNIT_TEST(ShouldRebuildMetadataForPartitionVersion1)
     {
         TTestEnv env;

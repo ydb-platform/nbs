@@ -1275,49 +1275,71 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
     Y_UNIT_TEST(ShouldReportFailedForcedCompactionWithPartialProgress)
     {
         auto config = DefaultConfig();
+        config.SetWriteBlobThreshold(1_MB);
         config.SetBatchCompactionEnabled(true);
         config.SetForcedCompactionRangeCountPerRun(2);
-        auto runtime = PrepareTestActorRuntime(config, 5 * 1024);
+        auto runtime = PrepareTestActorRuntime(config, 3 * 1024);
 
         TPartitionClient partition(*runtime);
         partition.WaitReady();
+        for (ui32 i = 0; i < 3; ++i) {
+            partition.WriteBlocks(
+                TBlockRange32::WithLength(i * 1024, 512),
+                i + 1);
+        }
 
-        using TResponse = TEvPartitionPrivate::TEvCompactionResponse;
-        ui32 responses = 0;
-        TResponse::TPtr secondBatch;
-        auto observer = runtime->AddObserver<TResponse>(
-            [&](TResponse::TPtr& ev)
+        // Let the first batch commit and fail the blob read in the short final
+        // batch.
+        ui32 batches = 0;
+        TEvBlobStorage::TEvGetResult::TPtr read;
+        auto observer = runtime->AddObserver(
+            [&](TAutoPtr<IEventHandle>& ev)
             {
-                if (++responses == 2) {
-                    secondBatch = ev.Release();
+                if (ev->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvCompactionRequest)
+                {
+                    ++batches;
+                } else if (
+                    batches == 2 &&
+                    ev->GetTypeRewrite() == TEvBlobStorage::EvGetResult)
+                {
+                    UNIT_ASSERT(!read);
+                    read = IEventHandle::Downcast<TEvBlobStorage::TEvGetResult>(
+                        ev.Release());
                 }
             });
 
         const auto operationId =
-            partition.CompactRange(0, 5 * 1024 - 1)->Record.GetOperationId();
-        UNIT_ASSERT(secondBatch);
+            partition.CompactRange(0, 3 * 1024)->Record.GetOperationId();
+        UNIT_ASSERT(read);
         const auto running = partition.GetCompactionStatus(operationId);
         UNIT_ASSERT(!running->Record.GetIsCompleted());
+        UNIT_ASSERT(!running->Record.HasCompactionError());
         UNIT_ASSERT_VALUES_EQUAL(2, running->Record.GetProgress());
-        UNIT_ASSERT_VALUES_EQUAL(5, running->Record.GetTotal());
+        UNIT_ASSERT_VALUES_EQUAL(3, running->Record.GetTotal());
 
         const auto nextId =
             partition.CompactRange(0, 100)->Record.GetOperationId();
-        runtime->Send(
-            secondBatch->Recipient,
-            secondBatch->Sender,
-            new TResponse(MakeError(E_FAIL, "compaction failed")));
+        read->Get()->Status = NKikimrProto::DEADLINE;
+        read->Get()->ErrorReason = "read deadline exceeded";
+        runtime->Send(read.Release());
+        TDispatchOptions options;
+        options.FinalEvents.emplace_back(
+            TEvPartitionPrivate::EvForcedCompactionCompleted,
+            2);
+        runtime->DispatchEvents(options, 1s);
 
-        partition.SendGetCompactionStatusRequest(operationId);
-        const auto failed = partition.RecvGetCompactionStatusResponse();
-        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, failed->GetStatus());
-        UNIT_ASSERT_VALUES_EQUAL("compaction failed", failed->GetErrorReason());
+        const auto failed = partition.GetCompactionStatus(operationId);
+        const auto& error = failed->Record.GetCompactionError();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL("read deadline exceeded", error.GetMessage());
         UNIT_ASSERT(!failed->Record.GetIsCompleted());
         UNIT_ASSERT_VALUES_EQUAL(2, failed->Record.GetProgress());
-        UNIT_ASSERT_VALUES_EQUAL(5, failed->Record.GetTotal());
+        UNIT_ASSERT_VALUES_EQUAL(3, failed->Record.GetTotal());
 
         const auto next = partition.GetCompactionStatus(nextId);
         UNIT_ASSERT(next->Record.GetIsCompleted());
+        UNIT_ASSERT(!next->Record.HasCompactionError());
         UNIT_ASSERT_VALUES_EQUAL(1, next->Record.GetProgress());
         UNIT_ASSERT_VALUES_EQUAL(1, next->Record.GetTotal());
     }
@@ -1328,45 +1350,140 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         config.SetBatchCompactionEnabled(true);
         config.SetForcedCompactionRangeCountPerRun(2);
         config.SetCompactionRetryTimeout(100);
-        auto runtime = PrepareTestActorRuntime(config, 3 * 1024);
+        auto runtime = PrepareTestActorRuntime(config, 5 * 1024);
 
         TPartitionClient partition(*runtime);
         partition.WaitReady();
 
         using TResponse = TEvPartitionPrivate::TEvCompactionResponse;
-        ui32 responses = 0;
-        TResponse::TPtr firstBatch;
-        auto observer = runtime->AddObserver<TResponse>(
-            [&](TResponse::TPtr& ev)
+        TVector<TVector<ui32>> batches;
+        TResponse::TPtr secondBatch;
+        auto observer = runtime->AddObserver(
+            [&](TAutoPtr<IEventHandle>& ev)
             {
-                if (++responses == 1) {
-                    firstBatch = ev.Release();
+                if (ev->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvCompactionRequest)
+                {
+                    batches.push_back(
+                        ev->Get<TEvPartitionPrivate::TEvCompactionRequest>()
+                            ->RangeBlockIndices);
+                } else if (
+                    ev->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvCompactionResponse &&
+                    (batches.size() == 2 || batches.size() == 3))
+                {
+                    secondBatch =
+                        IEventHandle::Downcast<TResponse>(ev.Release());
                 }
             });
 
         const auto operationId =
-            partition.CompactRange(0, 3 * 1024 - 1)->Record.GetOperationId();
-        UNIT_ASSERT(firstBatch);
-        runtime->EnableScheduleForActor(firstBatch->Recipient);
+            partition.CompactRange(0, 5 * 1024)->Record.GetOperationId();
+        UNIT_ASSERT(secondBatch);
+        runtime->EnableScheduleForActor(secondBatch->Recipient);
         runtime->Send(
-            firstBatch->Recipient,
-            firstBatch->Sender,
+            secondBatch->Recipient,
+            secondBatch->Sender,
             new TResponse(MakeError(E_TRY_AGAIN)));
+        secondBatch.Destroy();
 
-        const auto running = partition.GetCompactionStatus(operationId);
-        UNIT_ASSERT(!running->Record.GetIsCompleted());
-        UNIT_ASSERT_VALUES_EQUAL(0, running->Record.GetProgress());
+        auto checkProgress = [&]
+        {
+            const auto running = partition.GetCompactionStatus(operationId);
+            UNIT_ASSERT(!running->Record.GetIsCompleted());
+            UNIT_ASSERT(!running->Record.HasCompactionError());
+            UNIT_ASSERT_VALUES_EQUAL(2, running->Record.GetProgress());
+        };
+        checkProgress();
 
+        TDispatchOptions options;
+        options.CustomFinalCondition = [&]
+        {
+            return bool(secondBatch);
+        };
+        runtime->DispatchEvents(options, 1s);
+        UNIT_ASSERT(secondBatch);
+        checkProgress();
+        runtime->Send(secondBatch.Release());
+        TDispatchOptions completion;
+        completion.FinalEvents.emplace_back(
+            TEvPartitionPrivate::EvForcedCompactionCompleted);
+        runtime->DispatchEvents(completion, 1s);
+
+        const auto completed = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT(completed->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(5, completed->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(5, completed->Record.GetTotal());
+        const TVector<TVector<ui32>> expected = {
+            {0, 1024},
+            {2048, 3072},
+            {2048, 3072},
+            {4096}};
+        UNIT_ASSERT_VALUES_EQUAL(expected, batches);
+    }
+
+    Y_UNIT_TEST(ShouldClipCompactRangeAtPartitionAndRangeBoundaries)
+    {
+        auto runtime = PrepareTestActorRuntime(DefaultConfig(), 3 * 1024);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        auto check = [&](ui32 start, ui32 count, ui32 expected)
+        {
+            const auto response = partition.CompactRange(start, count);
+            const auto status = partition.GetCompactionStatus(
+                response->Record.GetOperationId());
+            UNIT_ASSERT_VALUES_EQUAL(expected, status->Record.GetTotal());
+            UNIT_ASSERT_VALUES_EQUAL(expected, status->Record.GetProgress());
+            UNIT_ASSERT(status->Record.GetIsCompleted());
+        };
+        check(0, 1024, 1);
+        check(1023, 2, 2);
+        check(1024, 2048, 2);
+        check(2048, Max<ui32>(), 1);
+
+        partition.SendCompactRangeRequest(3072, 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            partition.RecvCompactRangeResponse()->GetStatus());
+        partition.SendCompactRangeRequest(1, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            partition.RecvCompactRangeResponse()->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldStartPendingForcedCompactionAfterLoadingCompactionMap)
+    {
+        auto config = DefaultConfig();
+        config.SetMaxCompactionRangesLoadingPerTx(1);
+        auto runtime = PrepareTestActorRuntime(config);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(TBlockRange32::WithLength(0, 1024));
+
+        using TLoad = TEvPartitionPrivate::TEvLoadCompactionMapChunkRequest;
+        TLoad::TPtr load;
+        {
+            auto observer = runtime->AddObserver<TLoad>(
+                [&](TLoad::TPtr& ev) { load = ev.Release(); });
+            partition.RebootTablet();
+        }
+        UNIT_ASSERT(load);
+        const auto operationId =
+            partition.CompactRange(0, 1024)->Record.GetOperationId();
+        const auto pending = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT(!pending->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(0, pending->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(1, pending->Record.GetTotal());
+
+        runtime->Send(load.Release());
         TDispatchOptions options;
         options.FinalEvents.emplace_back(
             TEvPartitionPrivate::EvForcedCompactionCompleted);
         runtime->DispatchEvents(options, 1s);
-
-        UNIT_ASSERT_VALUES_EQUAL(3, responses);
         const auto completed = partition.GetCompactionStatus(operationId);
         UNIT_ASSERT(completed->Record.GetIsCompleted());
-        UNIT_ASSERT_VALUES_EQUAL(3, completed->Record.GetProgress());
-        UNIT_ASSERT_VALUES_EQUAL(3, completed->Record.GetTotal());
+        UNIT_ASSERT_VALUES_EQUAL(1, completed->Record.GetProgress());
     }
 
     Y_UNIT_TEST(ShouldReturnCompactionStatusForLastCompletedCompaction)

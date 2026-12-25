@@ -26,10 +26,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr TDuration CompactOpHistoryDuration = TDuration::Days(1);
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TForcedCompactionActor final
     : public TActorBootstrapped<TForcedCompactionActor>
 {
@@ -194,35 +190,33 @@ void TPartitionActor::HandleGetCompactionStatus(
     const TEvVolume::TEvGetCompactionStatusRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
-    ui32 progress = 0;
-    ui32 total = 0;
-    bool isCompleted = false;
+    auto response =
+        std::make_unique<TEvVolume::TEvGetCompactionStatusResponse>();
+    auto& record = response->Record;
+    const auto& operationId = ev->Get()->Record.GetOperationId();
+    const auto& running = State->GetForcedCompactionState();
 
-    NProto::TError result;
-
-    const auto& operationId = msg->Record.GetOperationId();
-    const auto& stateRunning = State->GetForcedCompactionState();
-
-    if (operationId == stateRunning.OperationId) {
-        progress = stateRunning.Progress;
-        total = stateRunning.RangesCount;
+    if (running.IsRunning && operationId == running.OperationId) {
+        record.SetProgress(running.Progress);
+        record.SetTotal(running.RangesCount);
     } else if (
         const auto* completed =
             FindForcedCompactionResult(operationId, ctx.Now()))
     {
-        progress = completed->Progress;
-        total = completed->Total;
-        result = completed->Error;
-        isCompleted = !HasError(result);
-    } else if (!IsCompactRangePending(operationId, total)) {
-        result = MakeError(E_NOT_FOUND, "Compact operation not found");
+        record.SetProgress(completed->Progress);
+        record.SetTotal(completed->Total);
+        if (HasError(completed->Error)) {
+            *record.MutableCompactionError() = completed->Error;
+        } else {
+            record.SetIsCompleted(true);
+        }
+    } else if (const auto* pending = FindPendingForcedCompaction(operationId)) {
+        record.SetTotal(pending->RangesToCompact.size());
+    } else {
+        *record.MutableError() =
+            MakeError(E_NOT_FOUND, "Compact operation not found");
     }
 
-    auto response = std::make_unique<TEvVolume::TEvGetCompactionStatusResponse>(result);
-    response->Record.SetProgress(progress);
-    response->Record.SetTotal(total);
-    response->Record.SetIsCompleted(isCompleted);
     NCloud::Send(ctx, ev->Sender, std::move(response), ev->Cookie);
 }
 
@@ -255,6 +249,26 @@ void TPartitionActor::HandleForcedCompactionCompleted(
     EnqueueForcedCompaction(ctx);
 }
 
+TVector<ui32> TPartitionActor::GetRangesToCompact(
+    ui64 startIndex,
+    ui32 blocksCount) const
+{
+    const auto& map = State->GetCompactionMap();
+    if (!startIndex && !blocksCount) {
+        return map.GetNonEmptyRanges();
+    }
+
+    if (!blocksCount || startIndex >= State->GetBlocksCount()) {
+        return {};
+    }
+
+    // Keep the exclusive end in 64 bits, including for the last range.
+    return ::xrange<ui64>(
+        map.GetRangeStart(startIndex),
+        Min(startIndex + blocksCount, State->GetBlocksCount()),
+        map.GetRangeSize());
+}
+
 void TPartitionActor::HandleCompactRange(
     const TEvVolume::TEvCompactRangeRequest::TPtr& ev,
     const TActorContext& ctx)
@@ -277,29 +291,18 @@ void TPartitionActor::HandleCompactRange(
         NCloud::Reply(ctx, requestInfo, std::move(response));
     };
 
-    auto& compactionMap = State->GetCompactionMap();
-
-    TVector<ui32> rangesToCompact;
-    if (msg->Record.GetStartIndex() || msg->Record.GetBlocksCount()) {
-        ui64 startIndex = Min(
-            State->GetBlocksCount(),
-            msg->Record.GetStartIndex());
-
-        ui64 endIndex = Min(
-            State->GetBlocksCount(),
-            msg->Record.GetStartIndex() + msg->Record.GetBlocksCount());
-
-        rangesToCompact = TVector<ui32>(
-            ::xrange(
-                compactionMap.GetRangeStart(startIndex),
-                compactionMap.GetRangeStart(endIndex) + compactionMap.GetRangeSize(),
-                compactionMap.GetRangeSize())
-        );
-    } else {
-        rangesToCompact = compactionMap.GetNonEmptyRanges();
-    }
-
+    auto rangesToCompact = GetRangesToCompact(
+        msg->Record.GetStartIndex(),
+        msg->Record.GetBlocksCount());
     if (!rangesToCompact) {
+        if (msg->Record.GetStartIndex() || msg->Record.GetBlocksCount()) {
+            replyError(
+                ctx,
+                *requestInfo,
+                E_ARGUMENT,
+                "Invalid compaction range");
+            return;
+        }
         replyError(ctx, *requestInfo, S_FALSE, "nothing to compact");
         return;
     }
@@ -331,7 +334,9 @@ void TPartitionActor::AddForcedCompaction(
         i != CompletedForcedCompactionRequests.end();)
     {
         auto prev = i++;
-        if (prev->second.CompleteTs < ctx.Now() - CompactOpHistoryDuration) {
+        if (prev->second.CompleteTs <
+            ctx.Now() - ForcedCompactionHistoryDuration)
+        {
             CompletedForcedCompactionRequests.erase(prev);
         }
     }
@@ -392,7 +397,7 @@ TPartitionActor::FindForcedCompactionResult(
         return nullptr;
     }
 
-    if (it->second.CompleteTs < now - CompactOpHistoryDuration) {
+    if (it->second.CompleteTs < now - ForcedCompactionHistoryDuration) {
         CompletedForcedCompactionRequests.erase(it);
         return nullptr;
     }
@@ -400,17 +405,15 @@ TPartitionActor::FindForcedCompactionResult(
     return &it->second;
 }
 
-bool TPartitionActor::IsCompactRangePending(
-        const TString& operationId,
-        ui32& ranges) const
+const TPartitionActor::TForcedCompactionInfo*
+TPartitionActor::FindPendingForcedCompaction(const TString& operationId) const
 {
     for (const auto& r : PendingForcedCompactionRequests) {
         if (r.OperationId == operationId) {
-            ranges = r.RangesToCompact.size();
-            return true;
+            return &r;
         }
     }
-    return false;
+    return nullptr;
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

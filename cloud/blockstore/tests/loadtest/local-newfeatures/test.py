@@ -574,6 +574,11 @@ def wait_compaction(
     while time.time() < deadline:
         retry_count += 1
         status = get_compaction_status(client, disk_id, operation_id)
+        error = status.get("Error") or status.get("CompactionError")
+        if error:
+            raise AssertionError(
+                f"Compaction of disk {disk_id} (operation {operation_id}) failed: {error}"
+            )
         if status.get("IsCompleted"):
             return status
         time.sleep(poll_interval_sec)
