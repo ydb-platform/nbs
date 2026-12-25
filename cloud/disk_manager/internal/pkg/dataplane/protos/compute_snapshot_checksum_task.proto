@@ -8,6 +8,9 @@ option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg
 
 message ComputeSnapshotChecksumRequest {
     string SnapshotId = 1;
+    // The snapshot is read from the destination storage of the snapshot
+    // migration if set, from the main storage otherwise.
+    bool UseMigrationDstStorage = 2;
 }
 
 message ComputeSnapshotChecksumResponse {

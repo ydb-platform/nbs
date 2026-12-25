@@ -13,6 +13,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -24,8 +25,11 @@ type computeSnapshotChecksumTask struct {
 	config            *config.DataplaneConfig
 	performanceConfig *performance_config.PerformanceConfig
 	storage           storage.Storage
-	request           *protos.ComputeSnapshotChecksumRequest
-	state             *protos.ComputeSnapshotChecksumTaskState
+	// Destination storage of the snapshot migration, nil if the migration is
+	// not configured.
+	migrationDstStorage storage.Storage
+	request             *protos.ComputeSnapshotChecksumRequest
+	state               *protos.ComputeSnapshotChecksumTaskState
 }
 
 func (t *computeSnapshotChecksumTask) Save() ([]byte, error) {
@@ -52,7 +56,12 @@ func (t *computeSnapshotChecksumTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	snapshotMeta, err := t.storage.CheckSnapshotReady(
+	snapshotStorage, err := t.getStorage()
+	if err != nil {
+		return err
+	}
+
+	snapshotMeta, err := snapshotStorage.CheckSnapshotReady(
 		ctx,
 		t.request.SnapshotId,
 	)
@@ -63,7 +72,10 @@ func (t *computeSnapshotChecksumTask) Run(
 	// It is not saved: a ready snapshot does not change.
 	chunkCount := snapshotMeta.ChunkCount
 
-	source := snapshot.NewSnapshotSource(t.request.SnapshotId, t.storage)
+	source := snapshot.NewSnapshotSource(
+		t.request.SnapshotId,
+		snapshotStorage,
+	)
 	defer source.Close(ctx)
 
 	err = t.setEstimate(ctx, execCtx, source)
@@ -94,7 +106,7 @@ func (t *computeSnapshotChecksumTask) Run(
 		// Chunks before the milestone are already covered by Checksum.
 		common.Milestone{ChunkIndex: t.state.MilestoneChunkIndex},
 		func(ctx context.Context, milestone common.Milestone) error {
-			_, err := t.storage.CheckSnapshotReady(
+			_, err := snapshotStorage.CheckSnapshotReady(
 				ctx,
 				t.request.SnapshotId,
 			)
@@ -144,6 +156,21 @@ func (t *computeSnapshotChecksumTask) GetResponse() proto.Message {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Returns the storage the snapshot should be read from.
+func (t *computeSnapshotChecksumTask) getStorage() (storage.Storage, error) {
+	if !t.request.UseMigrationDstStorage {
+		return t.storage, nil
+	}
+
+	if t.migrationDstStorage == nil {
+		return nil, errors.NewNonRetriableErrorf(
+			"migration destination storage is not configured",
+		)
+	}
+
+	return t.migrationDstStorage, nil
+}
 
 func (t *computeSnapshotChecksumTask) setEstimate(
 	ctx context.Context,

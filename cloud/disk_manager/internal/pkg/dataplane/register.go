@@ -101,6 +101,7 @@ func RegisterForExecution(
 		err = taskRegistry.RegisterForExecution("dataplane.MigrateSnapshotTask", func() tasks.Task {
 			return &migrateSnapshotTask{
 				config:     config,
+				scheduler:  taskScheduler,
 				srcStorage: storage,
 				dstStorage: migrationDstStorage,
 				useS3:      useS3InMigration,
@@ -140,9 +141,10 @@ func RegisterForExecution(
 		"dataplane.ComputeSnapshotChecksum",
 		func() tasks.Task {
 			return &computeSnapshotChecksumTask{
-				config:            config,
-				performanceConfig: performanceConfig,
-				storage:           storage,
+				config:              config,
+				performanceConfig:   performanceConfig,
+				storage:             storage,
+				migrationDstStorage: migrationDstStorage,
 			}
 		},
 	)

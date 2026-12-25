@@ -11,6 +11,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -18,6 +20,7 @@ import (
 
 type migrateSnapshotTask struct {
 	config     *config.DataplaneConfig
+	scheduler  tasks.Scheduler
 	srcStorage storage.Storage
 	dstStorage storage.Storage
 	useS3      bool
@@ -86,6 +89,49 @@ func (t *migrateSnapshotTask) migrate(
 	if err != nil {
 		return err
 	}
+
+	// A ready snapshot does not change, so the checksum it has before the
+	// migration is the one its copy should have after it.
+	srcChecksum, err := t.computeChecksum(
+		ctx,
+		execCtx,
+		false, // useDstStorage
+	)
+	if err != nil {
+		return err
+	}
+
+	err = t.copySnapshot(ctx, execCtx, srcMeta)
+	if err != nil {
+		return err
+	}
+
+	dstChecksum, err := t.computeChecksum(
+		ctx,
+		execCtx,
+		true, // useDstStorage
+	)
+	if err != nil {
+		return err
+	}
+
+	if srcChecksum != dstChecksum {
+		return errors.NewNonRetriableErrorf(
+			"checksum mismatch for snapshot %v: source %v, destination %v",
+			t.request.SrcSnapshotId,
+			srcChecksum,
+			dstChecksum,
+		)
+	}
+
+	return nil
+}
+
+func (t *migrateSnapshotTask) copySnapshot(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	srcMeta storage.SnapshotMeta,
+) error {
 
 	t.state.ChunkCount = srcMeta.ChunkCount
 
@@ -221,6 +267,48 @@ func (t *migrateSnapshotTask) transfer(
 			return t.saveProgress(ctx, execCtx)
 		},
 	)
+}
+
+// Schedules the task that computes the checksum of the snapshot in the source
+// storage or in the destination one and waits for it.
+func (t *migrateSnapshotTask) computeChecksum(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	useDstStorage bool,
+) (uint32, error) {
+
+	idempotencyKey := execCtx.GetTaskID() + "_src_checksum"
+	if useDstStorage {
+		idempotencyKey = execCtx.GetTaskID() + "_dst_checksum"
+	}
+
+	taskID, err := t.scheduler.ScheduleTask(
+		headers.SetIncomingIdempotencyKey(ctx, idempotencyKey),
+		"dataplane.ComputeSnapshotChecksum",
+		"",
+		&protos.ComputeSnapshotChecksumRequest{
+			SnapshotId:             t.request.SrcSnapshotId,
+			UseMigrationDstStorage: useDstStorage,
+		},
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	response, err := t.scheduler.WaitTask(ctx, execCtx, taskID)
+	if err != nil {
+		return 0, err
+	}
+
+	typedResponse, ok := response.(*protos.ComputeSnapshotChecksumResponse)
+	if !ok {
+		return 0, errors.NewNonRetriableErrorf(
+			"invalid dataplane.ComputeSnapshotChecksum response type %T",
+			response,
+		)
+	}
+
+	return typedResponse.Checksum, nil
 }
 
 func (t *migrateSnapshotTask) Cancel(
