@@ -24,4 +24,7 @@ message ClientConfig {
     // up the whole budget without a retry. Zero timeout uses the existing
     // client defaults.
     optional string FilestoreControlRequestsTimeout = 8 [default = "0s"];
+    // Contains zone IDs only, not cell IDs. An empty list means all zones
+    // are supported.
+    repeated string SupportedZones = 9;
 }

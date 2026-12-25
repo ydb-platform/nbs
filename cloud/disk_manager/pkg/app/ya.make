@@ -8,6 +8,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    controlplane_test.go
     export_test.go
 )
 
