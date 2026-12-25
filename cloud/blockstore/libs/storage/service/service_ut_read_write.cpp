@@ -407,14 +407,6 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
                     }
                 }
 
-                // Converted requests must go straight to the pipe.
-                if (volumeClient &&
-                    event->GetRecipientRewrite() == volumeClient)
-                {
-                    UNIT_ASSERT(type != TEvService::EvWriteBlocksRequest);
-                    UNIT_ASSERT(type != TEvService::EvReadBlocksRequest);
-                }
-
                 if (volume && event->GetRecipientRewrite() == volume) {
                     switch (type) {
                         case TEvService::EvWriteBlocksLocalRequest:
@@ -606,39 +598,6 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
         UNIT_ASSERT_VALUES_EQUAL(2, requests.size());
         UNIT_ASSERT(requests[0] == TEvService::EvReadBlocksLocalRequest);
         UNIT_ASSERT(requests[1] == TEvService::EvReadBlocksRequest);
-    }
-
-    Y_UNIT_TEST(ShouldRejectLocalRequestsWithoutBlockSizeBeforeConversion)
-    {
-        TTestEnv env(1, 2);
-        auto& runtime = env.GetRuntime();
-        TServiceClient owner(runtime, SetupTestEnv(env));
-        StartVolumeLocally(owner);
-        TServiceClient service(runtime, SetupTestEnv(env));
-
-        TActorId volumeClient;
-        auto observer = ObserveVolumeClient(runtime, volumeClient);
-        const auto sessionId = MountRemoteWriter(service);
-        UNIT_ASSERT(volumeClient);
-
-        // Bypass the service which normally supplies the volume's block size.
-        TGuardedBuffer buffer(GetBlockContent('A'));
-        auto read = service.CreateReadBlocksLocalRequest(
-            DefaultDiskId, 0, buffer.GetGuardedSgList(), sessionId);
-        read->Record.ClearBlockSize();
-        service.SendRequest(volumeClient, std::move(read));
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_ARGUMENT, service.RecvReadBlocksLocalResponse()->GetStatus());
-
-        auto write = std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
-        service.PrepareRequestHeaders(*write);
-        write->Record.SetDiskId(DefaultDiskId);
-        write->Record.SetSessionId(sessionId);
-        write->Record.BlocksCount = 1;
-        write->Record.Sglist = buffer.GetGuardedSgList();
-        service.SendRequest(volumeClient, std::move(write));
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_ARGUMENT, service.RecvWriteBlocksLocalResponse()->GetStatus());
     }
 
     Y_UNIT_TEST(ShouldRejectLocalRequestsWithMismatchedBufferSize)
@@ -931,7 +890,7 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
                 }
 
                 // Keep both requests in flight. Killing the real pipe client
-                // must cancel both converters through the volume client.
+                // must complete both converters through the volume client.
                 if (!pipeClient) {
                     pipeClient = event->GetRecipientRewrite();
                     volumeClient = event->Sender;
@@ -983,8 +942,10 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
         runtime.SetObserverFunc(
             [&](TAutoPtr<IEventHandle>& event)
             {
-                if (event->GetTypeRewrite() == NKikimr::TEvTabletPipe::EvSend &&
-                    event->Type == TEvService::EvReadBlocksRequest)
+                // The converter sends its request to the volume client and
+                // tracks nondelivery itself.
+                if (!intercepted &&
+                    event->GetTypeRewrite() == TEvService::EvReadBlocksRequest)
                 {
                     intercepted = true;
                     SendUndeliverableRequest<TEvService::TEvReadBlocksRequest>(

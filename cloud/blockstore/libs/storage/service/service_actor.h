@@ -501,24 +501,15 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TVolumePipeRequest
-{
-    NActors::TActorId VolumeClient;
-    NActors::TActorId PipeClient;
-    ui64 RequestId;
-
-    void Send(
-        const NActors::TActorContext& ctx,
-        NActors::IEventBasePtr request) const;
-};
-
 NActors::IActorPtr CreateReadBlocksRemoteActor(
     TEvService::TEvReadBlocksLocalRequest::TPtr request,
-    TVolumePipeRequest pipeRequest);
+    ui64 blockSize,
+    NActors::TActorId volumeClient);
 
 NActors::IActorPtr CreateWriteBlocksRemoteActor(
     TEvService::TEvWriteBlocksLocalRequest::TPtr request,
-    TVolumePipeRequest pipeRequest);
+    ui64 blockSize,
+    NActors::TActorId volumeClient);
 
 NActors::IActorPtr CreateVolumeSessionActor(
     TVolumeInfoPtr volumeInfo,

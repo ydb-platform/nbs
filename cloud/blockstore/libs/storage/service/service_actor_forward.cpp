@@ -218,8 +218,8 @@ void TServiceActor::ForwardRequest(
 
     if constexpr (IsLocalMethod<TMethod>) {
         if (!volume->VolumeClientActor) {
-            // A local request carries a process-local SgList. It cannot be
-            // forwarded through VolumeProxy without checking the pipe first.
+            // A local request carries a process-local SgList. Only the
+            // volume client knows whether its pipe can pass it as is.
             replyError(ctx, ev, E_REJECTED, "Volume client is not available");
             return;
         }
