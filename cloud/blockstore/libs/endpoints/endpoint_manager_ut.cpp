@@ -204,6 +204,8 @@ struct TTestDevice final
 {
     TString Path;
     NProto::TError StopError;
+    NProto::TError StartResult;
+    TVector<ui64> Sizes;
 
     explicit TTestDevice(TString path)
         : Path(std::move(path))
@@ -211,7 +213,7 @@ struct TTestDevice final
 
     TFuture<NProto::TError> Start() override
     {
-        return MakeFuture(NProto::TError());
+        return MakeFuture(StartResult);
     }
 
     TFuture<NProto::TError> Stop(bool) override
@@ -219,8 +221,9 @@ struct TTestDevice final
         return MakeFuture(StopError);
     }
 
-    TFuture<NProto::TError> Resize(ui64) override
+    TFuture<NProto::TError> Resize(ui64 bytes) override
     {
+        Sizes.push_back(bytes);
         return MakeFuture(NProto::TError());
     }
 
@@ -1650,10 +1653,21 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
 
         TBootstrap bootstrap;
         TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
-        bootstrap.Service = CreateTestService(mountedVolumes);
+        auto service = CreateTestService(mountedVolumes);
+        service->MountVolumeHandler =
+            [mount = service->MountVolumeHandler](auto request)
+        {
+            auto response = mount(std::move(request)).GetValue();
+            response.MutableVolume()->SetBlocksCount(1024);
+            return MakeFuture(response);
+        };
+        bootstrap.Service = service;
         bootstrap.EndpointListeners = {
             {NProto::IPC_NBD, std::make_shared<TTestEndpointListener>()}};
         auto factory = std::make_shared<TTestDeviceFactory>();
+        auto device = std::make_shared<TTestDevice>(rawPath);
+        device->StartResult = MakeError(S_ALREADY);
+        factory->Device = device;
         bootstrap.NbdDeviceFactory = NBD::CreateMappedDeviceFactory(
             bootstrap.Logging->CreateLog("BLOCKSTORE_NBD"),
             bootstrap.Executor,
@@ -1707,6 +1721,10 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(
             TVector<TString>({rawPath, rawPath}),
             factory->Devices);
+        // Recovery must not resize.
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<ui64>({1024 * DefaultBlockSize}),
+            device->Sizes);
     }
 
     Y_UNIT_TEST(ShouldKeepEndpointOnStopFailure)

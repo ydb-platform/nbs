@@ -46,9 +46,8 @@ struct IDeviceFactory
 {
     virtual ~IDeviceFactory() = default;
 
-    // blockCount and blockSize can be simply passed to the kernel, can be
-    // dropped or can be used to validate export info upon connection
-    // establishment
+    // existing device will be resized to blockCount * blockSize, zero will keep
+    // the old size
     virtual IDevicePtr Create(
         const TNetworkAddress& connectAddress,
         TString devicePath,

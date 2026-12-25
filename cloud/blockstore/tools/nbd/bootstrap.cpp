@@ -324,14 +324,14 @@ void TBootstrap::Start()
             NbdDevice = deviceFactory->Create(
                 listenAddress,
                 std::move(devicePath),
-                0,  // blockCount
-                0); // blockSize
+                BlocksCount,
+                BlockSize);
         } else {
             NbdDevice = deviceFactory->CreateFree(
                 listenAddress,
                 TString(DEVICE_PREFIX),
-                0,  // blockCount
-                0); // blockSize
+                BlocksCount,
+                BlockSize);
         }
         auto status = NbdDevice->Start().GetValueSync();
         if (HasError(status)) {
@@ -512,6 +512,8 @@ void TBootstrap::StartNbdServer(TNetworkAddress listenAddress)
     const auto& volume = mountResponse.GetVolume();
     options.BlockSize = volume.GetBlockSize();
     options.BlocksCount = volume.GetBlocksCount();
+    BlocksCount = volume.GetBlocksCount();
+    BlockSize = volume.GetBlockSize();
     options.CheckpointId = Options->CheckpointId;
 
     auto handlerFactory = CreateServerHandlerFactory(
@@ -574,7 +576,11 @@ void TBootstrap::StartNbdEndpoint()
     auto future = ClientEndpoint->StartEndpoint(
         std::move(ctx),
         std::move(request));
-    CheckError(future.GetValue(WaitTimeout));
+    const auto& response = future.GetValue(WaitTimeout);
+    CheckError(response);
+
+    BlocksCount = response.GetVolume().GetBlocksCount();
+    BlockSize = response.GetVolume().GetBlockSize();
 }
 
 void TBootstrap::StopNbdEndpoint()

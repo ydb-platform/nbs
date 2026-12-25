@@ -77,6 +77,7 @@ private:
     const TString NbdDevicePrefix;
     const TString MappedDevicePrefix;
     const bool TemporaryServer;
+    const ui64 DeviceSize;
 
     TFuture<NProto::TError> StartResult;
     bool Stopped = false;
@@ -90,7 +91,8 @@ public:
         IDevicePtr nbdDevice,
         TString nbdDevicePrefix,
         TString mappedDevicePrefix,
-        bool temporaryServer)
+        bool temporaryServer,
+        ui64 deviceSize)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
@@ -99,6 +101,7 @@ public:
         , NbdDevicePrefix(std::move(nbdDevicePrefix))
         , MappedDevicePrefix(std::move(mappedDevicePrefix))
         , TemporaryServer(temporaryServer)
+        , DeviceSize(deviceSize)
     {}
 
     TFuture<NProto::TError> Start() override
@@ -158,7 +161,7 @@ private:
         });
     }
 
-    // Create can fail after changing the mapping. Remove it before
+    // Start can fail after changing the mapping. Remove it before
     // disconnecting a new NBD device. Preserve both, if device was reused.
     NProto::TError CleanupFailedStart(
         const TString& mappedPath,
@@ -166,8 +169,8 @@ private:
         NProto::TError error)
     {
         STORAGE_ERROR(
-            "Failed to create mapping " << mappedPath << ": "
-                                        << FormatError(error));
+            "Failed to start mapped device " << mappedPath << ": "
+                                             << FormatError(error));
         STORAGE_INFO("Clean up mapped device " << mappedPath);
         const auto cleanup = DoStop(deleteDevice);
         if (HasError(cleanup)) {
@@ -202,10 +205,25 @@ private:
             return nbdStart;
         }
         STORAGE_INFO("Start mapped device " << mappedPath);
+        const bool needsResize = (nbdStart.GetCode() == S_ALREADY) && DeviceSize;
         auto error = WaitFor(MappingQueue->Execute(
             mappedPath,
-            [self = shared_from_this(), path, mappedPath] {
-                return self->Mapper->Create(path, mappedPath);
+            [=, self = shared_from_this()] {
+                auto created = self->Mapper->Create(path, mappedPath);
+                if (!needsResize) {
+                    return created;
+                }
+                return created.Apply([=](const auto& future) {
+                    const NProto::TError& error = future.GetValue();
+                    if (HasError(error)) {
+                        return MakeFuture(error);
+                    }
+                    return Execute(
+                        self->Executor,
+                        [self] {
+                            return self->DoResize(self->DeviceSize);
+                        });
+                });
             }));
         if (HasError(error)) {
             const auto removeDevice = nbdStart.GetCode() != S_ALREADY;
@@ -374,11 +392,13 @@ public:
                 blockSize);
         }
         const auto suffix = devicePath.substr(MappedDevicePrefix.size());
+        // An existing device must only be resized while the mapping is
+        // suspended, so the backing device gets no size.
         auto device = NbdFactory->Create(
             address,
             NbdDevicePrefix + suffix,
-            blockCount,
-            blockSize);
+            0,  // blockCount
+            0); // blockSize
         return std::make_shared<TMappedDevice>(
             Log,
             Executor,
@@ -387,7 +407,8 @@ public:
             std::move(device),
             NbdDevicePrefix,
             MappedDevicePrefix,
-            TemporaryServer);
+            TemporaryServer,
+            blockCount * blockSize);
     }
 
     IDevicePtr CreateFree(
@@ -412,7 +433,8 @@ public:
             std::move(device),
             std::move(devicePrefix),
             MappedDevicePrefix,
-            TemporaryServer);
+            TemporaryServer,
+            blockCount * blockSize);
     }
 };
 
