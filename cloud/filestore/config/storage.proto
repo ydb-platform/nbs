@@ -1084,9 +1084,9 @@ message TStorageConfig
     //   request.
     optional bool LazyShardSessionsEnabled = 578;
 
-    // Max number of in-flight requests of the shard sessions sync. A shard
-    // which is being synced has one such request, so it's the number of shards
-    // which are synced at a time: when a shard is done, the next one is
+    // Max number of in-flight requests of the shard sessions sync to the
+    // shards. At most this many shards are synced at a time, and each of them
+    // has at most one request in flight: when a shard is done, the next one is
     // started. 0 - no limit. Used with LazyShardSessionsEnabled.
     optional uint32 MaxSyncShardSessionsRequestsInFlight = 579;
 

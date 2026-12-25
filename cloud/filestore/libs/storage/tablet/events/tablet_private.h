@@ -251,17 +251,20 @@ struct TEvIndexTabletPrivate
     };
 
     //
-    // PrepareSyncShardSessions
+    // PrepareSyncShardSessions: SyncShardSessionsRequests[i] is for the shard
+    // of DescribeSessionsResponses[i]
     //
 
     struct TPrepareSyncShardSessionsRequest
     {
-        NProtoPrivate::TDescribeSessionsResponse DescribeSessionsResponse;
+        TVector<NProtoPrivate::TDescribeSessionsResponse>
+            DescribeSessionsResponses;
     };
 
     struct TPrepareSyncShardSessionsResponse
     {
-        NProtoPrivate::TSyncShardSessionsRequest SyncShardSessionsRequest;
+        TVector<NProtoPrivate::TSyncShardSessionsRequest>
+            SyncShardSessionsRequests;
     };
 
     //
