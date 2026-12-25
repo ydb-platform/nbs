@@ -1,8 +1,12 @@
 #include "mapped_device.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
+
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/vector.h>
@@ -24,6 +28,7 @@ struct TTestDevice final
     TFuture<NProto::TError> StartResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> StopResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> ResizeResult = MakeFuture(NProto::TError());
+    TPromise<void> ResizeCalled = NewPromise<void>();
 
     explicit TTestDevice(TVector<TString>& events)
         : Events(events)
@@ -44,6 +49,7 @@ struct TTestDevice final
     TFuture<NProto::TError> Resize(ui64 bytes) override
     {
         Events.push_back(TStringBuilder() << "nbd-resize:" << bytes);
+        ResizeCalled.TrySetValue();
         return ResizeResult;
     }
 
@@ -89,7 +95,12 @@ struct TTestMapper final
     TString MappedPath;
     TFuture<NProto::TError> CreateResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> RemoveResult = MakeFuture(NProto::TError());
+    TFuture<NProto::TError> SuspendResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> ResizeResult = MakeFuture(NProto::TError());
+    TFuture<NProto::TError> ResumeResult = MakeFuture(NProto::TError());
+    TPromise<void> SuspendCalled = NewPromise<void>();
+    TPromise<void> ResizeCalled = NewPromise<void>();
+    TPromise<void> ResumeCalled = NewPromise<void>();
 
     explicit TTestMapper(TVector<TString>& events)
         : Events(events)
@@ -111,12 +122,33 @@ struct TTestMapper final
         return RemoveResult;
     }
 
+    TFuture<NProto::TError> Suspend(
+        const TString&,
+        const TString& mappedPath) override
+    {
+        MappedPath = mappedPath;
+        Events.push_back("dm-suspend:" + mappedPath);
+        SuspendCalled.TrySetValue();
+        return SuspendResult;
+    }
+
+    TFuture<NProto::TError> Resume(
+        const TString&,
+        const TString& mappedPath) override
+    {
+        MappedPath = mappedPath;
+        Events.push_back("dm-resume:" + mappedPath);
+        ResumeCalled.TrySetValue();
+        return ResumeResult;
+    }
+
     TFuture<NProto::TError>
     Resize(const TString& path, const TString& mappedPath, ui64 bytes) override
     {
         MappedPath = mappedPath;
         Events.push_back(
             TStringBuilder() << "dm-resize:" << path << ":" << bytes);
+        ResizeCalled.TrySetValue();
         return ResizeResult;
     }
 };
@@ -392,25 +424,81 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
     {
         TFixture f;
         auto device = f.Start();
-        f.Nbd->ResizeResult = MakeFuture(MakeError(E_ARGUMENT));
-        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, GetCode(device->Resize(8192)));
-        f.CheckEvents({"nbd-resize:8192"});
+        auto suspended = NewPromise<NProto::TError>();
+        auto backingResized = NewPromise<NProto::TError>();
+        auto mappingResized = NewPromise<NProto::TError>();
+        auto resumed = NewPromise<NProto::TError>();
+        f.Mapper->SuspendResult = suspended.GetFuture();
+        f.Nbd->ResizeResult = backingResized.GetFuture();
+        f.Mapper->ResizeResult = mappingResized.GetFuture();
+        f.Mapper->ResumeResult = resumed.GetFuture();
 
-        f.Events.clear();
-        f.Nbd->ResizeResult = MakeFuture(NProto::TError());
-        auto resized = NewPromise<NProto::TError>();
-        f.Mapper->ResizeResult = resized.GetFuture();
         auto result = device->Resize(8192);
+        f.Mapper->SuspendCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents({"dm-suspend:/dev/dm-nbd7"});
         UNIT_ASSERT(!result.IsReady());
-        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
-        UNIT_ASSERT_VALUES_EQUAL("/dev/dm-nbd7", f.Mapper->MappedPath);
-        resized.SetValue(MakeError(E_FAIL));
-        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(result));
 
-        f.Events.clear();
-        f.Mapper->ResizeResult = MakeFuture(NProto::TError());
-        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Resize(8192)));
-        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+        suspended.SetValue({});
+        f.Nbd->ResizeCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents({"dm-suspend:/dev/dm-nbd7", "nbd-resize:8192"});
+
+        backingResized.SetValue({});
+        f.Mapper->ResizeCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192"});
+
+        mappingResized.SetValue({});
+        f.Mapper->ResumeCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192",
+             "dm-resume:/dev/dm-nbd7"});
+        UNIT_ASSERT(!result.IsReady());
+        resumed.SetValue({});
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(result));
+    }
+
+    Y_UNIT_TEST(ShouldHandleResizeFailures)
+    {
+        for (ui32 failedStage: {0, 1, 2, 3}) {
+            NMonitoring::TDynamicCountersPtr counters =
+                new NMonitoring::TDynamicCounters();
+            InitCriticalEventsCounter(counters);
+            auto resumeErrors = counters->GetCounter(
+                GetCriticalEventForMappedDeviceResumeError(),
+                true);
+
+            TFixture f;
+            auto device = f.Start();
+            TFuture<NProto::TError>* stages[] = {
+                &f.Mapper->SuspendResult,
+                &f.Nbd->ResizeResult,
+                &f.Mapper->ResizeResult,
+                &f.Mapper->ResumeResult};
+            *stages[failedStage] = MakeFuture(MakeError(E_FAIL));
+
+            UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(device->Resize(8192)));
+            UNIT_ASSERT_VALUES_EQUAL(
+                failedStage == 3 ? 1 : 0,
+                resumeErrors->Val());
+            if (failedStage == 0) {
+                f.CheckEvents({"dm-suspend:/dev/dm-nbd7"});
+            } else if (failedStage == 1) {
+                f.CheckEvents(
+                    {"dm-suspend:/dev/dm-nbd7",
+                     "nbd-resize:8192",
+                     "dm-resume:/dev/dm-nbd7"});
+            } else {
+                f.CheckEvents(
+                    {"dm-suspend:/dev/dm-nbd7",
+                     "nbd-resize:8192",
+                     "dm-resize:/dev/nbd7:8192",
+                     "dm-resume:/dev/dm-nbd7"});
+            }
+        }
     }
 
     Y_UNIT_TEST(ShouldSerializeMappingDuringReconnect)
@@ -428,7 +516,11 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto resized = NewPromise<NProto::TError>();
         f.Mapper->ResizeResult = resized.GetFuture();
         auto resize = device->Resize(8192);
-        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+        f.Mapper->ResizeCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192"});
 
         auto queuedResize = device->Resize(16384);
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
@@ -439,9 +531,9 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             4096);
         auto started = replacement->Start();
         f.CheckEvents(
-            {"nbd-resize:8192",
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
              "dm-resize:/dev/nbd7:8192",
-             "nbd-resize:16384",
              "nbd-stop",
              "nbd-start"});
         UNIT_ASSERT(!queuedResize.IsReady());
@@ -453,11 +545,56 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(queuedResize));
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(started));
         f.CheckEvents(
-            {"nbd-resize:8192",
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
              "dm-resize:/dev/nbd7:8192",
-             "nbd-resize:16384",
              "nbd-stop",
              "nbd-start",
+             "dm-resume:/dev/dm-nbd7",
+             "dm-create:/dev/nbd7"});
+    }
+
+    Y_UNIT_TEST(ShouldReconnectWhileSuspendIsBlocked)
+    {
+        TFixture f;
+        auto factory = f.Factory(true);
+        auto device = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Start()));
+        f.Events.clear();
+
+        auto suspended = NewPromise<NProto::TError>();
+        f.Mapper->SuspendResult = suspended.GetFuture();
+        auto resize = device->Resize(8192);
+        f.Mapper->SuspendCalled.GetFuture().GetValue(TDuration::Seconds(5));
+
+        // Suspend waits for in-flight I/O, which can't complete until the
+        // replacement reconnects the backing device.
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
+        auto replacement = factory->Create(
+            TNetworkAddress("localhost", 1234),
+            "/dev/dm-nbd7",
+            1024,
+            4096);
+        auto started = replacement->Start();
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-stop",
+             "nbd-start"});
+        UNIT_ASSERT(!resize.IsReady());
+        UNIT_ASSERT(!started.IsReady());
+
+        suspended.SetValue({});
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(resize));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(started));
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-stop",
+             "nbd-start",
+             "dm-resume:/dev/dm-nbd7",
              "dm-create:/dev/nbd7"});
     }
 
@@ -476,22 +613,31 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto resized = NewPromise<NProto::TError>();
         f.Nbd->ResizeResult = resized.GetFuture();
         auto resize = device->Resize(8192);
-        f.CheckEvents({"nbd-resize:8192"});
+        f.Nbd->ResizeCalled.GetFuture().GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(false)));
-
         auto replacement = factory->Create(
             TNetworkAddress("localhost", 1234),
             "/dev/dm-nbd7",
             1024,
             4096);
-        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(replacement->Start()));
+        auto started = replacement->Start();
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
+             "nbd-stop",
+             "nbd-start"});
+        UNIT_ASSERT(!started.IsReady());
+
         resized.SetValue({});
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(resize));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(started));
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, GetCode(device->Resize(16384)));
         f.CheckEvents(
-            {"nbd-resize:8192",
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
              "nbd-stop",
              "nbd-start",
+             "dm-resume:/dev/dm-nbd7",
              "dm-create:/dev/nbd7"});
     }
 
@@ -510,7 +656,11 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto resized = NewPromise<NProto::TError>();
         f.Mapper->ResizeResult = resized.GetFuture();
         auto resize = device->Resize(8192);
-        f.CheckEvents({"nbd-resize:8192", "dm-resize:/dev/nbd7:8192"});
+        f.Mapper->ResizeCalled.GetFuture().GetValue(TDuration::Seconds(5));
+        f.CheckEvents(
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
+             "dm-resize:/dev/nbd7:8192"});
         auto stopped = device->Stop(true);
 
         auto nbd = std::make_shared<TTestDevice>(f.Events);
@@ -524,7 +674,8 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(other->Start()));
         UNIT_ASSERT(!stopped.IsReady());
         f.CheckEvents(
-            {"nbd-resize:8192",
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
              "dm-resize:/dev/nbd7:8192",
              "nbd-start",
              "dm-create:/dev/nbd8"});
@@ -533,10 +684,12 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(resize));
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(stopped));
         f.CheckEvents(
-            {"nbd-resize:8192",
+            {"dm-suspend:/dev/dm-nbd7",
+             "nbd-resize:8192",
              "dm-resize:/dev/nbd7:8192",
              "nbd-start",
              "dm-create:/dev/nbd8",
+             "dm-resume:/dev/dm-nbd7",
              "dm-remove:/dev/dm-nbd7",
              "nbd-delete"});
     }

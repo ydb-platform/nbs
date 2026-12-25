@@ -1,5 +1,7 @@
 #include "mapped_device.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
@@ -122,7 +124,13 @@ public:
         return Execute(
             Executor,
             [self = shared_from_this(), bytes] {
-                return self->DoResize(bytes);
+                return self->MappingQueue->Execute(
+                    self->GetPath(),
+                    [self, bytes] {
+                        return Execute(self->Executor, [self, bytes] {
+                            return self->DoResize(bytes);
+                        });
+                    });
             });
     }
 
@@ -215,7 +223,17 @@ private:
         STORAGE_INFO(
             "Stop backing device " << path
                                    << ": delete_device=" << deleteDevice);
-        return WaitFor(NbdDevice->Stop(deleteDevice));
+        if (!deleteDevice) {
+            // Don't wait for pending mapping operations: suspend may be blocked
+            // on I/O that can only complete once the replacement device
+            // reconnects, and that happens after we stop this one.
+            return WaitFor(NbdDevice->Stop(false));
+        }
+        return WaitFor(MappingQueue->Execute(
+            mappedPath,
+            [self = shared_from_this()] {
+                return self->NbdDevice->Stop(true);
+            }));
     }
 
     NProto::TError DoResize(ui64 bytes)
@@ -224,29 +242,51 @@ private:
             return MakeError(E_REJECTED, "Mapped device is stopped");
         }
         const auto path = NbdDevice->GetPath();
-        STORAGE_INFO(
-            "Resize backing device " << path << " to " << bytes << " bytes");
-        const auto error = WaitFor(NbdDevice->Resize(bytes));
-        if (Stopped) {
-            return MakeError(E_REJECTED, "Mapped device is stopped");
-        }
+        const auto mappedPath = GetPath();
+        STORAGE_INFO("Suspend mapped device " << mappedPath);
+        auto error = WaitFor(Mapper->Suspend(path, mappedPath));
         if (HasError(error)) {
             return error;
         }
-        const auto mappedPath = GetPath();
-        return WaitFor(MappingQueue->Execute(
-            mappedPath,
-            [self = shared_from_this(), path, mappedPath, bytes] {
-                if (self->Stopped) {
-                    return MakeFuture(
-                        MakeError(E_REJECTED, "Mapped device is stopped"));
-                }
-                auto& Log = self->Log;
-                STORAGE_INFO(
-                    "Resize mapped device " << mappedPath << " to " << bytes
-                                            << " bytes");
-                return self->Mapper->Resize(path, mappedPath, bytes);
-            }));
+
+        error = SafeExecute<NProto::TError>([&] {
+            if (Stopped) {
+                return MakeError(E_REJECTED, "Mapped device is stopped");
+            }
+            STORAGE_INFO(
+                "Resize backing device " << path << " to " << bytes << " bytes");
+            const auto error = WaitFor(NbdDevice->Resize(bytes));
+            if (Stopped) {
+                return MakeError(E_REJECTED, "Mapped device is stopped");
+            }
+            if (HasError(error)) {
+                return error;
+            }
+            STORAGE_INFO(
+                "Resize mapped device " << mappedPath << " to " << bytes
+                                        << " bytes");
+            return WaitFor(Mapper->Resize(path, mappedPath, bytes));
+        });
+
+        // Always attempt to resume, even if resize fails or concurrent
+        // Stop(false) causes it to be rejected.
+        STORAGE_INFO("Resume mapped device " << mappedPath);
+        const auto resumeError = SafeExecute<NProto::TError>([&] {
+            return WaitFor(Mapper->Resume(path, mappedPath));
+        });
+        if (HasError(resumeError)) {
+            ReportMappedDeviceResumeError(
+                TStringBuilder() << "Failed to resume mapped device "
+                                 << mappedPath << ": "
+                                 << FormatError(resumeError));
+            if (!HasError(error)) {
+                return resumeError;
+            }
+            error.SetMessage(
+                TStringBuilder() << error.GetMessage() << "; resume failed: "
+                                 << FormatError(resumeError));
+        }
+        return error;
     }
 };
 

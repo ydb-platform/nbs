@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <cstring>
 #include <optional>
+#include <utility>
 
 namespace NCloud::NDeviceMapper {
 
@@ -119,6 +120,24 @@ public:
     {
         return Execute([=, self = shared_from_this()] {
             self->DoRemove(mappedPath);
+        });
+    }
+
+    TFuture<NProto::TError> Suspend(
+        const TString& path,
+        const TString& mappedPath) override
+    {
+        return Execute([=, self = shared_from_this()] {
+            self->DoSuspend(path, mappedPath);
+        });
+    }
+
+    TFuture<NProto::TError> Resume(
+        const TString& path,
+        const TString& mappedPath) override
+    {
+        return Execute([=, self = shared_from_this()] {
+            self->DoResume(path, mappedPath);
         });
     }
 
@@ -294,7 +313,24 @@ private:
         return target.length * SECTOR_SIZE;
     }
 
-    void ReconcileTable(TFileHandle& control, const TDeviceInfo& info, ui32 flags)
+    void SetSuspended(
+        TFileHandle& control,
+        const TDeviceInfo& info,
+        bool suspended)
+    {
+        auto request = MakeRequest({}, info.Uuid);
+        request.Header().flags = DM_SKIP_LOCKFS_FLAG;
+        if (suspended) {
+            request.Header().flags |= DM_SUSPEND_FLAG;
+        }
+        Submit(control, request, DM_DEV_SUSPEND);
+    }
+
+    void ReconcileTable(
+        TFileHandle& control,
+        const TDeviceInfo& info,
+        ui32 flags,
+        bool resume)
     {
         const auto currentSize =
             flags & DM_ACTIVE_PRESENT_FLAG ? GetTableSize(control, info) : 0;
@@ -329,10 +365,9 @@ private:
         request.Header().target_count = 1;
         Submit(control, request, DM_TABLE_LOAD);
 
-        // Activate the table without freezing the filesystem.
-        auto resume = MakeRequest({}, info.Uuid);
-        resume.Header().flags = DM_SKIP_LOCKFS_FLAG;
-        Submit(control, resume, DM_DEV_SUSPEND);
+        if (resume) {
+            SetSuspended(control, info, false);
+        }
     }
 
     TMapping GetMapping(TFileHandle& control, const TDeviceInfo& info)
@@ -363,7 +398,7 @@ private:
 
         // Capture exceptions so we can clean up if necessary.
         auto error = SafeExecute<NProto::TError>([&] {
-            ReconcileTable(control, info, mapping.Flags);
+            ReconcileTable(control, info, mapping.Flags, true);
             CreateNode(info, mapping.Device);
             return NProto::TError();
         });
@@ -409,6 +444,39 @@ private:
         }
     }
 
+    std::pair<TFileHandle, TDeviceInfo> OpenMapping(
+        const TString& path,
+        const TString& mappedPath)
+    {
+        auto info = GetDeviceInfo(path, mappedPath);
+        TFileHandle control(ControlPath, OpenExisting | RdWr);
+        if (!control.IsOpen()) {
+            THROW_SYSTEM_ERROR("Cannot open " << ControlPath);
+        }
+        const auto status = GetStatus(control, info);
+        if (!status || !(status->flags & DM_ACTIVE_PRESENT_FLAG)) {
+            THROW_SERVICE_ERROR(
+                E_INVALID_STATE,
+                "Mapping " << info.Name << " has no active table");
+        }
+        GetTableSize(control, info);
+        return {std::move(control), std::move(info)};
+    }
+
+    void DoSuspend(const TString& path, const TString& mappedPath)
+    {
+        STORAGE_INFO("Suspend mapping " << mappedPath);
+        auto [control, info] = OpenMapping(path, mappedPath);
+        SetSuspended(control, info, true);
+    }
+
+    void DoResume(const TString& path, const TString& mappedPath)
+    {
+        STORAGE_INFO("Resume mapping " << mappedPath);
+        auto [control, info] = OpenMapping(path, mappedPath);
+        SetSuspended(control, info, false);
+    }
+
     void DoResize(const TString& path, const TString& mappedPath, ui64 bytes)
     {
         STORAGE_INFO(
@@ -430,7 +498,12 @@ private:
                 E_INVALID_STATE,
                 "Mapping " << info.Name << " is missing");
         }
-        ReconcileTable(control, info, status->flags);
+        if (!(status->flags & DM_SUSPEND_FLAG)) {
+            THROW_SERVICE_ERROR(
+                E_INVALID_STATE,
+                "Mapping " << info.Name << " is not suspended");
+        }
+        ReconcileTable(control, info, status->flags, false);
     }
 };
 
