@@ -496,7 +496,8 @@ void InitTestActorRuntime(
             0,   // partitionIndex
             1,   // siblingCount
             VolumeActorId,
-            0   // volumeTabletId
+            0,   // volumeTabletId
+            false   // tidyUpPartitionMode
         );
         return tablet.release();
     };

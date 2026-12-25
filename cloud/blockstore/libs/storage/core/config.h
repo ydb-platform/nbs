@@ -209,6 +209,8 @@ public:
     NProto::ECompactionType GetHDDCompactionType() const;
     bool GetV1GarbageCompactionEnabled() const;
     bool GetIgnoringZeroedCompactionEnabled() const;
+    bool GetAllowTidyUpPartitionMode() const;
+    bool GetUseFullCompactionInTidyUpMode() const;
     ui32 GetCompactionGarbageThreshold() const;
     ui32 GetCompactionGarbageBlobLimit() const;
     ui32 GetCompactionGarbageBlockLimit() const;
@@ -303,6 +305,7 @@ public:
     ui32 GetSSDMaxBlobsPerRange() const;
     ui32 GetSSDV2MaxBlobsPerRange() const;
     ui32 GetSSDMaxBlobsPerUnit() const;
+    ui32 GetSSDMaxBlobsPerRangeInTidyUpMode() const;
 
     ui32 GetAllocationUnitHDD() const;
     ui32 GetHDDUnitReadBandwidth() const;
@@ -320,6 +323,7 @@ public:
     ui32 GetHDDMaxBlobsPerRange() const;
     ui32 GetHDDV2MaxBlobsPerRange() const;
     ui32 GetHDDMaxBlobsPerUnit() const;
+    ui32 GetHDDMaxBlobsPerRangeInTidyUpMode() const;
 
     ui32 GetAllocationUnitNonReplicatedSSD() const;
     ui32 GetNonReplicatedSSDUnitReadBandwidth() const;

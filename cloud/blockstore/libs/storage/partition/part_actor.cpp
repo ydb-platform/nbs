@@ -64,9 +64,12 @@ TPartitionActor::TPartitionActor(
     ui32 partitionIndex,
     ui32 siblingCount,
     const TActorId& volumeActorId,
-    ui64 volumeTabletId)
+    ui64 volumeTabletId,
+    bool tidyUpPartitionMode)
     : TActor(&TThis::StateBoot)
     , TTabletBase(owner, std::move(storage), &TransactionTimeTracker)
+    , TidyUpState(
+          tidyUpPartitionMode ? ETidyUpState::Running : ETidyUpState::Off)
     , Config(std::move(config))
     , PartitionConfig(std::move(partitionConfig))
     , FreshBlocksWriterEnabled(
@@ -178,6 +181,14 @@ void TPartitionActor::Activate(const TActorContext& ctx)
 {
     BecomeAux(ctx, STATE_WORK);
 
+    if (TidyUpState == ETidyUpState::Running) {
+        LOG_INFO(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Tidy-up partition mode enabled",
+            LogTitle.GetWithTime().c_str());
+    }
+
     // allow pipes to connect
     SignalTabletActive(ctx);
 
@@ -194,6 +205,7 @@ void TPartitionActor::Activate(const TActorContext& ctx)
     EnqueueAddConfirmedBlobsIfNeeded(ctx);
 
     State->FinishLoadState();
+    ProcessTidyUp(ctx);
 
     ctx.Schedule(
         Config->GetResourceMetricsUpdateInterval(),
@@ -715,6 +727,77 @@ void TPartitionActor::SendBackpressureReport(const TActorContext& ctx) const
         ));
 }
 
+bool TPartitionActor::ShouldUseTidyUpThresholds() const
+{
+    return TidyUpState != ETidyUpState::Off &&
+           Config->GetAllowTidyUpPartitionMode() &&
+           State->GetCheckpoints().IsEmpty();
+}
+
+void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
+{
+    if (TidyUpState != ETidyUpState::Running || CurrentState != STATE_WORK) {
+        return;
+    }
+
+    if (!State->GetStartupGcExecuted()) {
+        return;
+    }
+
+    if (!State->GetCheckpoints().IsEmpty()) {
+        LOG_WARN(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Skip tidy-up because a checkpoint with data exists",
+            LogTitle.GetWithTime().c_str());
+    } else {
+        EnqueueFlushIfNeeded(ctx);
+        EnqueueTrimFreshLogIfNeeded(ctx);
+        EnqueueCompactionIfNeeded(ctx);
+        EnqueueCleanupIfNeeded(ctx);
+        EnqueueCollectGarbageIfNeeded(ctx);
+
+        if (!TidyUpReadiness.AllReady()) {
+            return;
+        }
+    }
+
+    TidyUpState = ETidyUpState::Completed;
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Send tidy-up completed", LogTitle.GetWithTime().c_str());
+    NCloud::Send(
+        ctx,
+        LauncherID(),
+        std::make_unique<TEvPartition::TEvTidyUpCompleted>(TabletID()));
+}
+
+void TPartitionActor::ReportNothingToFlush()
+{
+    TidyUpReadiness.Flush = true;
+}
+
+void TPartitionActor::ReportNothingToTrimFreshLog()
+{
+    TidyUpReadiness.TrimFreshLog = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCompact()
+{
+    TidyUpReadiness.Compaction = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCleanup()
+{
+    TidyUpReadiness.Cleanup = TidyUpReadiness.Compaction;
+}
+
+void TPartitionActor::ReportNoGarbageToCollect()
+{
+    TidyUpReadiness.CollectGarbage = TidyUpReadiness.Cleanup;
+}
+
 void TPartitionActor::SendGarbageCollectorCompleted(
     const TActorContext& ctx) const
 {
@@ -761,6 +844,7 @@ void TPartitionActor::HandleUpdateCounters(
 
     UpdateCounters(ctx);
     ScheduleCountersUpdate(ctx);
+    ProcessTidyUp(ctx);
 
     if (CurrentState == STATE_WORK && GetFreshBlobAgeFlushThreshold()) {
         EnqueueFlushIfNeeded(ctx);

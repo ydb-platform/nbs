@@ -427,6 +427,10 @@ struct TCumulativeDiskCounters
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
         ECounterExpirationPolicy::Permanent};
+    TCounter CompactionByTidyUp{
+        EPublishingPolicy::Repl,
+        TCumulativeCounter::ECounterType::Generic,
+        ECounterExpirationPolicy::Permanent};
     TCounter CompactionByGarbageBlocksPerRange{
         EPublishingPolicy::Repl,
         TCumulativeCounter::ECounterType::Generic,
@@ -505,6 +509,7 @@ struct TCumulativeDiskCounters
         MakeMeta<&TCumulativeDiskCounters::CompactionByReadStats>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerRange>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByBlobCountPerDisk>(),
+        MakeMeta<&TCumulativeDiskCounters::CompactionByTidyUp>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByGarbageBlocksPerRange>(),
         MakeMeta<&TCumulativeDiskCounters::CompactionByGarbageBlocksPerDisk>(),
         MakeMeta<

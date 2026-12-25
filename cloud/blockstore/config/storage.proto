@@ -1918,4 +1918,14 @@ message TStorageServiceConfig
     // and rotmirror. A missing or invalid erasure for any channel
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
+
+    // Allows partitions to enter tidy-up mode.
+    optional bool AllowTidyUpPartitionMode = 584 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Maximum blob count per compaction range during tidy-up.
+    optional uint32 SSDMaxBlobsPerRangeInTidyUpMode = 585 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 HDDMaxBlobsPerRangeInTidyUpMode = 586 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Disables incremental compaction during tidy-up.
+    optional bool UseFullCompactionInTidyUpMode = 587 [(NMarkers.AllowRuntimeUpdate) = true];
 }

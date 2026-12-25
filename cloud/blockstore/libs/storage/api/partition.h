@@ -145,6 +145,15 @@ struct TEvPartition
         {}
     };
 
+    struct TTidyUpCompleted
+    {
+        const ui64 TabletId;
+
+        explicit TTidyUpCompleted(ui64 tabletId)
+            : TabletId(tabletId)
+        {}
+    };
+
     //
     // Events declaration
     //
@@ -177,6 +186,8 @@ struct TEvPartition
 
         EvReleaseRange = EvBegin + 15,
 
+        EvTidyUpCompleted = EvBegin + 16,
+
         EvEnd
     };
 
@@ -191,6 +202,9 @@ struct TEvPartition
         TBackpressureReport,
         EvBackpressureReport
     >;
+
+    using TEvTidyUpCompleted =
+        TRequestEvent<TTidyUpCompleted, EvTidyUpCompleted>;
 
     using TEvGarbageCollectorCompleted = TRequestEvent<
         TGarbageCollectorCompleted,

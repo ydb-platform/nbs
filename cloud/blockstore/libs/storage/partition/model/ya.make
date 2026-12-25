@@ -13,6 +13,7 @@ SRCS(
     cleanup_queue.cpp
     compaction_map_load_state.cpp
     compaction_stats_tracker.cpp
+    compaction_thresholds.cpp
     flush_blocks_visitor.cpp
     garbage_queue.cpp
     mixed_blocks_filter.cpp
