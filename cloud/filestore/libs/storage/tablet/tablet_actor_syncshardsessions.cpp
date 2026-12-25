@@ -220,18 +220,23 @@ void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
 
     auto* msg = ev->Get();
 
-    LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
-        "%s[%s] sessions described: %lu (error %s)",
-        LogTag.c_str(),
-        ShardIds[shardIdx].c_str(),
-        msg->Record.SessionsSize(),
-        FormatError(msg->GetError()).c_str());
-
     if (HasError(msg->GetError())) {
+        LOG_ERROR(ctx, TFileStoreComponents::TABLET_WORKER,
+            "%s[%s] failed to describe sessions: %s",
+            LogTag.c_str(),
+            ShardIds[shardIdx].c_str(),
+            FormatError(msg->GetError()).c_str());
+
         Error = msg->GetError();
         FinishShard(ctx, shardIdx);
         return;
     }
+
+    LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
+        "%s[%s] sessions described: %lu",
+        LogTag.c_str(),
+        ShardIds[shardIdx].c_str(),
+        msg->Record.SessionsSize());
 
     shard->Step = EStep::PrepareSyncShardSessions;
 

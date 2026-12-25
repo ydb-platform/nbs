@@ -102,13 +102,15 @@ struct TShardSessionRequests
     // they are sent, e.g. "DescribeSessions <shard id>"
     TVector<TString> SyncRequests;
 
-    // A request passes the filter on each hop of its way to the shard: it's
-    // recorded once.
-    void AddSyncRequest(TStringBuf name, const TString& fsId)
+    // A request passes the filter on each hop of its way to the shard. It's
+    // recorded on the first one, which is to the tablet proxy.
+    void AddSyncRequest(
+        const IEventHandle& event,
+        TStringBuf name,
+        const TString& fsId)
     {
-        TString request = TStringBuilder() << name << " " << fsId;
-        if (SyncRequests.empty() || SyncRequests.back() != request) {
-            SyncRequests.push_back(std::move(request));
+        if (event.Recipient == MakeIndexTabletProxyServiceId()) {
+            SyncRequests.push_back(TStringBuilder() << name << " " << fsId);
         }
     }
 
@@ -129,6 +131,7 @@ struct TShardSessionRequests
             case TEvIndexTablet::EvDescribeSessionsRequest: {
                 using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
                 AddSyncRequest(
+                    *event,
                     "DescribeSessions",
                     event->Get<TRequest>()->Record.GetFileSystemId());
                 break;
@@ -139,7 +142,7 @@ struct TShardSessionRequests
                 const auto& fsId =
                     event->Get<TRequest>()->Record.GetFileSystemId();
                 ShardsWithSyncShardSessions.insert(fsId);
-                AddSyncRequest("SyncShardSessions", fsId);
+                AddSyncRequest(*event, "SyncShardSessions", fsId);
                 break;
             }
         }
@@ -484,6 +487,184 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
     {
         DoShouldNotWaitForShardWhichDoesNotRespondInTime(
             TEvIndexTablet::EvSyncShardSessionsRequest);
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreResponseOfShardWhichComesAfterTimeout)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+        // the shards are synced one at a time
+        config.SetMaxSyncShardSessionsRequestsInFlight(1);
+        config.SetSyncShardSessionsRequestTimeout(
+            TDuration::Seconds(1).MilliSeconds());
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        // both shards lose the session: the sync should create it in each
+        DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
+        DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers);
+
+        // The filter delays DescribeSessions of the sync to the shards, so
+        // that the sync gets the response of shard 1 while it syncs shard 2.
+        bool shard1RequestHeld = false;
+        TAutoPtr<IEventHandle> shard1Request;
+        // the sync actor and the cookie of its request to shard 1
+        TActorId sync;
+        ui64 shard1Cookie = 0;
+        TAutoPtr<IEventHandle> shard2Request;
+        bool shard1Responded = false;
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                const auto type = event->GetTypeRewrite();
+
+                if (type == TEvIndexTablet::EvDescribeSessionsRequest
+                        && event->Recipient == MakeIndexTabletProxyServiceId())
+                {
+                    using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+                    const auto& fsId =
+                        event->Get<TRequest>()->Record.GetFileSystemId();
+
+                    if (fsId == fsConfig.Shard1Id && !shard1RequestHeld) {
+                        // shard 1 doesn't get its request, and the sync gives
+                        // up on it in 1s
+                        shard1RequestHeld = true;
+                        sync = event->Sender;
+                        shard1Cookie = event->Cookie;
+                        shard1Request = event.Release();
+                        return true;
+                    }
+
+                    if (fsId == fsConfig.Shard2Id && shard1Request) {
+                        // The sync has given up on shard 1 and goes on with
+                        // shard 2. Shard 1 gets its request now, and shard 2
+                        // gets its one when shard 1 responds.
+                        shard2Request = event.Release();
+                        runtime.Send(shard1Request.Release(), nodeIdx);
+                        return true;
+                    }
+                }
+
+                // The response to the request of the sync to shard 1. It's
+                // not the E_TIMEOUT one, which the sync sends to itself.
+                const bool shard1Response =
+                    type == TEvIndexTablet::EvDescribeSessionsResponse
+                    && event->Recipient == sync
+                    && event->Cookie == shard1Cookie
+                    && event->Sender != sync;
+                if (shard1Response && shard2Request) {
+                    shard1Responded = true;
+                    runtime.Send(shard2Request.Release(), nodeIdx);
+                }
+
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        {
+            const auto error =
+                TrySyncSessions(env, nodeIdx, fsInfo.MainTabletId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_TIMEOUT,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT(shard1Responded);
+
+        // Shard 1 has described no sessions, but the sync has ignored its
+        // response: SyncShardSessions is sent only to shard 2.
+        UNIT_ASSERT_VALUES_EQUAL(
+            TSet<TString>{fsConfig.Shard2Id},
+            requests.ShardsWithSyncShardSessions);
+
+        UNIT_ASSERT(!DescribeSessionsById(service, fsConfig.Shard1Id)
+            .contains(headers.SessionId));
+        UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
+            .contains(headers.SessionId));
+    }
+
+    Y_UNIT_TEST(ShouldNotHoldUpShardsBecauseOfSlowShard)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+        // the default MaxSyncShardSessionsRequestsInFlight: both shards are
+        // synced at the same time
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        // both shards lose the session: the sync should create it in each
+        DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
+        DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers);
+
+        // shard 1 is slow: the filter holds DescribeSessions of the sync to it
+        bool shard1RequestHeld = false;
+        TAutoPtr<IEventHandle> shard1Request;
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+
+                if (!shard1RequestHeld
+                        && event->GetTypeRewrite()
+                            == TEvIndexTablet::EvDescribeSessionsRequest
+                        && event->Recipient == MakeIndexTabletProxyServiceId())
+                {
+                    using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+                    const auto& fsId =
+                        event->Get<TRequest>()->Record.GetFileSystemId();
+                    if (fsId == fsConfig.Shard1Id) {
+                        shard1Request = event.Release();
+                        shard1RequestHeld = true;
+                        return true;
+                    }
+                }
+
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        TIndexTabletClient mainTablet(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.MainTabletId,
+            {}, // config
+            false // updateConfig
+        );
+
+        using TRequest = TEvIndexTabletPrivate::TEvSyncSessionsRequest;
+        mainTablet.SendRequest(std::make_unique<TRequest>());
+
+        // SyncShardSessions is sent to shard 2 while shard 1 hasn't got even
+        // DescribeSessions
+        env.GetRuntime().DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&] () {
+                    return requests.ShardsWithSyncShardSessions.contains(
+                        fsConfig.Shard2Id);
+                }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(requests.ShardsWithSyncShardSessions.contains(
+            fsConfig.Shard2Id));
+        UNIT_ASSERT(shard1Request);
+
+        // shard 1 gets its request, and the sync completes
+        env.GetRuntime().Send(shard1Request.Release(), nodeIdx);
+
+        using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
+        const auto response = mainTablet.RecvResponse<TResponse>();
+        UNIT_ASSERT_C(
+            !HasError(response->GetError()),
+            FormatError(response->GetError()));
+
+        UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard1Id)
+            .contains(headers.SessionId));
+        UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
+            .contains(headers.SessionId));
     }
 }
 
