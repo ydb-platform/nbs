@@ -1,0 +1,54 @@
+syntax = "proto2";
+
+package NCloud.NBlockStore.NProto;
+
+option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/config";
+
+import "cloud/storage/core/protos/media.proto";
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Latency SLI configuration
+//
+
+message TLatencySli
+{
+    // Tracked operations
+    enum EOperation
+    {
+        READ = 0;
+        WRITE = 1;
+    }
+
+    // Limit in microseconds for request sizes in [StartBytes, EndBytes).
+    message TRange
+    {
+        optional uint64 StartBytes = 1;
+        optional uint64 EndBytes = 2;
+        optional uint64 ThresholdUs = 3;
+    }
+
+    // Configuration for a single operation (of a single media kind).
+    message TOperationThresholds
+    {
+        optional EOperation Operation = 1;
+        repeated TRange Ranges = 2;
+    }
+
+    // Configuration for a single media kind.
+    // Ranges from Thresholds entries with the same Operation are combined.
+    message TMediaThresholds
+    {
+        optional NCloud.NProto.EStorageMediaKind MediaKind = 1;
+        repeated TOperationThresholds Thresholds = 2;
+    }
+}
+
+// Configuration for all media kinds.
+// Thresholds from Media entries with the same MediaKind are combined.
+message TLatencySliConfig
+{
+    optional bool Enabled = 1;
+    repeated TLatencySli.TMediaThresholds Media = 2;
+}
