@@ -1067,6 +1067,107 @@ TEST(TRdmaClientTest, ShouldCancelRequests)
     ASSERT_EQ(aborted->Val(), 2);
 }
 
+TEST(TRdmaClientTest, ShouldKeepRequestBuffersAfterReconnect)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+
+    client->Start();
+    Y_DEFER {
+        client->Stop();
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        PostSend<TRequestMessage>(testContext, qp, wr);
+    };
+
+    struct TResponse
+    {
+        TClientRequestPtr Request;
+        ui32 Status = 0;
+    };
+
+    // keeps the request, as a handler which passes the response on does
+    struct THandler final: IClientRequestHandler
+    {
+        NThreading::TPromise<TResponse> Result =
+            NThreading::NewPromise<TResponse>();
+
+        void HandleResponse(
+            TClientRequestPtr req,
+            ui32 status,
+            size_t responseBytes) override
+        {
+            Y_UNUSED(responseBytes);
+            Result.SetValue(TResponse{std::move(req), status});
+        }
+    };
+
+    const size_t bytes = 1024;
+    const TString content(bytes, 'r');
+
+    auto fill = [&](TClientRequest& request)
+    {
+        memset(const_cast<char*>(request.RequestBuffer.data()), 'q', bytes);
+        memset(const_cast<char*>(request.ResponseBuffer.data()), 'r', bytes);
+    };
+
+    // a response which is still in use when the endpoint reconnects
+    auto heldHandler = std::make_shared<THandler>();
+    {
+        auto request =
+            endpoint->AllocateRequest(heldHandler, nullptr, bytes, bytes);
+        ASSERT_FALSE(HasError(request));
+        fill(*request.GetResult());
+        endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+        RespondToRequest(testContext);
+    }
+    auto held = heldHandler->Result.GetFuture().ExtractValue(5s);
+    ASSERT_EQ(static_cast<ui32>(RDMA_PROTO_OK), held.Status);
+
+    // a request which is filled and sent only after the endpoint reconnects
+    auto staleHandler = std::make_shared<THandler>();
+    auto stale = endpoint->AllocateRequest(staleHandler, nullptr, bytes, bytes);
+    ASSERT_FALSE(HasError(stale));
+
+    // the buffer pools are rebuilt when the receive queue is filled again
+    const auto posted = AtomicGet(testContext->PostRecvCounter);
+    Disconnect(testContext);
+    const auto deadline = TInstant::Now() + 10s;
+    while (AtomicGet(testContext->PostRecvCounter) <
+               posted + clientConfig->QueueSize &&
+           TInstant::Now() < deadline)
+    {
+        SpinLockPause();
+    }
+    ASSERT_GE(
+        AtomicGet(testContext->PostRecvCounter),
+        posted + clientConfig->QueueSize);
+
+    ASSERT_EQ(content, held.Request->ResponseBuffer.Head(bytes));
+
+    fill(*stale.GetResult());
+    endpoint->SendRequest(
+        stale.ExtractResult(),
+        MakeIntrusive<TCallContextBase>(0u));
+    auto response = staleHandler->Result.GetFuture().ExtractValue(5s);
+    ASSERT_EQ(static_cast<ui32>(RDMA_PROTO_FAIL), response.Status);
+}
+
 TEST(TRdmaClientTest, ShouldReconnect)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();

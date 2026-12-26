@@ -42,6 +42,10 @@ public:
 
         ibv_mr* GetMemoryRegion() const;
 
+        // Keep the storage alive across pool teardown without retaining the MR.
+        // The buffer must still be returned to its pool before normal reuse.
+        std::shared_ptr<void> ShareStorage() const;
+
         explicit operator TStringBuf() const;
     };
 
