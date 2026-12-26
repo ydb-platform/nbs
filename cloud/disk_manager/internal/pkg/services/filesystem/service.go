@@ -507,6 +507,92 @@ func (s *service) DeleteQuota(
 	)
 }
 
+func toQuota(quota nfs.Quota) *disk_manager.Quota {
+	return &disk_manager.Quota{
+		QuotaId:   quota.Name,
+		MaxBytes:  quota.MaxBytes,
+		MaxNodes:  quota.MaxNodes,
+		UsedBytes: quota.UsedBytes,
+		UsedNodes: quota.UsedNodes,
+	}
+}
+
+func (s *service) listQuotas(
+	ctx context.Context,
+	filesystemID *disk_manager.FilesystemId,
+) ([]nfs.Quota, error) {
+
+	if filesystemID == nil ||
+		len(filesystemID.ZoneId) == 0 ||
+		len(filesystemID.FilesystemId) == 0 {
+
+		return nil, common.NewInvalidArgumentError(
+			"invalid filesystem id: %v",
+			filesystemID,
+		)
+	}
+
+	zoneID, err := s.getZoneIDForExistingFilesystem(ctx, filesystemID)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := s.factory.NewClient(ctx, zoneID)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+
+	return client.ListQuotas(ctx, filesystemID.FilesystemId)
+}
+
+func (s *service) GetQuota(
+	ctx context.Context,
+	req *disk_manager.GetQuotaRequest,
+) (*disk_manager.Quota, error) {
+
+	if len(req.QuotaId) == 0 {
+		return nil, common.NewInvalidArgumentError(
+			"quota id is empty, req=%v",
+			req,
+		)
+	}
+
+	quotas, err := s.listQuotas(ctx, req.FilesystemId)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, quota := range quotas {
+		if quota.Name == req.QuotaId {
+			return toQuota(quota), nil
+		}
+	}
+
+	return nil, common.NewInvalidArgumentError(
+		"no such quota: %v",
+		req,
+	)
+}
+
+func (s *service) ListQuotas(
+	ctx context.Context,
+	req *disk_manager.ListQuotasRequest,
+) (*disk_manager.ListQuotasResponse, error) {
+
+	quotas, err := s.listQuotas(ctx, req.FilesystemId)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &disk_manager.ListQuotasResponse{}
+	for _, quota := range quotas {
+		response.Quotas = append(response.Quotas, toQuota(quota))
+	}
+
+	return response, nil
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewService(

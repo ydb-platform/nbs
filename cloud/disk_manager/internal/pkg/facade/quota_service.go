@@ -71,10 +71,7 @@ func (s *quotaService) Get(
 	req *disk_manager.GetQuotaRequest,
 ) (*disk_manager.Quota, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.Get is not implemented yet",
-	)
+	return s.service.GetQuota(ctx, req)
 }
 
 func (s *quotaService) List(
@@ -82,10 +79,7 @@ func (s *quotaService) List(
 	req *disk_manager.ListQuotasRequest,
 ) (*disk_manager.ListQuotasResponse, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.List is not implemented yet",
-	)
+	return s.service.ListQuotas(ctx, req)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
