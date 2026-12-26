@@ -4330,7 +4330,11 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
 
     void DoThrottlerTestWhenTabletRestarts(bool sysTabletRestart)
     {
-        TThrottledVolumeTestEnv env(5);
+        constexpr auto MaxThrottlerDelay = TDuration::Seconds(2);
+        TThrottledVolumeTestEnv env(
+            5,
+            NCloud::NProto::STORAGE_MEDIA_HYBRID,
+            MaxThrottlerDelay);
         auto& runtime = env.Runtime;
         auto& volume = *env.Volume;
 
@@ -4343,7 +4347,11 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
 
         const auto fiveBlocks = TBlockRange64::WithLength(0, 5);
 
-        volume.SendReadBlocksRequest(fiveBlocks, clientInfo.GetClientId());
+        auto request = volume.CreateReadBlocksRequest(
+            fiveBlocks,
+            clientInfo.GetClientId());
+        auto callContext = request->CallContext;
+        volume.SendToPipe(std::move(request));
         TEST_NO_RESPONSE(runtime, ReadBlocks);
 
         if (sysTabletRestart) {
@@ -4352,6 +4360,18 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             volume.RebootTablet();
         }
         TEST_QUICK_RESPONSE(runtime, ReadBlocks, E_REJECTED);
+
+        volume.WaitReady();
+        volume.AddClient(clientInfo);
+        runtime->AdvanceCurrentTime(MaxThrottlerDelay);
+
+        auto retry = volume.CreateReadBlocksRequest(
+            fiveBlocks,
+            clientInfo.GetClientId());
+        retry->CallContext = callContext;
+        volume.SendToPipe(std::move(retry));
+        TEST_NO_RESPONSE(runtime, ReadBlocks);
+        TEST_RESPONSE(volume, ReadBlocks, S_OK, WaitTimeout);
     }
 
     Y_UNIT_TEST(ShouldThrottleSomeOpsSSD)
@@ -5016,22 +5036,100 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         );
         volume.AddClient(clientInfo);
 
-        const auto threeBlocks =
-            TBlockRange64::WithLength(0, 3);   // delay = 2s, budget = 1s,
-        // the resulting delay should be exactly 1s
+        // The first read consumes the entire delay budget of the next read.
+        const auto threeBlocks = TBlockRange64::WithLength(0, 3);
         volume.SendReadBlocksRequest(threeBlocks, clientInfo.GetClientId());
         TEST_NO_RESPONSE(runtime, ReadBlocks);
 
-        // should stay in queue for at least 1s
+        constexpr ui64 QueuedReadCookie = 1;
         const auto oneBlock = TBlockRange64::MakeOneBlock(0);
-        // => more than limit
-        volume.SendReadBlocksRequest(oneBlock, clientInfo.GetClientId());
+        auto queuedRead =
+            volume.CreateReadBlocksRequest(oneBlock, clientInfo.GetClientId());
+        auto queuedReadCallContext = queuedRead->CallContext;
+        volume.SendToPipe(std::move(queuedRead), QueuedReadCookie);
         TEST_NO_RESPONSE(runtime, ReadBlocks);
 
-        // TODO test that the second request gets rejected, not just any one of
-        // the two requests
-        TEST_RESPONSE(volume, ReadBlocks, E_BS_THROTTLED, TDuration::Seconds(1));
+        auto rejected =
+            runtime->GrabEdgeEventIf<TEvService::TEvReadBlocksResponse>(
+                volume.GetSender(),
+                [](const auto& ev) { return ev->Cookie == QueuedReadCookie; },
+                TDuration::Seconds(1));
+        UNIT_ASSERT(rejected);
+        UNIT_ASSERT_VALUES_EQUAL(E_BS_THROTTLED, rejected->Get()->GetStatus());
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            0,
+            rejected->Get()->Record.GetHeaders().GetThrottler().GetDelay());
         TEST_RESPONSE(volume, ReadBlocks, S_OK, WaitTimeout);
+
+        // The wait of the rejected attempt should not count towards the delay
+        // limit of its retry.
+        auto retry =
+            volume.CreateReadBlocksRequest(oneBlock, clientInfo.GetClientId());
+        retry->CallContext = queuedReadCallContext;
+        volume.SendToPipe(std::move(retry));
+        TEST_NO_RESPONSE(runtime, ReadBlocks);
+        TEST_RESPONSE(volume, ReadBlocks, S_OK, WaitTimeout);
+
+        volume.SendReadBlocksRequest(
+            TBlockRange64::WithLength(0, 10),
+            clientInfo.GetClientId());
+        auto immediate = volume.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_BS_THROTTLED, immediate->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            immediate->Record.GetHeaders().GetThrottler().GetDelay());
+    }
+
+    Y_UNIT_TEST(ShouldReportIngestTimeOfEachRequestSharingCallContext)
+    {
+        TThrottledVolumeTestEnv env(5);
+        auto& runtime = env.Runtime;
+        auto& volume = *env.Volume;
+
+        ui64 ingestedReads = 0;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvStatsService::EvVolumeSelfCounters &&
+                    event->Recipient == MakeStorageStatsServiceId())
+                {
+                    const auto* msg =
+                        event->Get<TEvStatsService::TEvVolumeSelfCounters>();
+                    for (const auto& [_, count]:
+                         msg->VolumeSelfCounters->IngestTimeRequestCounters
+                             .ReadBlocks.GetBuckets())
+                    {
+                        ingestedReads += count;
+                    }
+                }
+                return false;
+            });
+
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0);
+        volume.AddClient(clientInfo);
+
+        // The device handler splits a large request into consecutive
+        // subrequests with the same call context.
+        auto callContext = MakeIntrusive<TCallContext>();
+        constexpr ui64 SubrequestCount = 2;
+        for (ui64 i = 0; i < SubrequestCount; ++i) {
+            auto request = volume.CreateReadBlocksRequest(
+                TBlockRange64::WithLength(0, 3),
+                clientInfo.GetClientId());
+            request->CallContext = callContext;
+            volume.SendToPipe(std::move(request));
+            TEST_NO_RESPONSE(runtime, ReadBlocks);
+            TEST_RESPONSE(volume, ReadBlocks, S_OK, WaitTimeout);
+        }
+
+        runtime->AdvanceCurrentTime(UpdateCountersInterval);
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        UNIT_ASSERT_VALUES_EQUAL(SubrequestCount, ingestedReads);
     }
 
     Y_UNIT_TEST(ShouldAcceptAddClientRequestWithLargerRequestGeneration)
