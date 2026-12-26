@@ -64,27 +64,35 @@
             "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
         },
         {
-            "name": "PageIndex",
+            "name": "DupCacheTable",
             "offsetBytes": 145178624,
-            "sizeBytes": 626688,
+            "sizeBytes": 16781312,
+            "slotSize": 256,
+            "slotCount": 65536,
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 161959936,
+            "sizeBytes": 614400,
             "slotSize": 24,
-            "slotCount": 25840,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=PageIndex O[Slots]=35445}"
+            "slotCount": 25330,
+            "description": "G=1 P=39541 MV=1 V=1 D={C=PageIndex O[Slots]=39542}"
         },
         {
             "name": "PageAllocatorBitmap",
-            "offsetBytes": 145805312,
+            "offsetBytes": 162574336,
             "sizeBytes": 8192,
             "slotSize": 0,
-            "slotCount": 24216,
-            "description": "G=1 P=35597 MV=1 V=1 D={C=PageAllocator O[Bitmap]=35598 O[Data]=35600}"
+            "slotCount": 23704,
+            "description": "G=1 P=39691 MV=1 V=1 D={C=PageAllocator O[Bitmap]=39692 O[Data]=39696}"
         },
         {
             "name": "DataPages",
-            "offsetBytes": 145817600,
-            "sizeBytes": 793509888,
+            "offsetBytes": 162594816,
+            "sizeBytes": 776732672,
             "slotSize": 32768,
-            "slotCount": 24216
+            "slotCount": 23704
         }
     ],
     "storageGroups": [
@@ -161,27 +169,35 @@
             "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
         },
         {
-            "name": "PageIndex",
+            "name": "DupCacheTable",
             "offsetBytes": 145178624,
-            "sizeBytes": 626688,
+            "sizeBytes": 16781312,
+            "slotSize": 256,
+            "slotCount": 65536,
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 161959936,
+            "sizeBytes": 614400,
             "slotSize": 24,
-            "slotCount": 25840,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=PageIndex O[Slots]=35445}"
+            "slotCount": 25330,
+            "description": "G=1 P=39541 MV=1 V=1 D={C=PageIndex O[Slots]=39542}"
         },
         {
             "name": "PageAllocatorBitmap",
-            "offsetBytes": 145805312,
+            "offsetBytes": 162574336,
             "sizeBytes": 8192,
             "slotSize": 0,
-            "slotCount": 24216,
-            "description": "G=1 P=35597 MV=1 V=1 D={C=PageAllocator O[Bitmap]=35598 O[Data]=35600}"
+            "slotCount": 23704,
+            "description": "G=1 P=39691 MV=1 V=1 D={C=PageAllocator O[Bitmap]=39692 O[Data]=39696}"
         },
         {
             "name": "DataPages",
-            "offsetBytes": 145817600,
-            "sizeBytes": 793509888,
+            "offsetBytes": 162594816,
+            "sizeBytes": 776732672,
             "slotSize": 32768,
-            "slotCount": 24216
+            "slotCount": 23704
         }
     ],
     "storageGroups": [
@@ -258,27 +274,35 @@
             "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
         },
         {
-            "name": "PageIndex",
+            "name": "DupCacheTable",
             "offsetBytes": 145178624,
-            "sizeBytes": 626688,
+            "sizeBytes": 16781312,
+            "slotSize": 256,
+            "slotCount": 65536,
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 161959936,
+            "sizeBytes": 614400,
             "slotSize": 24,
-            "slotCount": 25840,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=PageIndex O[Slots]=35445}"
+            "slotCount": 25330,
+            "description": "G=1 P=39541 MV=1 V=1 D={C=PageIndex O[Slots]=39542}"
         },
         {
             "name": "PageAllocatorBitmap",
-            "offsetBytes": 145805312,
+            "offsetBytes": 162574336,
             "sizeBytes": 8192,
             "slotSize": 0,
-            "slotCount": 24216,
-            "description": "G=1 P=35597 MV=1 V=1 D={C=PageAllocator O[Bitmap]=35598 O[Data]=35600}"
+            "slotCount": 23704,
+            "description": "G=1 P=39691 MV=1 V=1 D={C=PageAllocator O[Bitmap]=39692 O[Data]=39696}"
         },
         {
             "name": "DataPages",
-            "offsetBytes": 145817600,
-            "sizeBytes": 793509888,
+            "offsetBytes": 162594816,
+            "sizeBytes": 776732672,
             "slotSize": 32768,
-            "slotCount": 24216
+            "slotCount": 23704
         }
     ],
     "storageGroups": [
