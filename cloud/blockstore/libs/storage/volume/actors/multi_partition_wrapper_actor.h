@@ -8,6 +8,9 @@
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 #include <contrib/ydb/library/actors/core/actorid.h>
 
+#include <util/generic/hash.h>
+#include <util/generic/hash_set.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -31,6 +34,14 @@ private:
     const NProto::ERequestSplitterPolicy SplitterPolicy =
         NProto::ERequestSplitterPolicy::RSP_ENABLE;
     const TBriefPartitionInfoList Partitions;
+
+    struct TPartialCompaction
+    {
+        THashSet<ui32> PartitionIds;
+        TInstant LastAccess;
+    };
+
+    THashMap<TString, TPartialCompaction> PartialCompactions;
 
 public:
     TMultiPartitionWrapperActor(

@@ -3573,6 +3573,29 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldReportReadOnlyChannelsBetweenForcedCompactionBatches)
+    {
+        auto config = DefaultConfig();
+        config.SetBatchCompactionEnabled(false);
+        auto runtime = PrepareTestActorRuntime(config, 3 * 1024);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(TBlockRange32::WithLength(0, 1024));
+
+        // The first batch completes its write but the channel is now full.
+        runtime->SetObserverFunc(
+            StorageStateChanger(NKikimrBlobStorage::StatusDiskSpaceRed));
+        const auto operationId =
+            partition.CompactRange(0, 3 * 1024)->Record.GetOperationId();
+        const auto status = partition.GetCompactionStatus(operationId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_BS_OUT_OF_SPACE,
+            status->Record.GetCompactionError().GetCode());
+        UNIT_ASSERT(!status->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(1, status->Record.GetProgress());
+        UNIT_ASSERT_VALUES_EQUAL(3, status->Record.GetTotal());
+    }
+
     Y_UNIT_TEST(ShouldReassignNonwritableTabletChannels)
     {
         const auto channelCount = 6;

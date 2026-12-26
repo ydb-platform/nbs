@@ -322,17 +322,20 @@ message TGetCompactionStatusResponse
 {
     reserved 5;
 
-    // Optional error, set only if error happened.
+    // Error retrieving the status, e.g. E_NOT_FOUND for an unknown operation.
     NCloud.NProto.TError Error = 1;
 
-    // Number of processed ranges.
+    // Ranges in acknowledged batches, including empty ranges.
     uint32 Progress = 2;
 
     // Total number of ranges.
     uint32 Total = 3;
 
-    // Flag if operation completed.
+    // True only when all ranges were processed successfully.
     bool IsCompleted = 4;
+
+    // Terminal compaction failure. Polling this operation again won't retry it.
+    NCloud.NProto.TError CompactionError = 6;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;

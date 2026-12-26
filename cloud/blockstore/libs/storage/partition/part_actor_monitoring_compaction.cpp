@@ -4,9 +4,6 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/probes.h>
 
-#include <util/generic/vector.h>
-#include <util/generic/xrange.h>
-
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 using namespace NActors;
@@ -49,23 +46,7 @@ void TPartitionActor::HandleHttpInfo_ForceCompaction(
         blocksCount = 0;
     }
 
-    auto& compactionMap = State->GetCompactionMap();
-
-    TVector<ui32> rangesToCompact;
-    if (blockIndex || blocksCount) {
-        ui64 startIndex = Min(State->GetBlocksCount(), blockIndex);
-        ui64 endIndex = Min(State->GetBlocksCount(), blockIndex + blocksCount);
-
-        rangesToCompact = TVector<ui32>(
-            ::xrange(
-                compactionMap.GetRangeStart(startIndex),
-                compactionMap.GetRangeStart(endIndex) + compactionMap.GetRangeSize(),
-                compactionMap.GetRangeSize())
-        );
-    } else {
-        rangesToCompact = compactionMap.GetNonEmptyRanges();
-    }
-
+    auto rangesToCompact = GetRangesToCompact(blockIndex, blocksCount);
     if (!rangesToCompact) {
         SendHttpResponse(
             ctx,

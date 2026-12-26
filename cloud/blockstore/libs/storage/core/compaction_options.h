@@ -1,5 +1,6 @@
 #pragma once
 
+#include <util/datetime/base.h>
 #include <util/system/types.h>
 
 #include <bitset>
@@ -7,6 +8,8 @@
 namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
+
+constexpr TDuration ForcedCompactionHistoryDuration = TDuration::Days(1);
 
 enum class ECompactionOption: size_t
 {

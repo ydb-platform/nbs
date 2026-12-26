@@ -94,15 +94,10 @@ class TPartitionActor final
 
     struct TForcedCompactionResult
     {
-        ui32 NumRanges = 0;
-        TInstant CompleteTs = {};
-
-        TForcedCompactionResult(
-                ui32 numRanges,
-                TInstant completeTs)
-            : NumRanges(numRanges)
-            , CompleteTs(completeTs)
-        {}
+        ui32 Progress;
+        ui32 Total;
+        NProto::TError Error;
+        TInstant CompleteTs;
     };
 
     struct TFlushThresholds
@@ -451,6 +446,8 @@ private:
         const NActors::TActorContext& ctx,
         const TStringBuf& requestName);
 
+    TVector<ui32> GetRangesToCompact(ui64 startIndex, ui32 blocksCount) const;
+
     void AddForcedCompaction(
         const NActors::TActorContext& ctx,
         TVector<ui32> rangesToCompact,
@@ -458,10 +455,9 @@ private:
 
     void EnqueueForcedCompaction(const NActors::TActorContext& ctx);
 
-    bool GetCompletedForcedCompactionRanges(
+    const TForcedCompactionResult* FindForcedCompactionResult(
         const TString& operationId,
-        TInstant now,
-        ui32& ranges);
+        TInstant now);
 
     void ChangeRangeCountPerRunIfNeeded(
         ui64 rangeRealCount,
@@ -474,9 +470,8 @@ private:
         const NActors::TActorContext& ctx,
         bool throttlingAllowed);
 
-    bool IsCompactRangePending(
-        const TString& operationId,
-        ui32& ranges) const;
+    const TForcedCompactionInfo* FindPendingForcedCompaction(
+        const TString& operationId) const;
 
     NActors::IActorPtr CreateMetadataRebuildUsedBlocksActor(
         NActors::TActorId tablet,

@@ -6492,6 +6492,130 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             clientInfo.GetClientId());
     }
 
+    Y_UNIT_TEST(ShouldAggregateFailedCompactionInEitherResponseOrder)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMinChannelCount(4);
+        config.SetBatchCompactionEnabled(true);
+        config.SetForcedCompactionRangeCountPerRun(100);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
+            NCloud::NProto::STORAGE_MEDIA_HYBRID,
+            100 * 1024,
+            "vol0",
+            "cloud",
+            "folder",
+            2,       // partitions
+            1024);   // blocks per stripe
+        volume.WaitReady();
+        volume.CompactRange(TBlockRange64::WithLength(0, 200 * 1024), "op");
+
+        using TResponse = TEvVolume::TEvGetCompactionStatusResponse;
+        auto check = [&](bool failureFirst, bool lookupFailed)
+        {
+            TVector<TResponse::TPtr> replies;
+            {
+                auto observer = runtime->AddObserver<TResponse>(
+                    [&](TResponse::TPtr& ev)
+                    { replies.emplace_back(ev.Release()); });
+                volume.SendGetCompactionStatusRequest("op");
+                TDispatchOptions options;
+                options.CustomFinalCondition = [&]
+                {
+                    return replies.size() == 2;
+                };
+                runtime->DispatchEvents(options, TDuration::Seconds(1));
+            }
+            UNIT_ASSERT_VALUES_EQUAL(2, replies.size());
+            for (const auto& reply: replies) {
+                UNIT_ASSERT_VALUES_EQUAL(100, reply->Get()->Record.GetTotal());
+                UNIT_ASSERT(reply->Get()->Record.GetIsCompleted());
+            }
+            auto& failed = replies[0]->Get()->Record;
+            if (lookupFailed) {
+                failed.Clear();
+                *failed.MutableError() = MakeError(E_REJECTED, "lookup failed");
+            } else {
+                failed.SetProgress(10);
+                failed.SetIsCompleted(false);
+                *failed.MutableCompactionError() =
+                    MakeError(E_REJECTED, "read failed");
+            }
+
+            runtime->Send(replies[failureFirst ? 0 : 1].Release());
+            runtime->Send(replies[failureFirst ? 1 : 0].Release());
+            const auto response = volume.RecvGetCompactionStatusResponse();
+            const auto& status = response->Record;
+            UNIT_ASSERT(!status.GetIsCompleted());
+            if (lookupFailed) {
+                UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+                UNIT_ASSERT(!status.HasCompactionError());
+                UNIT_ASSERT_VALUES_EQUAL(100, status.GetProgress());
+                UNIT_ASSERT_VALUES_EQUAL(100, status.GetTotal());
+                return;
+            }
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+            UNIT_ASSERT_VALUES_EQUAL(110, status.GetProgress());
+            UNIT_ASSERT_VALUES_EQUAL(200, status.GetTotal());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                status.GetCompactionError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "read failed",
+                status.GetCompactionError().GetMessage());
+        };
+        for (bool failureFirst: {false, true}) {
+            check(failureFirst, false);
+            check(failureFirst, true);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldQueryOnlyParticipatingCompactionPartitions)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMinChannelCount(4);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
+            NCloud::NProto::STORAGE_MEDIA_HYBRID,
+            4 * 1024,
+            "vol0",
+            "cloud",
+            "folder",
+            3,       // partitions
+            1024);   // blocks per stripe
+        volume.WaitReady();
+
+        volume.CompactRange(TBlockRange64::WithLength(1024, 1024), "one");
+        // The second operation wraps from partition 2 back to partition 0.
+        volume.CompactRange(TBlockRange64::WithLength(2048, 2048), "two");
+        const auto one = volume.GetCompactionStatus("one");
+        UNIT_ASSERT(one->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(1, one->Record.GetTotal());
+        const auto two = volume.GetCompactionStatus("two");
+        UNIT_ASSERT(two->Record.GetIsCompleted());
+        UNIT_ASSERT_VALUES_EQUAL(2, two->Record.GetTotal());
+
+        volume.SendGetCompactionStatusRequest("unknown");
+        const auto missing = volume.RecvGetCompactionStatusResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, missing->GetStatus());
+        UNIT_ASSERT(!missing->Record.HasCompactionError());
+        UNIT_ASSERT(!missing->Record.GetIsCompleted());
+    }
+
     Y_UNIT_TEST(ShouldSupportCompactRangesForMultipartitionVolume)
     {
         NProto::TStorageServiceConfig config;

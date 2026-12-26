@@ -848,9 +848,9 @@ public:
         ForcedCompactionState.OperationId = operationId;
     }
 
-    void OnNewCompactionRange(ui32 rangesCount)
+    void SetForcedCompactionProgress(ui32 progress)
     {
-        ForcedCompactionState.Progress += rangesCount;
+        ForcedCompactionState.Progress = progress;
     }
 
     void ResetForcedCompaction()
