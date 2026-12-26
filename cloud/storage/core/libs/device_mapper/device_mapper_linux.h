@@ -35,11 +35,24 @@ struct IDeviceMapper
     virtual NThreading::TFuture<NProto::TError> Remove(
         const TString& mappedPath) = 0;
 
-    // Resizes the mapping. Expects backing device to have the requested size.
+    // Loads a new table without activating it. The mapping must be suspended
+    // and the backing device must have the requested size. Call Resume to
+    // activate the table and release queued I/O, even after a failure.
     virtual NThreading::TFuture<NProto::TError> Resize(
         const TString& path,
         const TString& mappedPath,
         ui64 bytes) = 0;
+
+    // Stops new I/O and waits for in-flight requests to complete. Does not
+    // freeze or synchronize the filesystem.
+    virtual NThreading::TFuture<NProto::TError> Suspend(
+        const TString& path,
+        const TString& mappedPath) = 0;
+
+    // Activates any pending table and resumes I/O.
+    virtual NThreading::TFuture<NProto::TError> Resume(
+        const TString& path,
+        const TString& mappedPath) = 0;
 };
 
 using IDeviceMapperPtr = std::shared_ptr<IDeviceMapper>;

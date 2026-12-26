@@ -5,6 +5,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/storage/core/libs/aio
+    cloud/storage/core/libs/common
     cloud/storage/core/libs/device_mapper
 )
 

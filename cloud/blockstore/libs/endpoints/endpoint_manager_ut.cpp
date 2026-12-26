@@ -284,6 +284,16 @@ struct TTestDeviceMapper final
         return MakeFuture(NProto::TError());
     }
 
+    TFuture<NProto::TError> Suspend(const TString&, const TString&) override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> Resume(const TString&, const TString&) override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
     TFuture<NProto::TError> Resize(
         const TString&, const TString&, ui64) override
     {
