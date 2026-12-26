@@ -1,5 +1,6 @@
 #include "stats_updater.h"
 
+#include "critical_events.h"
 #include "stats_handler.h"
 
 #include <cloud/storage/core/libs/common/scheduler.h>
@@ -66,6 +67,8 @@ void TStatsUpdater::Stop()
 
 void TStatsUpdater::UpdateStats()
 {
+    UpdateCriticalEventsCounters();
+
     bool updateIntervalFinished =
         (++UpdateStatsCounter % UpdateCountersInterval.Seconds() == 0);
 

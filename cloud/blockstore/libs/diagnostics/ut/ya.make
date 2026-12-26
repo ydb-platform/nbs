@@ -5,7 +5,9 @@ INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/small.inc)
 PEERDIR(
     cloud/blockstore/tools/analytics/libs/event-log
     cloud/blockstore/libs/common
+    cloud/blockstore/libs/diagnostics/testlib
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/diagnostics/testlib
 
     library/cpp/eventlog/dumper
     library/cpp/resource

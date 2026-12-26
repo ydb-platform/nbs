@@ -2,8 +2,6 @@
 
 #include "public.h"
 
-#include <atomic>
-
 namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -37,38 +35,24 @@ namespace NCloud {
 ////////////////////////////////////////////////////////////////////////////////
 
 void SetCriticalEventsLog(TLog log);
+
+// Set the startup publication delay before attaching the counter root.
+// The default delay is zero even when this function is not called.
+void SetCriticalEventsInitialPublishDelay(TDuration initialPublishDelay);
+
+// Return the configured startup publication delay.
+TDuration GetCriticalEventsInitialPublishDelay();
+
+// Attach RATE counters and retain events reported before initialization.
+// Publish buffered counts immediately with zero delay; otherwise wait for
+// statistics updates. Reinitialization zeros counters without restarting
+// the initial delay. Call without concurrent reporting or initialization.
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 
-// Test-only guard for tests that intentionally trigger impossible events.
-// Suppresses aborts while logging and counters remain active.
-// Reenables aborts when the last guard is destroyed.
-// The override affects the whole process; tests must run sequentially within
-// it.
-class TImpossibleEventsAbortGuard
-{
-private:
-    static std::atomic<ui32> ActiveGuardCount;
-
-    TImpossibleEventsAbortGuard();
-
-    friend TImpossibleEventsAbortGuard
-    DisableImpossibleEventsAbortForCurrentTest();
-
-    friend TString ReportCriticalEvent(
-        const TString& sensorName,
-        const TString& message,
-        bool verifyDebug);
-
-public:
-    TImpossibleEventsAbortGuard(const TImpossibleEventsAbortGuard&) = delete;
-    TImpossibleEventsAbortGuard& operator=(
-        const TImpossibleEventsAbortGuard&) = delete;
-
-    ~TImpossibleEventsAbortGuard();
-};
-
-[[nodiscard]] TImpossibleEventsAbortGuard
-DisableImpossibleEventsAbortForCurrentTest();
+// Start the initial delay on the first update after attaching the root.
+// Publish buffered counts once the delay has elapsed.
+// The standard statistics updater calls this on each update.
+void UpdateCriticalEventsCounters();
 
 TString GetCriticalEventFullName(const TString& name);
 TString GetImpossibleEventFullName(const TString& name);

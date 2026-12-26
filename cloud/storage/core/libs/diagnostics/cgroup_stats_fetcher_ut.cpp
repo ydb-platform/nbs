@@ -3,6 +3,7 @@
 #include "critical_events.h"
 
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
@@ -76,6 +77,7 @@ Y_UNIT_TEST_SUITE(TCGroupStatFetcherTest)
 
     Y_UNIT_TEST(ShouldReportErrorIfFileIsMissing)
     {
+        TCriticalEventsReportingGuard criticalEventsTestGuard;
         auto monitoring = CreateMonitoringServiceStub();
         auto serverGroup = SetupCriticalEvents(monitoring);
 

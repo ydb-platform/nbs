@@ -6,12 +6,14 @@ IF (SANITIZER_TYPE == "thread")
 ENDIF()
 
 PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
     library/cpp/json
 )
 
 SRCS(
     busy_idle_calculator_ut.cpp
     cgroup_stats_fetcher_ut.cpp
+    critical_events_ut.cpp
     file_io_stats_publisher_ut.cpp
     cpu_wait_calculator_ut.cpp
     histogram_types_ut.cpp
