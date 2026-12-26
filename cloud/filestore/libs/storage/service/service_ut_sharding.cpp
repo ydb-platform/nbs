@@ -349,21 +349,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             });
     }
 
-#define CREATE_ENV_AND_SHARDED_FILESYSTEM()                                   \
-    /* Enable automatic shard creation */                                     \
-    config.SetAutomaticShardCreationEnabled(true);                            \
-    config.SetAutomaticallyCreatedShardSize(fsConfig.ShardBlockCount * 4_KB); \
-    config.SetShardAllocationUnit(fsConfig.ShardBlockCount * 4_KB);           \
-                                                                              \
-    TTestEnv env({}, config);                                                 \
-                                                                              \
-    ui32 nodeIdx = env.AddDynamicNode();                                      \
-                                                                              \
-    TServiceClient service(env.GetRuntime(), nodeIdx);                        \
-    auto fsInfo = CreateFileSystem(service, fsConfig);                        \
-    Y_UNUSED(fsInfo);                                                         \
-    // CREATE_ENV_AND_SHARDED_FILESYSTEM
-
     SERVICE_TEST(ShouldCreateSessionInShards)
     {
         TShardedFileSystemConfig fsConfig;
@@ -641,23 +626,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return false;
             });
 
-        auto describeShardSessions = [&](const TString& fsId)
-        {
-            NProtoPrivate::TDescribeSessionsRequest request;
-            request.SetFileSystemId(fsId);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            auto jsonResponse = service.ExecuteAction("describesessions", buf);
-            NProtoPrivate::TDescribeSessionsResponse response;
-            UNIT_ASSERT(
-                google::protobuf::util::JsonStringToMessage(
-                    jsonResponse->Record.GetOutput(),
-                    &response)
-                    .ok());
-            return response;
-        };
-
         TIndexTabletClient tablet(
             env.GetRuntime(),
             nodeIdx,
@@ -667,7 +635,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // Check: the session already exists in the shard, and it is not
         // orphan yet.
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL(1, response.GetSessions().size());
             UNIT_ASSERT(!response.GetSessions(0).GetIsOrphan());
         }
@@ -695,7 +663,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
         UNIT_ASSERT_C(sawSyncTick, "sync did not run");
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 1,
                 response.GetSessions().size(),
@@ -725,7 +693,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             sawStaleSessionDeleteRequest,
             "sync delete session did not run");
         {
-            auto response = describeShardSessions(fsConfig.Shard1Id);
+            auto response = DescribeSessions(service, fsConfig.Shard1Id);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 0,
                 response.GetSessions().size(),
@@ -981,24 +949,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // Configuring one of the shards to use the adapter mode.
         //
 
-        {
-            NProtoPrivate::TConfigureAsShardRequest request;
-            request.SetFileSystemId(fsConfig.Shard1Id);
-            request.SetIsFastShard(true);
-            request.MutableFastShardConfig()->MutableMemConfig();
-            request.SetShardNo(1);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            auto jsonResponse = service.ExecuteAction("configureasshard", buf);
-            NProtoPrivate::TConfigureAsShardResponse response;
-            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
-                jsonResponse->Record.GetOutput(), &response).ok());
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,
-                response.GetError().GetCode(),
-                response.GetError().GetMessage());
-        }
+        ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
 
         THeaders headers = {
             .FileSystemId = fsConfig.FsId,

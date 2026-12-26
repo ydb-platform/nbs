@@ -417,6 +417,14 @@ void TIndexTabletActor::HandleSyncSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    if (Config->GetLazyShardSessionsEnabled()) {
+        StartSyncShardSessions(
+            ctx,
+            std::move(shardIds),
+            std::move(requestInfo));
+        return;
+    }
+
     auto actor = std::make_unique<TSyncShardSessionsOneByOneActor>(
         LogTag,
         ctx.SelfID,

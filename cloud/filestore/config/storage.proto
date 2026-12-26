@@ -1076,4 +1076,31 @@ message TStorageConfig
     // The minimum fast shard count of a filesystem with fast shards,
     // regardless of its size.
     optional uint32 MinFastShardCount = 577;
+
+    // Enables lazy shard sessions, see
+    // doc/filestore/design/lazy_shard_sessions.md:
+    // * The shard sessions sync processes a limited number of shards at a
+    //   time, and a shard gets all the sessions which it needs in a single
+    //   request.
+    // !Don't enable it yet! (#8091), the sync is not complete:
+    // * It doesn't delete the unconfirmed data of a session which it recovers
+    //   in a shard: with AddingUnconfirmedDataEnabled an old write may
+    //   overwrite newer data.
+    // * It doesn't destroy the sessions which a shard has and the main tablet
+    //   doesn't.
+    // * The shards in adapter mode respond to SyncShardSessions with S_OK and
+    //   store nothing (#6958).
+    optional bool LazyShardSessionsEnabled = 578;
+
+    // Max number of in-flight requests of the shard sessions sync, i.e. number
+    // of shards which are synced at a time. 0 - no limit.
+    // Used with LazyShardSessionsEnabled.
+    optional uint32 MaxSyncShardSessionsRequestsInFlight = 579;
+
+    // How long (in ms) the shard sessions sync waits for the response of a
+    // shard to DescribeSessions and to SyncShardSessions. A shard which hasn't
+    // responded by then is skipped, and the sync completes with E_TIMEOUT or
+    // with an error which it gets later.
+    // 0 - no limit. Used with LazyShardSessionsEnabled.
+    optional uint32 SyncShardSessionsRequestTimeout = 580;
 }
