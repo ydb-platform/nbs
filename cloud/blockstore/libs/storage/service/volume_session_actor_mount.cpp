@@ -399,6 +399,7 @@ struct TMountRequestParams
     bool RejectOnAddClientTimeout = false;
 
     ui64 KnownTabletId = 0;
+    bool CanDelayLocalMount = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -411,7 +412,7 @@ private:
     const TStorageConfigPtr Config;
     const TRequestInfoPtr RequestInfo;
     const TString SessionId;
-    const TMountRequestParams Params;
+    TMountRequestParams Params;
     const bool MountOptionsChanged;
 
     NProto::TMountVolumeRequest Request;
@@ -970,7 +971,14 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
         }
 
         if (!VolumeStarted && MountMode == NProto::VOLUME_MOUNT_LOCAL) {
-            if (Params.UseGentlePreemption) {
+            if (Config->GetDelayLocalMountOnStartup() &&
+                msg->Record.GetIsHiveManaged() && Params.CanDelayLocalMount)
+            {
+                Params.BindingType = NProto::BINDING_REMOTE;
+                Params.PreemptionSource = NProto::SOURCE_DELAYED_LOCAL_MOUNT;
+
+                WaitForVolume(ctx, Config->GetLocalStartAddClientTimeout());
+            } else if (Params.UseGentlePreemption) {
                 GentlyPullVolume(ctx);
             } else {
                 RequestVolumeStart(ctx);
@@ -1508,6 +1516,9 @@ void TVolumeSessionActor::HandleInternalMountVolume(
     if (!timeout) {
         timeout = Config->GetInitialAddClientTimeout();
     }
+    const bool canDelayLocalMount = VolumeInfo->CanDelayLocalMountOnStartup(
+        bindingType,
+        msg->PreemptionSource);
 
     TMountRequestParams params {
         .MountStartTick = tick,
@@ -1522,7 +1533,8 @@ void TVolumeSessionActor::HandleInternalMountVolume(
             clientInfo->VolumeMountMode == NProto::VOLUME_MOUNT_LOCAL,
         .KeepsVolumeLocal = clientInfo && clientInfo->KeepsVolumeLocal(),
         .RejectOnAddClientTimeout = Config->GetRejectMountOnAddClientTimeout(),
-        .KnownTabletId = TabletId};
+        .KnownTabletId = TabletId,
+        .CanDelayLocalMount = canDelayLocalMount};
 
     MountRequestActor = NCloud::Register<TMountRequestActor>(
         ctx,

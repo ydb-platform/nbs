@@ -41,6 +41,7 @@ private:
     NMonitoring::TDynamicCounters::TCounterPtr ManuallyPreempted;
     NMonitoring::TDynamicCounters::TCounterPtr BalancerPreempted;
     NMonitoring::TDynamicCounters::TCounterPtr InitiallyPreempted;
+    NMonitoring::TDynamicCounters::TCounterPtr WaitingPull;
 
     NMonitoring::TDynamicCounters::TCounterPtr CpuWaitCounter;
 

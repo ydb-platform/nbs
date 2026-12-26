@@ -140,6 +140,9 @@ message TAddClientResponse
     // Host the volume tablet is running on.
     string TabletHost = 9;
 
+    // True if the volume tablet is run by hive.
+    bool IsHiveManaged = 10;
+
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }
@@ -438,6 +441,7 @@ enum EPreemptionSource
     SOURCE_INITIAL_MOUNT = 1;
     SOURCE_MANUAL = 2;
     SOURCE_NONE = 3;
+    SOURCE_DELAYED_LOCAL_MOUNT = 4;
 };
 
 message TVolumeBalancerDiskStats

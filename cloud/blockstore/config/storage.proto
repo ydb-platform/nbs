@@ -1918,4 +1918,8 @@ message TStorageServiceConfig
     // and rotmirror. A missing or invalid erasure for any channel
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
+
+    // Delay local startup of Hive-managed volumes. They will be pulled
+    // gradually using volume balancer.
+    optional bool DelayLocalMountOnStartup = 585 [(NMarkers.AllowRuntimeUpdate) = true];
 }

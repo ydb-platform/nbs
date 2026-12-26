@@ -16,6 +16,8 @@
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 
+#include <contrib/ydb/core/testlib/actors/block_events.h>
+
 #include <util/generic/guid.h>
 #include <util/generic/size_literals.h>
 #include <util/string/escape.h>
@@ -7145,6 +7147,162 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
 
         UNIT_ASSERT_VALUES_EQUAL(1, localStops);
+    }
+
+    TServiceClient SetupMountClient(TTestEnv & env, bool delayEnabled)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetDelayLocalMountOnStartup(delayEnabled);
+        config.SetBalancerActionDelayInterval(0);
+        config.SetLocalStartAddClientTimeout(
+            TDuration::Seconds(2).MilliSeconds());
+        config.SetMaxLocalVolumes(1);
+
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, SetupTestEnv(env, config));
+        service.CreateVolume();
+        runtime.ClearCounters();
+        return service;
+    }
+
+    void CheckBinding(
+        TServiceClient & service,
+        bool local,
+        NProto::EPreemptionSource source = NProto::SOURCE_NONE)
+    {
+        const auto response = service.GetVolumeStats();
+        const auto* stats = FindIfPtr(
+            response->VolumeStats,
+            [](const auto& disk) { return disk.GetDiskId() == DefaultDiskId; });
+        UNIT_ASSERT(stats);
+        UNIT_ASSERT_VALUES_EQUAL(local, stats->GetIsLocal());
+        UNIT_ASSERT(stats->GetPreemptionSource() == source);
+    }
+
+    void SendReadOnlyMount(TServiceClient & service)
+    {
+        // A first RW mount would force a tablet restart
+        auto request = service.CreateMountVolumeRequest();
+        request->Record.SetVolumeAccessMode(NProto::VOLUME_ACCESS_READ_ONLY);
+        service.SendRequest(MakeStorageServiceId(), std::move(request));
+    }
+
+    Y_UNIT_TEST(ShouldDelayLocalMountOfHiveManagedVolume)
+    {
+        TTestEnv env(1, 2);
+        auto& runtime = env.GetRuntime();
+        NProto::TStorageServiceConfig config;
+        config.SetRemoteMountOnly(true);
+
+        TServiceClient temporary(runtime, SetupTestEnv(env, config));
+        auto primary = SetupMountClient(env, /*delayEnabled=*/true);
+        primary.SetClientId(temporary.GetClientId());
+
+        temporary.MountVolume();
+        runtime.ClearCounters();
+        const auto sessionId = primary.MountVolume()->Record.GetSessionId();
+        primary.ReadBlocks(DefaultDiskId, 0, sessionId);
+        CheckBinding(primary, false, NProto::SOURCE_DELAYED_LOCAL_MOUNT);
+
+        primary.MountVolume();
+        CheckBinding(primary, false, NProto::SOURCE_DELAYED_LOCAL_MOUNT);
+        UNIT_ASSERT(
+            !runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
+        UNIT_ASSERT(!runtime.GetCounter(TEvHiveProxy::EvLockTabletRequest));
+
+        auto pull = std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+            DefaultDiskId,
+            EChangeBindingOp::ACQUIRE_FROM_HIVE,
+            NProto::SOURCE_BALANCER);
+        primary.SendRequest(MakeStorageServiceId(), std::move(pull));
+        const auto response =
+            primary.RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+        UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
+        CheckBinding(primary, true);
+        primary.ReadBlocks(DefaultDiskId, 0, sessionId);
+    }
+
+    Y_UNIT_TEST(ShouldWaitForVolumeBeforeCompletingDelayedLocalMount)
+    {
+        TTestEnv env;
+        auto service = SetupMountClient(env, /*delayEnabled=*/true);
+        auto& runtime = env.GetRuntime();
+        TBlockEvents<TEvVolume::TEvWaitReadyResponse> ready(runtime);
+
+        SendReadOnlyMount(service);
+        runtime.DispatchEvents(
+            {.CustomFinalCondition = [&] { return !ready.empty(); }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(!ready.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            runtime.GetCounter(TEvServicePrivate::EvMountRequestProcessed));
+
+        ready.Stop().Unblock();
+        UNIT_ASSERT(!HasError(service.RecvMountVolumeResponse()->GetError()));
+    }
+
+    Y_UNIT_TEST(ShouldFailDelayedLocalMountOnWaitReadyTimeout)
+    {
+        TTestEnv env;
+        auto service = SetupMountClient(env, /*delayEnabled=*/true);
+        auto& runtime = env.GetRuntime();
+        TBlockEvents<TEvVolume::TEvWaitReadyRequest> ready(runtime);
+
+        SendReadOnlyMount(service);
+        const auto response = service.RecvMountVolumeResponse();
+        UNIT_ASSERT(!ready.empty());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+        UNIT_ASSERT(
+            !runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
+    }
+
+    Y_UNIT_TEST(ShouldNotDelayLocalMountWhenFeatureDisabled)
+    {
+        TTestEnv env;
+        auto service = SetupMountClient(env, /*delayEnabled=*/false);
+        SendReadOnlyMount(service);
+        UNIT_ASSERT(!HasError(service.RecvMountVolumeResponse()->GetError()));
+        CheckBinding(service, true);
+    }
+
+    Y_UNIT_TEST(ShouldNotDelayLocalMountOfExternallyBootedVolume)
+    {
+        TTestEnv env(1, 2);
+        TServiceClient source(env.GetRuntime(), SetupTestEnv(env));
+        auto target = SetupMountClient(env, /*delayEnabled=*/true);
+        target.SetClientId(source.GetClientId());
+
+        source.MountVolume();
+        target.MountVolume();
+        CheckBinding(target, true);
+    }
+
+    Y_UNIT_TEST(ShouldNotDelayLocalMountWhenRestartRequired)
+    {
+        TTestEnv env;
+        auto service = SetupMountClient(env, /*delayEnabled=*/true);
+        service.MountVolume();
+        const auto& runtime = env.GetRuntime();
+        UNIT_ASSERT(runtime.GetCounter(TEvServicePrivate::EvStopVolumeRequest));
+        CheckBinding(service, true);
+    }
+
+    Y_UNIT_TEST(ShouldNotDelayLocalMountAfterLocalVolumesLimitReleased)
+    {
+        TTestEnv env;
+        auto service = SetupMountClient(env, /*delayEnabled=*/true);
+        service.CreateVolume("busy");
+        service.MountVolume("busy");
+
+        SendReadOnlyMount(service);
+        UNIT_ASSERT(!HasError(service.RecvMountVolumeResponse()->GetError()));
+        CheckBinding(service, false, NProto::SOURCE_INITIAL_MOUNT);
+
+        service.UnmountVolume("busy");
+        SendReadOnlyMount(service);
+        UNIT_ASSERT(!HasError(service.RecvMountVolumeResponse()->GetError()));
+        CheckBinding(service, true);
     }
 }
 

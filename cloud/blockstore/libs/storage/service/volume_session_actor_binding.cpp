@@ -51,6 +51,10 @@ void TVolumeSessionActor::HandleChangeVolumeBindingRequest(
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
+    if (ShuttingDown || MountRequestActor || UnmountRequestActor) {
+        PostponeChangeVolumeBindingRequest(ev, ctx);
+        return;
+    }
 
     auto replyError = [&] (NProto::TError result)
     {
@@ -91,6 +95,9 @@ void TVolumeSessionActor::HandleChangeVolumeBindingRequest(
     request->Record.SetVolumeAccessMode(localMounter->VolumeAccessMode);
     request->Record.SetVolumeMountMode(localMounter->VolumeMountMode);
     request->Record.MutableHeaders()->SetClientId(localMounter->ClientId);
+    request->Record.SetMountSeqNumber(localMounter->MountSeqNumber);
+    request->Record.SetFillSeqNumber(localMounter->FillSeqNumber);
+    request->Record.SetFillGeneration(localMounter->FillGeneration);
     if (VolumeInfo->VolumeInfo) {
         const auto& desc = VolumeInfo->VolumeInfo->GetEncryptionDesc();
         auto& spec = *request->Record.MutableEncryptionSpec();

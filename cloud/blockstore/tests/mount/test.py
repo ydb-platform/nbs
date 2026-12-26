@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 
 import pytest
 import requests
@@ -13,9 +14,14 @@ import yatest.common as yatest_common
 from cloud.blockstore.config.server_pb2 import TServerConfig, \
     TServerAppConfig, TKikimrServiceConfig
 from cloud.blockstore.config.storage_pb2 import TStorageServiceConfig
+from cloud.blockstore.public.sdk.python import protos
+from cloud.blockstore.tests.python.lib.config import NbsConfigurator
+from cloud.blockstore.tests.python.lib.daemon import start_nbs, start_ydb
 from cloud.blockstore.tests.python.lib.nbs_runner import LocalNbs
 from cloud.blockstore.tests.python.lib.test_base import \
     thread_count, wait_for_nbs_server
+from cloud.blockstore.tests.python.lib.test_client import CreateTestClient
+from cloud.storage.core.protos.endpoints_pb2 import EEndpointStorageType
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from contrib.ydb.tests.library.harness.kikimr_cluster import kikimr_cluster_factory
@@ -319,3 +325,64 @@ def __run_test(test_case, use_scheme_cache):
 @pytest.mark.parametrize("use_scheme_cache", [True, False], ids=['schemeCache', 'noSchemeCache'])
 def test_monitoring(test_case, use_scheme_cache):
     assert __run_test(test_case, use_scheme_cache) is True
+
+
+def test_should_delay_local_mount_on_endpoint_restore(tmp_path):
+    with ExitStack() as stack:
+        ydb = start_ydb()
+        stack.callback(ydb.stop)
+
+        def start(config):
+            nbs = stack.enter_context(start_nbs(config))
+            client = CreateTestClient(f"localhost:{nbs.port}")
+            stack.callback(client.close)
+            return nbs, client
+
+        control = NbsConfigurator(ydb)
+        control.generate_default_nbs_configs()
+        _, control_client = start(control)
+
+        hw = NbsConfigurator(ydb)
+        hw.generate_default_nbs_configs()
+
+        server = hw.files["server"].ServerConfig
+        server.EndpointStorageType = EEndpointStorageType.ENDPOINT_STORAGE_FILE
+        server.EndpointStorageDir = str(tmp_path)
+
+        storage = hw.files["storage"]
+        storage.DisableLocalService = True
+        storage.HiveLockExpireTimeout = 1000
+        storage.InitialAddClientTimeout = 10000
+        storage.InitialPullDelay = 0
+        storage.BalancerActionDelayInterval = 0
+
+        hw.files["diag"].CpuWaitFilename = ""  # Zero CPU wait without a host cgroup
+        socket_path = tempfile.gettempdir() + '/' + str(uuid.uuid4())
+
+        nbs, client = start(hw)
+        disk_id = "restore"
+        client.create_volume(disk_id, 4096, 2048, storage_media_kind=protos.STORAGE_MEDIA_SSD)
+        client.start_endpoint(
+            socket_path, disk_id, protos.IPC_GRPC, "client",
+            access_mode=protos.VOLUME_ACCESS_READ_ONLY, persistent=True)
+        tablet_id = json.loads(client.execute_DescribeVolume(DiskId=disk_id))["VolumeTabletId"]
+
+        def wait_for_local_tablet(client, timeout=60):
+            def generation():
+                state = json.loads(client.execute_GetTabletState(TabletId=tablet_id))
+                if state["State"] == "RUNNING" and state["LeaderNodeId"] == state["LocalNodeId"]:
+                    return int(state["LeaderGeneration"])
+
+            return yatest_common.wait_for(generation, timeout=timeout)
+
+        nbs.stop()
+        generation = wait_for_local_tablet(control_client)
+
+        storage.DelayLocalMountOnStartup = True
+        nbs, client = start(hw)
+        yatest_common.wait_for(client.list_endpoints, timeout=60)
+        assert wait_for_local_tablet(control_client, timeout=10) == generation
+
+        wait_for_local_tablet(client, timeout=90)
+        pulls = nbs.counters.find({"sensor": "PullCount"})
+        assert pulls and pulls["value"] > 0
