@@ -199,17 +199,17 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     {
         const auto& c = components[7];
         EXPECT_EQ("PageIndex", c["name"].GetString());
-        EXPECT_EQ(32_MB + 108_KB, c["offsetBytes"].GetUInteger());
-        EXPECT_EQ(32_KB, c["sizeBytes"].GetUInteger());
-        EXPECT_EQ(1190ULL, c["slotCount"].GetUInteger());
+        EXPECT_EQ(48_MB + 112_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(20_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(680ULL, c["slotCount"].GetUInteger());
     }
 
     {
         const auto& c = components[8];
         EXPECT_EQ("PageAllocatorBitmap", c["name"].GetString());
-        EXPECT_EQ(32_MB + 140_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(48_MB + 132_KB, c["offsetBytes"].GetUInteger());
         EXPECT_EQ(8_KB, c["sizeBytes"].GetUInteger());
-        EXPECT_EQ(1016ULL, c["slotCount"].GetUInteger());
+        EXPECT_EQ(504ULL, c["slotCount"].GetUInteger());
     }
 
     //
@@ -220,9 +220,9 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     {
         const auto& c = components[9];
         EXPECT_EQ("DataPages", c["name"].GetString());
-        EXPECT_EQ(32_MB + 160_KB, c["offsetBytes"].GetUInteger());
-        EXPECT_EQ(1016 * 32_KB, c["sizeBytes"].GetUInteger());
-        EXPECT_EQ(1016ULL, c["slotCount"].GetUInteger());
+        EXPECT_EQ(48_MB + 160_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(504 * 32_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(504ULL, c["slotCount"].GetUInteger());
         EXPECT_EQ(
             fx.Config.GetExpectedGroupCapacity() - 3 * 32_KB,
             c["offsetBytes"].GetUInteger() + c["sizeBytes"].GetUInteger());
