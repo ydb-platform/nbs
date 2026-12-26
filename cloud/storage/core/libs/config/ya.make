@@ -1,6 +1,7 @@
 LIBRARY()
 
 SRCS(
+    config_preparation_diagnostics.cpp
     config_schema_path.cpp
     runtime_config.cpp
 )
