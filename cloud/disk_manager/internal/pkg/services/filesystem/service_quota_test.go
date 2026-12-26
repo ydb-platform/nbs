@@ -88,7 +88,7 @@ func TestFilesystemServiceGetAndListQuotas(t *testing.T) {
 			QuotaId:      "other",
 		},
 	)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "no such quota")
 
 	mock.AssertExpectationsForObjects(t, storage, nfsFactory, nfsClient)
 }
