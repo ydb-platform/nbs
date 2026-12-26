@@ -134,6 +134,12 @@ type Session interface {
 		unlinkDirectory bool,
 	) error
 
+	SetNodeQuotaID(
+		ctx context.Context,
+		nodeID uint64,
+		quotaID uint32,
+	) error
+
 	SetSession(nfsSession nfs_client.Session)
 
 	GetID() string
