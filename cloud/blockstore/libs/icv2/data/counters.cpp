@@ -21,34 +21,54 @@ TRequestCountersPtr MakeRequestCounters(
     return result;
 }
 
+enum class ESide
+{
+    Outgoing,
+    Incoming,
+    Stub,
+};
+
 TDataPlaneCounters MakeDataCounters(
     const NMonitoring::TDynamicCountersPtr& counters,
-    const TString& direction,
-    NMonitoring::TDynamicCounters::TCounterPtr replyErrors)
+    ESide side)
 {
+    const TString direction = side == ESide::Outgoing ? "Outgoing" : "Incoming";
+    const bool incoming = side != ESide::Outgoing;
+    const bool outgoing = side != ESide::Incoming;
+
     TDataPlaneCounters result;
     TRequestCounters common;
     common.Timeouts = counters->GetCounter(direction + "RequestTimeouts", true);
     common.Rejected = counters->GetCounter(direction + "RequestRejected", true);
     common.Unavailable =
         counters->GetCounter(direction + "RequestUnavailable", true);
-    common.ReplyErrors = std::move(replyErrors);
+    if (incoming) {
+        common.ReplyErrors = counters->GetCounter("IncomingReplyErrors", true);
+    }
     result.Read =
         MakeRequestCounters(counters, direction + "Read", common, true);
     result.Write =
         MakeRequestCounters(counters, direction + "Write", common, true);
     result.Zero =
         MakeRequestCounters(counters, direction + "Zero", common, false);
-    result.Tracker = {
-        .InflightRequests =
-            counters->GetCounter(direction + "InflightRequests", false),
-        .InflightBytes =
-            counters->GetCounter(direction + "InflightBytes", false),
-        .AdmissionLimitReached =
-            counters->GetCounter(direction + "AdmissionLimitReached", true),
-        .ByteBudgetExceeded =
-            counters->GetCounter(direction + "ByteBudgetExceeded", true),
-    };
+
+    auto& tracker = result.Tracker;
+    tracker.InflightRequests =
+        counters->GetCounter(direction + "InflightRequests", false);
+    tracker.InflightBytes =
+        counters->GetCounter(direction + "InflightBytes", false);
+    tracker.ByteBudgetExceeded =
+        counters->GetCounter(direction + "ByteBudgetExceeded", true);
+    if (incoming) {
+        tracker.AdmissionLimitReached =
+            counters->GetCounter("IncomingAdmissionLimitReached", true);
+    }
+    if (outgoing) {
+        tracker.PostponedRequests =
+            counters->GetCounter("OutgoingPostponedRequests", true);
+        tracker.PostponedTimeUs =
+            counters->GetCounter("OutgoingPostponedTimeUs", true);
+    }
     return result;
 }
 
@@ -84,22 +104,20 @@ void CountBytes(const TRequestCounters& counters, ui64 bytes)
 TDataPlaneCounters MakeOutgoingDataCounters(
     const NMonitoring::TDynamicCountersPtr& counters)
 {
-    return MakeDataCounters(counters, "Outgoing", nullptr);
+    return MakeDataCounters(counters, ESide::Outgoing);
 }
 
 TDataPlaneCounters MakeIncomingDataCounters(
     const NMonitoring::TDynamicCountersPtr& counters)
 {
-    return MakeDataCounters(
-        counters,
-        "Incoming",
-        counters->GetCounter("IncomingReplyErrors", true));
+    return MakeDataCounters(counters, ESide::Incoming);
 }
 
 TDataPlaneCounters CreateDataCountersStub()
 {
-    return MakeIncomingDataCounters(
-        MakeIntrusive<NMonitoring::TDynamicCounters>());
+    return MakeDataCounters(
+        MakeIntrusive<NMonitoring::TDynamicCounters>(),
+        ESide::Stub);
 }
 
 }   // namespace NCloud::NBlockStore::NIcV2

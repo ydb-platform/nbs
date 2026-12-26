@@ -109,9 +109,10 @@ message TCellsIcV2Config
     // Service-wide limit for outgoing connections.
     optional uint32 MaxOutgoingConnections = 8;
 
-    // Per-session limit for in-flight outgoing requests.
+    // Per-endpoint limits for outgoing requests. Requests wait in the queue
+    // when either limit is reached. Zero disables the corresponding limit.
     optional uint32 MaxOutgoingInflightRequests = 9;
-    // Per-session byte limit for outgoing writes.
+    // Reads and writes share the byte limit.
     optional uint64 MaxOutgoingInflightBytes = 10;
 
     // Service-wide limit for in-flight incoming requests.

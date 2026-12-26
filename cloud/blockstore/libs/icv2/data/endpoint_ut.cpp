@@ -857,7 +857,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             f.CellCounters.Tracker.InflightBytes->Val());
     }
 
-    Y_UNIT_TEST(CountsLocalRejections)
+    Y_UNIT_TEST(CountsPostponedRequestsSeparatelyFromRejections)
     {
         TDataConfig config;
         config.MaxInflightRequests = 1;
@@ -870,16 +870,25 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             MakeRead(buffer));
         f.Run(0);
 
-        auto rejected =
+        // The request limit only queues the request until the read ends.
+        auto queued =
             f.Endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), MakeZero());
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_REJECTED,
-            Wait(rejected).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Zero->Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT(!queued.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Zero->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT(!f.Counters->FindCounter("OutgoingAdmissionLimitReached"));
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            f.CellCounters.Tracker.AdmissionLimitReached->Val());
+            f.CellCounters.Tracker.PostponedRequests->Val());
+        UNIT_ASSERT(
+            f.Counters->FindCounter("OutgoingPostponedRequests") ==
+            f.CellCounters.Tracker.PostponedRequests);
+        UNIT_ASSERT(
+            f.Counters->FindCounter("OutgoingPostponedTimeUs") ==
+            f.CellCounters.Tracker.PostponedTimeUs);
+        UNIT_ASSERT(!f.Counters->FindCounter("IncomingPostponedRequests"));
+        UNIT_ASSERT(!f.Counters->FindCounter("IncomingPostponedTimeUs"));
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.InflightRequests->Val());
@@ -887,6 +896,10 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         f.ReadCompletion.SetValue({});
         f.Executor->Run();
         UNIT_ASSERT(!HasError(Wait(read)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
+        f.Run(1);
+        UNIT_ASSERT(!HasError(Wait(queued)));
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Zeroes);
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             f.CellCounters.Tracker.InflightRequests->Val());
@@ -899,7 +912,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             E_REJECTED,
             Wait(overBudget).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Write->Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Rejected->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             f.CellCounters.Tracker.ByteBudgetExceeded->Val());
@@ -919,8 +932,8 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             E_ARGUMENT,
             Wait(invalid).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Errors->Val());
-        UNIT_ASSERT_VALUES_EQUAL(2, f.CellCounters.Read->Rejected->Val());
-        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.CellCounters.Read->Rejected->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
     }
 
     Y_UNIT_TEST(ReportsIncomingRequests)
@@ -1312,18 +1325,27 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
                 MakeZero());
             if (targetLimit) {
                 f.Run(1);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    E_REJECTED,
+                    Wait(zero).GetError().GetCode());
+                UNIT_ASSERT_VALUES_EQUAL(0, f.Zeroes);
+                f.ReadCompletion.SetValue({});
+                f.Executor->Run();
+                UNIT_ASSERT(!HasError(Wait(read)));
+                auto next = f.Endpoint->ZeroBlocks(
+                    MakeIntrusive<TCallContext>(),
+                    MakeZero());
+                f.Run(2);
+                UNIT_ASSERT(!HasError(Wait(next)));
+            } else {
+                UNIT_ASSERT(!zero.HasValue());
+                f.ReadCompletion.SetValue({});
+                f.Executor->Run();
+                UNIT_ASSERT(!HasError(Wait(read)));
+                f.Run(1);
+                UNIT_ASSERT(!HasError(Wait(zero)));
+                UNIT_ASSERT_VALUES_EQUAL(1, f.Zeroes);
             }
-            const auto code = Wait(zero).GetError().GetCode();
-            f.ReadCompletion.SetValue({});
-            f.Executor->Run();
-            UNIT_ASSERT(!HasError(Wait(read)));
-            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, code);
-            UNIT_ASSERT_VALUES_EQUAL(0, f.Zeroes);
-            auto next = f.Endpoint->ZeroBlocks(
-                MakeIntrusive<TCallContext>(),
-                MakeZero());
-            f.Run(targetLimit ? 2 : 1);
-            UNIT_ASSERT(!HasError(Wait(next)));
         }
     }
 
@@ -1356,6 +1378,259 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             MakeWrite(buffer));
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(future).GetError().GetCode());
         UNIT_ASSERT(f.Channel->Requests.empty());
+    }
+
+    Y_UNIT_TEST(EndpointQueuesWriteUntilByteBudgetIsReleased)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = BlockSize;
+        TFixture f(config);
+        const TString data(BlockSize, 'w');
+
+        auto first = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(data));
+        auto second = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(data));
+
+        UNIT_ASSERT(!first.HasValue());
+        UNIT_ASSERT(!second.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+
+        f.Run(0);
+        UNIT_ASSERT(!HasError(Wait(first)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
+
+        f.Run(1);
+        UNIT_ASSERT(!HasError(Wait(second)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Writes);
+    }
+
+    Y_UNIT_TEST(EndpointSharesBudgetAndSnapshotsQueuedWrite)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = BlockSize;
+        TFixture f(config);
+        TString buffer(BlockSize, '?');
+        auto read = f.Endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeRead(buffer));
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlockSize,
+            f.CellCounters.Tracker.InflightBytes->Val());
+
+        TString data(BlockSize, 'w');
+        auto request = MakeWrite(data);
+        auto write = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            request);
+        request->Sglist.Close();
+        data = TString(BlockSize, 'b');
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+
+        f.Run(0);
+        UNIT_ASSERT(!HasError(Wait(read)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
+
+        auto next = MakeRequest<NProto::TReadBlocksRequest>();
+        next->SetBlocksCount(1);
+        next->SetBlockSize(BlockSize);
+        auto result = f.Endpoint->ReadBlocks(
+            MakeIntrusive<TCallContext>(),
+            std::move(next));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
+        f.Run(1);
+        UNIT_ASSERT(!HasError(Wait(write)));
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Channel->Requests.size());
+        f.Run(2);
+        auto response = Wait(result);
+        UNIT_ASSERT(!HasError(response));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(BlockSize, 'w'),
+            response.GetBlocks().GetBuffers(0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            f.CellCounters.Tracker.InflightBytes->Val());
+    }
+
+    Y_UNIT_TEST(EndpointRejectsOversizedReadAndDrainsAfterFailure)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = 2 * BlockSize;
+        TFixture f(config);
+        TString big(2 * BlockSize, '?');
+        const TString small(BlockSize, 's');
+        auto first = f.Endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeRead(big));
+        auto second = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(small));
+        TString oversized(3 * BlockSize, '?');
+        auto rejected = f.Endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeRead(oversized));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            Wait(rejected).GetError().GetCode());
+
+        auto third = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(small));
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+        f.Channel->Fail(0, E_TIMEOUT);
+        UNIT_ASSERT_VALUES_EQUAL(E_TIMEOUT, Wait(first).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Channel->Requests.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2 * BlockSize,
+            f.CellCounters.Tracker.InflightBytes->Val());
+        f.Run(1);
+        f.Run(2);
+        UNIT_ASSERT(!HasError(Wait(second)));
+        UNIT_ASSERT(!HasError(Wait(third)));
+    }
+
+    Y_UNIT_TEST(EndpointDrainsAfterConcurrentCompletions)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = 2 * BlockSize;
+        TFixture f(config);
+        const TString small(BlockSize, 's');
+        const TString big(2 * BlockSize, 'b');
+        for (size_t i = 0; i < 32; ++i) {
+            const size_t index = f.Channel->Requests.size();
+            auto first = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(small));
+            auto second = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(small));
+            auto waiting = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(big));
+            UNIT_ASSERT_VALUES_EQUAL(index + 2, f.Channel->Requests.size());
+
+            std::thread completing([&] { f.Channel->Fail(index, E_TIMEOUT); });
+            f.Channel->Fail(index + 1, E_TIMEOUT);
+            completing.join();
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_TIMEOUT,
+                Wait(first).GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_TIMEOUT,
+                Wait(second).GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(index + 3, f.Channel->Requests.size());
+            f.Run(index + 2);
+            UNIT_ASSERT(!HasError(Wait(waiting)));
+        }
+    }
+
+    Y_UNIT_TEST(EndpointStartsQueuedWritesInOrder)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = 2 * BlockSize;
+        TFixture f(config);
+        const TString big(2 * BlockSize, 'b');
+        const TString small(BlockSize, 's');
+
+        auto first = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(small));
+        auto secondRequest = MakeWrite(big);
+        secondRequest->SetStartIndex(2);
+        auto second = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::move(secondRequest));
+        auto thirdRequest = MakeWrite(small);
+        thirdRequest->SetStartIndex(3);
+        auto third = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::move(thirdRequest));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+        auto startIndex = [&](size_t index)
+        {
+            return static_cast<const TEvService::TEvWriteBlocksRequest&>(
+                       *f.Channel->Requests.at(index).Event)
+                .Record.GetStartIndex();
+        };
+
+        f.Run(0);
+        UNIT_ASSERT(!HasError(Wait(first)));
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Channel->Requests.size());
+        UNIT_ASSERT_VALUES_EQUAL(2, startIndex(1));
+
+        f.Run(1);
+        UNIT_ASSERT(!HasError(Wait(second)));
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Channel->Requests.size());
+        UNIT_ASSERT_VALUES_EQUAL(3, startIndex(2));
+
+        f.Run(2);
+        UNIT_ASSERT(!HasError(Wait(third)));
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Writes);
+    }
+
+    Y_UNIT_TEST(EndpointClosesBadChannelBeforeDrainingQueuedWrites)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = BlockSize;
+        TFixture f(config);
+        TString buffer(BlockSize, '?');
+        auto read = f.Endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeRead(buffer));
+        TVector<NThreading::TFuture<NProto::TWriteBlocksLocalResponse>> writes;
+        for (size_t i = 0; i < 32; ++i) {
+            writes.push_back(f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(buffer)));
+        }
+
+        f.Channel->Reply(
+            1,
+            std::make_unique<TEvService::TEvReadBlocksResponse>());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(read).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
+        for (auto& write: writes) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                Wait(write).GetError().GetCode());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            f.CellCounters.Tracker.InflightBytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.CellCounters.Tracker.InflightRequests->Val());
+    }
+
+    Y_UNIT_TEST(EndpointFailsQueuedWriteOnStop)
+    {
+        TDataConfig config;
+        config.MaxInflightBytes = BlockSize;
+        TFixture f(config);
+        const TString data(BlockSize, 'w');
+
+        auto first = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(data));
+        auto second = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(data));
+        UNIT_ASSERT(!second.HasValue());
+
+        bool closedInCallback = true;
+        second.Subscribe(
+            [&](const auto& response)
+            {
+                Y_UNUSED(response);
+                closedInCallback = f.Endpoint->RequestStop().IsReady();
+            });
+        auto closed = f.Endpoint->RequestStop();
+        UNIT_ASSERT(!closedInCallback);
+        UNIT_ASSERT(closed.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(first).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(second).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Channel->Requests.size());
     }
 
     Y_UNIT_TEST(CompletionReleasesLimitsBeforeContinuation)

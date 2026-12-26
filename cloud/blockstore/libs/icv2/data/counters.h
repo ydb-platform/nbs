@@ -34,8 +34,13 @@ struct TRequestTrackerCounters
 {
     NMonitoring::TDynamicCounters::TCounterPtr InflightRequests;
     NMonitoring::TDynamicCounters::TCounterPtr InflightBytes;
-    NMonitoring::TDynamicCounters::TCounterPtr AdmissionLimitReached;
     NMonitoring::TDynamicCounters::TCounterPtr ByteBudgetExceeded;
+    // Incoming only. Reject requests when all slots are in use.
+    NMonitoring::TDynamicCounters::TCounterPtr AdmissionLimitReached;
+    // Outgoing only. Count each waiter once and sum its time in the queue
+    // until dispatch or cancellation.
+    NMonitoring::TDynamicCounters::TCounterPtr PostponedRequests;
+    NMonitoring::TDynamicCounters::TCounterPtr PostponedTimeUs;
 };
 
 // One side of the data plane: Outgoing* for requests sent to a cell,

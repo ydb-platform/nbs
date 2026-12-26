@@ -195,14 +195,12 @@ class TRequestState final
     };
 
     const ITimerPtr Timer;
-    const size_t MaxPendingRequests;
 
     ITaskQueuePtr Completions;
     std::weak_ptr<IConnection> Connection;
     TAdaptiveLock Lock;
     THashMap<ui64, TPendingRequest> Pending;
     TSet<TRequestDeadline> Deadlines;
-    std::atomic<size_t> Outstanding = 0;
     TRequestTimer RequestTimer;
     ui64 NextCookie = 1;
     std::atomic<size_t> CompletionOperations = 0;
@@ -214,10 +212,8 @@ public:
     TRequestState(
         ITimerPtr timer,
         ISchedulerPtr scheduler,
-        ITaskQueuePtr completions,
-        size_t maxPendingRequests)
+        ITaskQueuePtr completions)
         : Timer(std::move(timer))
-        , MaxPendingRequests(maxPendingRequests)
         , Completions(std::move(completions))
         , RequestTimer(std::move(scheduler))
     {}
@@ -227,8 +223,7 @@ public:
         Connection = connection;
     }
 
-    // Reserves a request slot and returns its cookie. Send the request only
-    // after this succeeds.
+    // Register the request before sending so an inline reply can find it.
     TResultOrError<ui64> Admit(
         TInstant deadline,
         ui32 responseType,
@@ -240,11 +235,6 @@ public:
             TGuard<TAdaptiveLock> guard(Lock);
             if (Phase != EPhase::Open) {
                 return MakeError(E_REJECTED, "IC V2 request channel closed");
-            }
-            if (Outstanding.load(std::memory_order_relaxed) >=
-                MaxPendingRequests)
-            {
-                return MakeError(E_REJECTED, "IC V2 request limit reached");
             }
             if (Timer->Now() >= deadline) {
                 return MakeError(E_TIMEOUT, "IC V2 request timed out");
@@ -260,7 +250,6 @@ public:
                 });
             Deadlines.insert(
                 TRequestDeadline{.Deadline = deadline, .Cookie = cookie});
-            Outstanding.fetch_add(1, std::memory_order_relaxed);
             timer = PrepareTimerLocked();
         }
         RequestTimer.Schedule(timer, weak_from_this());
@@ -425,7 +414,6 @@ private:
                     result = std::move(error);
                 }
                 if (promise.Initialized()) {
-                    self->ReleaseRequest();
                     promise.SetValue(std::move(result));
                 }
                 // Drop unsolicited payloads before publishing WhenClosed().
@@ -442,13 +430,6 @@ private:
         }
 
         return RequestTimer.Prepare(Deadlines.begin()->Deadline);
-    }
-
-    void ReleaseRequest()
-    {
-        const auto previous =
-            Outstanding.fetch_sub(1, std::memory_order_relaxed);
-        Y_ABORT_UNLESS(previous);
     }
 
     void TryPublishClosed()
@@ -731,7 +712,7 @@ TResultOrError<IRequestChannelPtr> CreateRequestChannel(
     IRequestChannelHandlerPtr handler)
 {
     if (!transport || !socket || !timer || !scheduler || !completions ||
-        !handler || !config.MaxPendingRequests)
+        !handler)
     {
         return MakeError(
             E_ARGUMENT,
@@ -745,8 +726,7 @@ TResultOrError<IRequestChannelPtr> CreateRequestChannel(
     auto state = std::make_shared<TRequestState>(
         timer,
         std::move(scheduler),
-        std::move(completions),
-        config.MaxPendingRequests);
+        std::move(completions));
     auto channel = std::make_shared<TRequestChannel>(
         std::move(eventTypes),
         std::move(timer),
