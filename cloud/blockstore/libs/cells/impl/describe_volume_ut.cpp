@@ -10,9 +10,12 @@
 #include <cloud/blockstore/libs/service/context.h>
 
 #include <cloud/storage/core/libs/common/scheduler.h>
+#include <cloud/storage/core/libs/common/scheduler_test.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/testing/unittest/registar.h>
+
+#include <contrib/ydb/core/protos/flat_tx_scheme.pb.h>
 
 #include <util/generic/guid.h>
 #include <util/generic/string.h>
@@ -141,6 +144,86 @@ TVector<TCellDescribeResult> RunMonitoringDescribe(
         }
     }
     return plan.Results;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+using TDescribeResponse = NProto::TDescribeVolumeResponse;
+
+TDescribeResponse MakeVolume(const TString& id, const TString& source = {})
+{
+    NProto::TDescribeVolumeResponse response;
+    auto& volume = *response.MutableVolume();
+    volume.SetDiskId(id);
+    if (source) {
+        (*volume.MutableTags())[TString(SourceDiskIdTagName)] = source;
+    }
+    return response;
+}
+
+TDescribeResponse DescribeCopy(
+    const TString& diskId,
+    TVector<TDescribeResponse> replies,
+    bool remote = false,
+    bool exact = false)
+{
+    TCellHostEndpointsByCellId endpoints;
+    auto local = CreateService();
+    auto peer = CreateCellEndpoint("peer", "host", endpoints);
+    const auto& host = remote ? peer : local;
+    const auto& other = remote ? local : peer;
+    const auto missing =
+        ErrorResponse<TDescribeResponse>(E_NOT_FOUND, "missing");
+    other->DescribeVolumePromise.SetValue(missing);
+    if (remote) {
+        // A second host in the same cell may still see neither volume.
+        auto stale = CreateCellEndpoint("peer", "stale", endpoints);
+        stale->DescribeVolumePromise.SetValue(missing);
+    }
+
+    // Only the host that found the follower should see the exact lookup.
+    const TString sourceId = diskId == "disk" ? "disk-copy" : "disk";
+    auto checkHeaders = host->OnDescribeVolume;
+    host->OnDescribeVolume = [&](const NProto::TDescribeVolumeRequest& req)
+    {
+        checkHeaders(req);
+        const auto i = host->DescribeVolumeCalled - 1;
+        UNIT_ASSERT(i < replies.size());
+        UNIT_ASSERT_VALUES_EQUAL(i == 0 ? diskId : sourceId, req.GetDiskId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            exact || i != 0,
+            req.GetHeaders().GetExactDiskIdMatch());
+
+        // Ready futures exercise inline completion of follow-up requests.
+        host->DescribeVolumePromise = NewPromise<TDescribeResponse>();
+        host->DescribeVolumePromise.SetValue(std::move(replies[i]));
+    };
+
+    auto request = CreateDescribeRequest();
+    request.SetDiskId(diskId);
+    request.MutableHeaders()->SetExactDiskIdMatch(exact);
+    NProto::TCellsConfig config;
+    config.AddCells()->SetCellId("peer");
+    TBootstrap bootstrap;
+    bootstrap.Logging = CreateLoggingService("console");
+    bootstrap.Scheduler = CreateScheduler();
+    bootstrap.Scheduler->Start();
+    Y_DEFER
+    {
+        bootstrap.Scheduler->Stop();
+    };
+
+    auto future = DescribeVolume(
+        TCellsConfig(config),
+        request,
+        local,
+        endpoints,
+        false,
+        bootstrap);
+    auto result = future.GetValue(TDuration::Seconds(2));
+    UNIT_ASSERT_VALUES_EQUAL(replies.size(), host->DescribeVolumeCalled);
+    UNIT_ASSERT_VALUES_EQUAL(1, other->DescribeVolumeCalled);
+    return result;
 }
 
 }   // namespace
@@ -854,6 +937,151 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<int>(ECellDescribeStatus::Failed),
             static_cast<int>(results[0].Status));
+    }
+
+    Y_UNIT_TEST(ShouldResolveCopySourceInTheCellThatReturnedTheFollower)
+    {
+        // Reverse copy: the logical name is occupied by the new follower.
+        for (bool remote: {false, true}) {
+            const auto response = DescribeCopy(
+                "disk",
+                {MakeVolume("disk", "disk-copy"), MakeVolume("disk-copy")},
+                remote);
+            UNIT_ASSERT(!HasError(response));
+            UNIT_ASSERT_VALUES_EQUAL(
+                "disk-copy",
+                response.GetVolume().GetDiskId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                remote ? "peer" : "",
+                response.GetCellId());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotRedirectExactOrUnrelatedLookups)
+    {
+        // An exact lookup must not follow even a valid local pair.
+        const auto exact = DescribeCopy(
+            "disk",
+            {MakeVolume("disk", "disk-copy")},
+            false,   // remote
+            true);   // exact
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, exact.GetError().GetCode());
+
+        // A regular leader and an unrelated migration keep the original path.
+        const auto leader = DescribeCopy("disk", {MakeVolume("disk")});
+        UNIT_ASSERT_VALUES_EQUAL("disk", leader.GetVolume().GetDiskId());
+
+        for (const auto* tag: {"peer/disk-copy", "another-disk"}) {
+            const auto response =
+                DescribeCopy("disk", {MakeVolume("disk", tag)});
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_NOT_FOUND,
+                response.GetError().GetCode());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNeverReturnAnUnconfirmedCopySource)
+    {
+        // A missing source may have been removed during handover. Let the
+        // caller retry from the logical ID, even if a peer reports NotFound.
+        const auto pathMissing =
+            MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist);
+        for (const auto& source:
+             {ErrorResponse<TDescribeResponse>(E_NOT_FOUND, "missing"),
+              ErrorResponse<TDescribeResponse>(pathMissing, "missing"),
+              ErrorResponse<TDescribeResponse>(E_REJECTED, "unavailable"),
+              MakeVolume("other"),
+              MakeVolume("disk-copy", "disk")})
+        {
+            const auto response = DescribeCopy(
+                "disk",
+                {MakeVolume("disk", "disk-copy"), source},
+                true);   // remote
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response.GetError().GetCode());
+            UNIT_ASSERT(!response.HasVolume());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldResolveSourceDuringForwardCopy)
+    {
+        // An explicit lookup of the follower may resolve to the original disk.
+        const auto response = DescribeCopy(
+            "disk-copy",
+            {MakeVolume("disk-copy", "disk"), MakeVolume("disk")});
+        UNIT_ASSERT_C(!HasError(response), response.GetError());
+        UNIT_ASSERT_VALUES_EQUAL("disk", response.GetVolume().GetDiskId());
+    }
+
+    Y_UNIT_TEST(ShouldHandleDelayedCopySourceResponse)
+    {
+        for (bool timeout: {false, true}) {
+            auto scheduler = std::make_shared<TTestScheduler>();
+            TBootstrap bootstrap;
+            bootstrap.Logging = CreateLoggingService("console");
+            bootstrap.Scheduler = scheduler;
+
+            auto request = CreateDescribeRequest();
+            request.SetDiskId("disk");
+            auto local = CreateService();
+            auto initial = local->DescribeVolumePromise;
+            auto result = DescribeVolume(
+                TCellsConfig(),
+                request,
+                local,
+                {},
+                false,
+                bootstrap);
+
+            // Deliver the follower after the initial DescribeVolume returns.
+            // Leave the exact lookup pending on a separate promise.
+            local->DescribeVolumePromise = NewPromise<TDescribeResponse>();
+            initial.SetValue(MakeVolume("disk", "disk-copy"));
+            UNIT_ASSERT_VALUES_EQUAL(2, local->DescribeVolumeCalled);
+            UNIT_ASSERT(!result.HasValue());
+
+            // A late source reply must not replace the timeout result.
+            if (timeout) {
+                scheduler->RunAllScheduledTasks();
+                UNIT_ASSERT(result.HasValue());
+            }
+            local->DescribeVolumePromise.SetValue(MakeVolume("disk-copy"));
+            const auto& response = result.GetValue(TDuration::Seconds(2));
+            if (timeout) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    E_REJECTED,
+                    response.GetError().GetCode());
+            } else {
+                UNIT_ASSERT_C(!HasError(response), response.GetError());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    "disk-copy",
+                    response.GetVolume().GetDiskId());
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldPreserveDescribeErrorWhenOtherHostsReportNotFound)
+    {
+        const auto denied =
+            ErrorResponse<TDescribeResponse>(E_UNAUTHORIZED, "access denied");
+
+        // Deliver the error before and after the other hosts report NotFound.
+        for (bool remote: {false, true}) {
+            const auto response = DescribeCopy("disk", {denied}, remote);
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_UNAUTHORIZED,
+                response.GetError().GetCode());
+        }
+
+        // The same rule applies to the exact lookup of the copy source.
+        const auto response = DescribeCopy(
+            "disk",
+            {MakeVolume("disk", "disk-copy"), denied},
+            true);
+        UNIT_ASSERT_VALUES_EQUAL(E_UNAUTHORIZED, response.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "access denied",
+            response.GetError().GetMessage());
+        UNIT_ASSERT(!response.HasVolume());
     }
 }
 

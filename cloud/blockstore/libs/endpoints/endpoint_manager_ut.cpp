@@ -38,6 +38,8 @@
 #include <library/cpp/testing/gmock_in_unittest/gmock.h>
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <contrib/ydb/core/protos/flat_tx_scheme.pb.h>
+
 #include <util/folder/path.h>
 #include <util/folder/tempdir.h>
 #include <util/generic/guid.h>
@@ -2685,6 +2687,81 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             NProto::VOLUME_ACCESS_READ_WRITE,
             NProto::VOLUME_MOUNT_LOCAL,
             2);
+    }
+
+    void CheckRestoreAfterCopySourceRemoval(ui32 notFoundCode)
+    {
+        TTempDir dir;
+        const auto socketPath = (dir.Path() / "testSocket").GetPath();
+        TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
+        bool sourceRemoved = false;
+        TBootstrap bootstrap;
+        auto service = CreateTestService(mountedVolumes);
+        bootstrap.Service = service;
+        auto listener = std::make_shared<TTestEndpointListener>();
+        bootstrap.EndpointListeners = {{NProto::IPC_VHOST, listener}};
+
+        // Restore the persistent endpoint by its logical disk ID.
+        NProto::TStartEndpointRequest request;
+        SetDefaultHeaders(request);
+        request.SetUnixSocketPath(socketPath);
+        request.SetDiskId("disk");
+        request.SetClientId(TestClientId);
+        request.SetIpcType(NProto::IPC_VHOST);
+        request.SetPersistent(true);
+
+        auto [data, error] = SerializeEndpoint(request);
+        UNIT_ASSERT_C(!HasError(error), error);
+        error = bootstrap.EndpointStorage->AddEndpoint(socketPath, data);
+        UNIT_ASSERT_C(!HasError(error), error);
+
+        // The first lookup resolves disk to disk-copy. Handover completes
+        // before the mount reaches the source.
+        service->DescribeVolumeHandler = [&](auto req)
+        {
+            UNIT_ASSERT_VALUES_EQUAL("disk", req->GetDiskId());
+            NProto::TDescribeVolumeResponse response;
+            auto& volume = *response.MutableVolume();
+            volume.SetDiskId(sourceRemoved ? "disk" : "disk-copy");
+            volume.SetBlockSize(DefaultBlockSize);
+            return MakeFuture(std::move(response));
+        };
+        const auto mount = service->MountVolumeHandler;
+        service->MountVolumeHandler = [&, mount](auto req)
+        {
+            if (req->GetDiskId() == "disk-copy") {
+                sourceRemoved = true;
+                return MakeFuture<NProto::TMountVolumeResponse>(
+                    TErrorResponse(notFoundCode, "Copy source was removed"));
+            }
+            return mount(std::move(req));
+        };
+
+        // Run a scheduled retry without sleeping. A terminal error can
+        // also finish restoration without scheduling anything.
+        auto manager = CreateEndpointManager(bootstrap);
+        bootstrap.Start();
+        auto scheduled = bootstrap.Scheduler->WaitForTaskSchedule();
+        auto restored = manager->RestoreEndpoints();
+        WaitAny(scheduled, restored).GetValue(5s);
+        bootstrap.Scheduler->RunAllScheduledTasks();
+        restored.GetValue(5s);
+
+        // Losing the physical source must not remove the logical endpoint.
+        UNIT_ASSERT(sourceRemoved);
+        auto [stored, readError] =
+            bootstrap.EndpointStorage->GetEndpoint(socketPath);
+        UNIT_ASSERT_C(!HasError(readError), readError);
+        UNIT_ASSERT_VALUES_EQUAL(data, stored);
+        UNIT_ASSERT(mountedVolumes.contains("disk"));
+        UNIT_ASSERT(listener->GetEndpoints().contains(socketPath));
+    }
+
+    Y_UNIT_TEST(ShouldRestoreEndpointWhenCopySourceDisappearsBeforeMount)
+    {
+        CheckRestoreAfterCopySourceRemoval(E_NOT_FOUND);
+        CheckRestoreAfterCopySourceRemoval(
+            MAKE_SCHEMESHARD_ERROR(NKikimrScheme::StatusPathDoesNotExist));
     }
 }
 
