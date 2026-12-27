@@ -79,14 +79,6 @@ NProtoPrivate::TShardTopology BuildOrdinaryShardTopology(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <typename TProtoRequest>
-ui64 CalculateByteCount(const TProtoRequest& request)
-{
-    return request.GetLength();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 // Use in diagnostic logs instead of dumping the full shard creation state.
 // Includes the version, target range and config hash, but summarizes the bitmap
 // as bit count, chunk count and total chunk payload bytes, omitting binary data.
