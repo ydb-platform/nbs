@@ -13,6 +13,7 @@ SRCS(
     destroy_session.cpp
     diagnose_filesystem.cpp
     diff.cpp
+    dump_nodes.cpp
     execute_action.cpp
     factory.cpp
     find.cpp

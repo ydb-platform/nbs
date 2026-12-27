@@ -320,6 +320,14 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
+    def dump_nodes(self, fs, *argv):
+        cmd = [
+            self.__binary_path, "dumpnodes",
+            "--filesystem", fs,
+        ] + [str(x) for x in argv] + self.__cmd_opts()
+
+        return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
+
     def set_node_attr(self, fs, node_id, *argv):
         list_args = [str(x) for x in argv]
         cmd = [

@@ -809,6 +809,117 @@ def test_multitablet_findgarbage_in_leader():
     return ret
 
 
+def __parse_dump_nodes(out):
+    # returns a list of tablets, {node id: size} for each of them
+    tablets = []
+    for line in out.decode("utf-8").splitlines():
+        kind, *fields = line.split("\t")
+        if kind == "T":
+            tablets.append({"id": fields[0], "sizes": {}})
+            assert int(fields[1]) == BLOCK_SIZE
+        elif kind == "S":
+            tablets[-1]["stats"] = json.loads(fields[0])["Stats"]
+        elif kind == "N":
+            node_id = int(fields[0])
+            assert node_id not in tablets[-1]["sizes"]
+            tablets[-1]["sizes"][node_id] = int(fields[1])
+        elif kind == "E":
+            sizes = tablets[-1]["sizes"].values()
+            assert fields[0] == tablets[-1]["id"]
+            tablets[-1]["status"] = fields[1]
+            tablets[-1]["nodes"] = int(fields[2])
+            assert int(fields[3]) == len(sizes)
+            assert int(fields[4]) == sum(sizes)
+            tablets[-1]["blocks"] = int(fields[5])
+        else:
+            assert False, line
+    return tablets
+
+
+def __write_files(client, fs_id, sizes):
+    # returns {node id: size}
+    result = {}
+    for path, size in sizes.items():
+        data_file = os.path.join(common.output_path(), "data.txt")
+        with open(data_file, "w") as f:
+            f.write("x" * size)
+        client.write(fs_id, path, "--data", data_file)
+        stat = json.loads(client.stat(fs_id, path))
+        result[int(stat["Id"])] = size
+    return result
+
+
+def test_dump_nodes():
+    client, _ = __init_test()
+    client.create("fs0", "test_cloud", "test_folder", BLOCK_SIZE, BLOCKS_COUNT)
+
+    client.mkdir("fs0", "/a")
+    client.mkdir("fs0", "/a/b")
+    client.mkdir("fs0", "/empty")
+    sizes = {"/f": 1, "/a/f": BLOCK_SIZE, "/a/b/f": 40 * BLOCK_SIZE + 1}
+    # several pages of the listing
+    sizes.update({"/a/b/f%s" % i: i + 1 for i in range(20)})
+    expected = __write_files(client, "fs0", sizes)
+    client.ln("fs0", "/link", "--symlink", "/f")
+
+    tablets = __parse_dump_nodes(
+        client.dump_nodes("fs0", "--page-size", 16, "--delay-ms", 0))
+
+    assert len(tablets) == 1
+    assert tablets[0]["id"] == "fs0"
+    assert tablets[0]["status"] == "listed"
+    assert tablets[0]["sizes"] == expected
+    # 3 directories and a symlink
+    assert tablets[0]["nodes"] == len(expected) + 4
+    stats = tablets[0]["stats"]
+    assert int(stats["UsedNodesCount"]) == tablets[0]["nodes"]
+    # the symlink takes one block
+    assert tablets[0]["blocks"] == 1 + sum(
+        (x + BLOCK_SIZE - 1) // BLOCK_SIZE for x in expected.values())
+    assert int(stats["UsedBlocksCount"]) == tablets[0]["blocks"]
+
+    client.destroy("fs0")
+
+
+def test_multitablet_dump_nodes():
+    client, _ = __init_test()
+
+    shard_ids = ["fs0-shard1", "fs0-shard2"]
+    __create_multitablet_fs(client, "fs0", shard_ids)
+    client.mkdir("fs0", "/a")
+    expected = __write_files(
+        client,
+        "fs0",
+        {"/a/f%s" % i: i * BLOCK_SIZE + 1 for i in range(20)})
+
+    tablets = __parse_dump_nodes(
+        client.dump_nodes("fs0", "--page-size", 100, "--delay-ms", 0))
+
+    assert [x["id"] for x in tablets] == ["fs0"] + shard_ids
+    # the main tablet has the directory tree, but no data
+    assert tablets[0]["status"] == "nodata"
+    assert not tablets[0]["sizes"]
+
+    actual = {}
+    for tablet in tablets[1:]:
+        assert tablet["nodes"] == int(tablet["stats"].get("UsedNodesCount", 0))
+        assert not actual.keys() & tablet["sizes"].keys()
+        actual.update(tablet["sizes"])
+    assert actual == expected
+
+    # only the given shard is dumped
+    for shard_id, expected_tablet in zip(shard_ids, tablets[1:]):
+        shard_tablets = __parse_dump_nodes(
+            client.dump_nodes(shard_id, "--page-size", 100, "--delay-ms", 0))
+        assert len(shard_tablets) == 1
+        for key in ("id", "status", "sizes", "nodes", "blocks"):
+            assert shard_tablets[0][key] == expected_tablet[key]
+
+    client.destroy("fs0")
+    for shard_id in shard_ids:
+        client.destroy(shard_id)
+
+
 def test_large_file():
     TiB = 1024 * 1024 * 1024 * 1024
 
