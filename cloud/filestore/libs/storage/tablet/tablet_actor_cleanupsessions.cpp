@@ -324,6 +324,7 @@ void TCleanupSessionsActor::HandleSessionDestroyed(
         Sessions[ev->Cookie].GetSessionId().c_str(),
         FormatError(msg->GetError()).c_str());
 
+    // only the first error is saved
     if (HasError(msg->GetError()) && !HasError(Error)) {
         Error = msg->GetError();
     }
