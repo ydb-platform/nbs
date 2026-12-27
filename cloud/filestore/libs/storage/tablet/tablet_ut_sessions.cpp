@@ -2090,6 +2090,62 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.AcquireLock(handle, 1, 0, 1_KB);
     }
 
+    Y_UNIT_TEST(ShouldDestroySessionsUponSyncShardSessions)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs_s1" /* fileSystemId */,
+            "main_fs" /* mainFileSystemId */);
+
+        auto makeRequest = [] (
+            const TString& clientId,
+            const TString& sessionId)
+        {
+            NProto::TCreateSessionInternalRequest request;
+            request.MutableHeaders()->SetClientId(clientId);
+            request.MutableHeaders()->SetSessionId(sessionId);
+            return request;
+        };
+
+        auto describeSessions = [&] () {
+            THashMap<TString, NProtoPrivate::TTabletSessionInfo> sessions;
+            auto response = tablet.DescribeSessions();
+            for (auto& session: *response->Record.MutableSessions()) {
+                const TString sessionId = session.GetSessionId();
+                sessions[sessionId] = std::move(session);
+            }
+            return sessions;
+        };
+
+        tablet.SyncShardSessions(
+            TVector<NProto::TCreateSessionInternalRequest>{
+                makeRequest("client1", "session1"),
+                makeRequest("client2", "session2")});
+
+        // the session is destroyed along with its handles
+        tablet.SetHeaders("client2", "session2", 0);
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        CreateHandle(tablet, nodeId);
+
+        // session3 is the one which the tablet doesn't have
+        tablet.SyncShardSessions(
+            TVector<NProto::TCreateSessionInternalRequest>{},
+            TVector<TString>{"session2", "session3"});
+
+        // the response comes when the sessions are destroyed
+        auto sessions = describeSessions();
+        UNIT_ASSERT_VALUES_EQUAL(1, sessions.size());
+        UNIT_ASSERT_VALUES_EQUAL("client1", sessions["session1"].GetClientId());
+    }
+
     Y_UNIT_TEST(ShouldRejectSyncShardSessionsInMainTablet)
     {
         TTestEnv env;

@@ -1628,8 +1628,10 @@ message TSyncShardSessionsRequest
     // The sessions to create or to recover.
     repeated NProto.TCreateSessionInternalRequest SessionsToCreate = 3;
 
-    // TODO(#8091): SessionsToDestroy - the sessions which the shard has and
-    // the main tablet doesn't.
+    // The ids of the sessions which the shard has and the main tablet
+    // doesn't. The shard destroys them the way it destroys its timed out
+    // sessions and responds after that.
+    repeated string SessionsToDestroy = 4;
 }
 
 message TSyncShardSessionsResponse

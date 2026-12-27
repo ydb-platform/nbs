@@ -208,11 +208,22 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         // Shard 2 loses the session of client2: the sync should create it.
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers2);
 
+        // and gets a session which the main tablet doesn't have
+        TIndexTabletClient shard2(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.Shard2TabletId,
+            {}, // config
+            false // updateConfig
+        );
+        shard2.InitSession("stale_client", "stale_session");
+
         {
             const auto sessions =
                 DescribeSessionsById(service, fsConfig.Shard2Id);
-            UNIT_ASSERT_VALUES_EQUAL(1, sessions.size());
+            UNIT_ASSERT_VALUES_EQUAL(2, sessions.size());
             UNIT_ASSERT(sessions.contains(headers1.SessionId));
+            UNIT_ASSERT(sessions.contains("stale_session"));
         }
 
         // Shard 1 describes 2 orphans and gets both sessions. When it's done,
@@ -248,6 +259,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             }
         }
 
+        // The shard responds to SyncShardSessions when the stale session is
+        // destroyed, so it's gone by the end of the sync.
         {
             const auto sessions =
                 DescribeSessionsById(service, fsConfig.Shard2Id);

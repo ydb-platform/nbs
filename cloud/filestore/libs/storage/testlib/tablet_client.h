@@ -278,12 +278,16 @@ public:
     }
 
     auto CreateSyncShardSessionsRequest(
-        TVector<NProto::TCreateSessionInternalRequest> sessionsToCreate)
+        TVector<NProto::TCreateSessionInternalRequest> sessionsToCreate,
+        const TVector<TString>& sessionsToDestroy = {})
     {
         auto request =
             std::make_unique<TEvIndexTablet::TEvSyncShardSessionsRequest>();
         for (auto& session: sessionsToCreate) {
             *request->Record.AddSessionsToCreate() = std::move(session);
+        }
+        for (const auto& sessionId: sessionsToDestroy) {
+            request->Record.AddSessionsToDestroy(sessionId);
         }
         return request;
     }

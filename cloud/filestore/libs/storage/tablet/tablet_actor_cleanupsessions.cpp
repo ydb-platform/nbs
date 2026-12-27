@@ -229,11 +229,17 @@ STFUNC(TSyncShardSessionsOneByOneActor::StateWork)
 class TCleanupSessionsActor final
     : public TActorBootstrapped<TCleanupSessionsActor>
 {
+public:
+    // makes the response to the request which the sessions are destroyed for
+    using TResponseBuilder =
+        std::function<IEventBasePtr(const NProto::TError&)>;
+
 private:
     const TString LogTag;
     const TActorId Tablet;
     const TRequestInfoPtr RequestInfo;
     const TVector<NProto::TSession> Sessions;
+    const TResponseBuilder BuildResponse;
 
     size_t ResponsesCollected = 0;
 
@@ -242,7 +248,8 @@ public:
         TString logTag,
         TActorId tablet,
         TRequestInfoPtr requestInfo,
-        TVector<NProto::TSession> sessions);
+        TVector<NProto::TSession> sessions,
+        TResponseBuilder buildResponse);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -269,11 +276,13 @@ TCleanupSessionsActor::TCleanupSessionsActor(
         TString logTag,
         TActorId tablet,
         TRequestInfoPtr requestInfo,
-        TVector<NProto::TSession> sessions)
+        TVector<NProto::TSession> sessions,
+        TResponseBuilder buildResponse)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , RequestInfo(std::move(requestInfo))
     , Sessions(std::move(sessions))
+    , BuildResponse(std::move(buildResponse))
 {}
 
 void TCleanupSessionsActor::Bootstrap(const TActorContext& ctx)
@@ -341,9 +350,7 @@ void TCleanupSessionsActor::ReplyAndDie(
 
     if (RequestInfo->Sender != Tablet) {
         // reply to caller
-        using TResponse = TEvIndexTabletPrivate::TEvCleanupSessionsResponse;
-        auto response = std::make_unique<TResponse>(error);
-        NCloud::Reply(ctx, *RequestInfo, std::move(response));
+        NCloud::Reply(ctx, *RequestInfo, BuildResponse(error));
     }
 
     Die(ctx);
@@ -506,22 +513,39 @@ void TIndexTabletActor::HandleCleanupSessions(
         sessions.size(),
         std::memory_order_relaxed);
 
-    TVector<NProto::TSession> list(sessions.size());
-    for (size_t i = 0; i < sessions.size(); ++i) {
-        list[i].CopyFrom(*sessions[i]);
-    }
-
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    CleanupSessions(
+        ctx,
+        std::move(requestInfo),
+        sessions,
+        [] (const NProto::TError& error) {
+            using TResponse = TEvIndexTabletPrivate::TEvCleanupSessionsResponse;
+            return std::make_unique<TResponse>(error);
+        });
+}
+
+void TIndexTabletActor::CleanupSessions(
+    const TActorContext& ctx,
+    TRequestInfoPtr requestInfo,
+    const TVector<TSession*>& sessions,
+    std::function<IEventBasePtr(const NProto::TError&)> buildResponse)
+{
+    TVector<NProto::TSession> list(sessions.size());
+    for (size_t i = 0; i < sessions.size(); ++i) {
+        list[i].CopyFrom(*sessions[i]);
+    }
+
     auto actor = std::make_unique<TCleanupSessionsActor>(
         LogTag,
         ctx.SelfID,
         std::move(requestInfo),
-        std::move(list));
+        std::move(list),
+        std::move(buildResponse));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);

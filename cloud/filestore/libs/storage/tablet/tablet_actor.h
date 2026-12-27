@@ -371,6 +371,15 @@ private:
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
+    // Destroys the sessions, each of them via DestroySessionInternal, and
+    // then replies to the request with what buildResponse returns. See
+    // TCleanupSessionsActor.
+    void CleanupSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const TVector<TSession*>& sessions,
+        std::function<NActors::IEventBasePtr(const NProto::TError&)>
+            buildResponse);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,

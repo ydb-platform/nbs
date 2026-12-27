@@ -413,9 +413,11 @@ void TIndexTabletActor::HandleSyncShardSessions(
     auto* msg = ev->Get();
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s SyncShardSessions: %d sessions to create, sender: %s",
+        "%s SyncShardSessions: %d sessions to create, %d to destroy"
+        ", sender: %s",
         LogTag.c_str(),
         msg->Record.SessionsToCreateSize(),
+        msg->Record.SessionsToDestroySize(),
         ToString(ev->Sender).c_str());
 
     if (IsMainTablet()) {
@@ -497,16 +499,40 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
+    TVector<TSession*> sessionsToDestroy;
+    for (const auto& sessionId: args.Request.GetSessionsToDestroy()) {
+        if (auto* session = FindSession(sessionId)) {
+            sessionsToDestroy.push_back(session);
+        }
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s SyncShardSessions completed: %d sessions (%s)",
+        "%s SyncShardSessions: %d sessions created (%s), %lu to destroy",
         LogTag.c_str(),
         args.Request.SessionsToCreateSize(),
-        FormatError(args.Error).c_str());
+        FormatError(args.Error).c_str(),
+        sessionsToDestroy.size());
 
-    auto response =
-        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(
-            args.Error);
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    using TResponse = TEvIndexTablet::TEvSyncShardSessionsResponse;
+
+    if (sessionsToDestroy.empty()) {
+        NCloud::Reply(
+            ctx,
+            *args.RequestInfo,
+            std::make_unique<TResponse>(args.Error));
+        return;
+    }
+
+    // The sessions which the main tablet doesn't have are destroyed the way
+    // the timed out ones are, and then the response is sent.
+    CleanupSessions(
+        ctx,
+        args.RequestInfo,
+        sessionsToDestroy,
+        [error = args.Error] (const NProto::TError& destroyError) {
+            return std::make_unique<TResponse>(
+                HasError(error) ? error : destroyError);
+        });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
