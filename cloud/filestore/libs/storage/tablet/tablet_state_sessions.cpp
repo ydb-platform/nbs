@@ -687,11 +687,11 @@ void TIndexTabletState::AddSessionHistoryEntry(
 
 TIndexTabletState::TCreateSessionRequests
 TIndexTabletState::BuildCreateSessionRequests(
-    const THashSet<TString>& filter) const
+    const THashSet<TString>& sessionsToExclude) const
 {
     TCreateSessionRequests requests;
     for (const auto& s: Impl->Sessions) {
-        if (filter.contains(s.GetSessionId())) {
+        if (sessionsToExclude.contains(s.GetSessionId())) {
             continue;
         }
 

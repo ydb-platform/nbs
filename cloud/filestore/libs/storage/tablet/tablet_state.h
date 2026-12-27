@@ -1005,7 +1005,7 @@ public:
     using TCreateSessionRequests =
         TVector<NProto::TCreateSessionInternalRequest>;
     TCreateSessionRequests BuildCreateSessionRequests(
-        const THashSet<TString>& filter) const;
+        const THashSet<TString>& sessionsToExclude) const;
     TVector<TMonSessionInfo> GetActiveSessionInfos() const;
     TVector<TMonSessionInfo> GetOrphanSessionInfos() const;
     TSessionsStats CalculateSessionsStats() const;

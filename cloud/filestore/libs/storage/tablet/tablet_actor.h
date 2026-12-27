@@ -366,6 +366,10 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    void StartSyncShardSessions(
+        const NActors::TActorContext& ctx,
+        TVector<TString> shardIds,
+        TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,

@@ -469,6 +469,9 @@ void TIndexTabletActor::ExecuteTx_SyncShardSessions(
             args.RequestInfo->Sender,
             sessionOptions);
 
+        // TODO(#8091): delete the unconfirmed data of a recovered session
+        // (result.Recovered), as CreateSession does
+
         // A session which can't be created doesn't prevent the creation of
         // the other ones, but the sender should know that it hasn't created
         // all of them.

@@ -496,6 +496,10 @@ public:
     [[nodiscard]] bool GetEnableRdmaForWrites() const;
 
     bool GetPermanentReadWriteDataActorsEnabled() const;
+
+    bool GetLazyShardSessionsEnabled() const;
+    ui32 GetMaxSyncShardSessionsRequestsInFlight() const;
+    TDuration GetSyncShardSessionsRequestTimeout() const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

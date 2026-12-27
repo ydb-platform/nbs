@@ -54,6 +54,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(FilterAliveNodes,                       __VA_ARGS__)                   \
     xxx(GenerateCommitId,                       __VA_ARGS__)                   \
     xxx(SyncShardSessionsOneByOne,              __VA_ARGS__)                   \
+    xxx(PrepareSyncShardSessions,               __VA_ARGS__)                   \
     xxx(LoadCompactionMapChunk,                 __VA_ARGS__)                   \
     xxx(PrepareRenameNodeInSource,              __VA_ARGS__)                   \
     xxx(CommitRenameNodeInSource,               __VA_ARGS__)                   \
@@ -235,6 +236,7 @@ struct TEvIndexTabletPrivate
 
     struct TSyncSessionsCompleted
     {
+        // the sessions which the sync has sent, by shard: for the log
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
@@ -247,6 +249,20 @@ struct TEvIndexTabletPrivate
     struct TSyncShardSessionsOneByOneResponse
     {
         TShardSessionsInfo Info;
+    };
+
+    //
+    // PrepareSyncShardSessions
+    //
+
+    struct TPrepareSyncShardSessionsRequest
+    {
+        NProtoPrivate::TDescribeSessionsResponse DescribeSessionsResponse;
+    };
+
+    struct TPrepareSyncShardSessionsResponse
+    {
+        NProtoPrivate::TSyncShardSessionsRequest SyncShardSessionsRequest;
     };
 
     //
