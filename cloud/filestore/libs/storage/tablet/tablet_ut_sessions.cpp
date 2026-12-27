@@ -2167,6 +2167,22 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         // session2 should be usable
         CreateHandle(tablet, nodeId);
+
+        // TODO(#8091): uncomment. A client which restarts should get session2
+        // back, but the tablet doesn't find it by the client id and creates a
+        // new session: when session2 was created, SessionByClient kept
+        // session1 for the client, and this entry was erased along with
+        // session1.
+        // auto restored = tablet.CreateSessionInternal(
+        //     "client",
+        //     "session4",
+        //     "" /* checkpointId */,
+        //     0 /* mountSeqNo */,
+        //     false /* readOnly */,
+        //     true /* restoreClientSession */);
+        // UNIT_ASSERT_VALUES_EQUAL(
+        //     "session2",
+        //     restored->Record.GetSessionId());
     }
 
     Y_UNIT_TEST(ShouldDestroySessionWithReadOnlySubSession)
@@ -2187,8 +2203,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.InitSession("client", "session", "", 1, false);
         tablet.InitSession("client", "session", "", 2, true);
 
-        // TODO(#8091): uncomment. The session is never destroyed after a
-        // restart of the tablet, see TCleanupSessionsActor::DestroySessions.
+        // TODO(#8091): uncomment. After a restart the tablet doesn't have the
+        // subsessions, and DestroySessionInternal with the seqno of the
+        // read-only one does nothing and responds with S_OK: the session is
+        // never destroyed, however many times it is synced.
         // tablet.RebootTablet();
 
         auto syncAndCountSessions = [&] () {
@@ -2200,7 +2218,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         // TODO(#8091): one sync should be enough. DestroySessionInternal with
         // the seqno of a read-only subsession deletes only this subsession if
-        // the session has a read-write one.
+        // the session has a read-write one, and responds with S_OK.
         UNIT_ASSERT_VALUES_EQUAL(1, syncAndCountSessions());
         UNIT_ASSERT_VALUES_EQUAL(0, syncAndCountSessions());
     }

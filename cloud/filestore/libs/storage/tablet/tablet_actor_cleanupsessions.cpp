@@ -226,15 +226,17 @@ STFUNC(TSyncShardSessionsOneByOneActor::StateWork)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+template <typename TResponse>
 class TCleanupSessionsActor final
-    : public TActorBootstrapped<TCleanupSessionsActor>
+    : public TActorBootstrapped<TCleanupSessionsActor<TResponse>>
 {
 private:
+    using TBase = TActorBootstrapped<TCleanupSessionsActor<TResponse>>;
+
     const TString LogTag;
     const TActorId Tablet;
     const TRequestInfoPtr RequestInfo;
     const TVector<NProto::TSession> Sessions;
-    const TCleanupSessionsResponseBuilder BuildResponse;
 
     size_t ResponsesCollected = 0;
     // the first error of DestroySessionInternal
@@ -245,8 +247,7 @@ public:
         TString logTag,
         TActorId tablet,
         TRequestInfoPtr requestInfo,
-        TVector<NProto::TSession> sessions,
-        TCleanupSessionsResponseBuilder buildResponse);
+        TVector<NProto::TSession> sessions);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -267,26 +268,28 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCleanupSessionsActor::TCleanupSessionsActor(
+template <typename TResponse>
+TCleanupSessionsActor<TResponse>::TCleanupSessionsActor(
         TString logTag,
         TActorId tablet,
         TRequestInfoPtr requestInfo,
-        TVector<NProto::TSession> sessions,
-        TCleanupSessionsResponseBuilder buildResponse)
+        TVector<NProto::TSession> sessions)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , RequestInfo(std::move(requestInfo))
     , Sessions(std::move(sessions))
-    , BuildResponse(std::move(buildResponse))
 {}
 
-void TCleanupSessionsActor::Bootstrap(const TActorContext& ctx)
+template <typename TResponse>
+void TCleanupSessionsActor<TResponse>::Bootstrap(const TActorContext& ctx)
 {
     DestroySessions(ctx);
-    Become(&TThis::StateWork);
+    TBase::Become(&TCleanupSessionsActor<TResponse>::StateWork);
 }
 
-void TCleanupSessionsActor::DestroySessions(const TActorContext& ctx)
+template <typename TResponse>
+void TCleanupSessionsActor<TResponse>::DestroySessions(
+    const TActorContext& ctx)
 {
     for (size_t i = 0; i < Sessions.size(); ++i) {
         LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
@@ -300,18 +303,14 @@ void TCleanupSessionsActor::DestroySessions(const TActorContext& ctx)
         auto* headers = request->Record.MutableHeaders();
         headers->SetSessionId(Sessions[i].GetSessionId());
         headers->SetClientId(Sessions[i].GetClientId());
-        // TODO(#8091): destroy the whole session. If its latest subsession is
-        // read-only while another one is read-write, the request with
-        // MaxSeqNo deletes only the latest subsession, and after a restart of
-        // the tablet it does nothing: the response is S_OK, and the session
-        // is never destroyed.
         headers->SetSessionSeqNo(Sessions[i].GetMaxSeqNo());
 
         NCloud::Send(ctx, Tablet, std::move(request), i);
     }
 }
 
-void TCleanupSessionsActor::HandleSessionDestroyed(
+template <typename TResponse>
+void TCleanupSessionsActor<TResponse>::HandleSessionDestroyed(
     const TEvIndexTablet::TEvDestroySessionInternalResponse::TPtr& ev,
     const TActorContext& ctx)
 {
@@ -334,7 +333,8 @@ void TCleanupSessionsActor::HandleSessionDestroyed(
     }
 }
 
-void TCleanupSessionsActor::HandlePoisonPill(
+template <typename TResponse>
+void TCleanupSessionsActor<TResponse>::HandlePoisonPill(
     const TEvents::TEvPoisonPill::TPtr& ev,
     const TActorContext& ctx)
 {
@@ -342,7 +342,8 @@ void TCleanupSessionsActor::HandlePoisonPill(
     ReplyAndDie(ctx, MakeError(E_REJECTED, "tablet is shutting down"));
 }
 
-void TCleanupSessionsActor::ReplyAndDie(
+template <typename TResponse>
+void TCleanupSessionsActor<TResponse>::ReplyAndDie(
     const TActorContext& ctx,
     const NProto::TError& error)
 {
@@ -355,13 +356,15 @@ void TCleanupSessionsActor::ReplyAndDie(
 
     if (RequestInfo->Sender != Tablet) {
         // reply to caller
-        NCloud::Reply(ctx, *RequestInfo, BuildResponse(error));
+        auto response = std::make_unique<TResponse>(error);
+        NCloud::Reply(ctx, *RequestInfo, std::move(response));
     }
 
-    Die(ctx);
+    TBase::Die(ctx);
 }
 
-STFUNC(TCleanupSessionsActor::StateWork)
+template <typename TResponse>
+STFUNC(TCleanupSessionsActor<TResponse>::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
@@ -514,25 +517,19 @@ void TIndexTabletActor::HandleCleanupSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    CleanupSessions(
-        ctx,
-        std::move(requestInfo),
-        sessions,
-        [] (const NProto::TError& error) {
-            using TResponse = TEvIndexTabletPrivate::TEvCleanupSessionsResponse;
-            return std::make_unique<TResponse>(error);
-        });
+    using TResponse = TEvIndexTabletPrivate::TEvCleanupSessionsResponse;
+    CleanupSessions<TResponse>(ctx, std::move(requestInfo), sessions);
 }
 
+template <typename TResponse>
 void TIndexTabletActor::CleanupSessions(
     const TActorContext& ctx,
     TRequestInfoPtr requestInfo,
-    const TVector<TSession*>& sessions,
-    TCleanupSessionsResponseBuilder buildResponse)
+    const TVector<TSession*>& sessions)
 {
     if (sessions.empty()) {
         // nothing to destroy
-        NCloud::Reply(ctx, *requestInfo, buildResponse({}));
+        NCloud::Reply(ctx, *requestInfo, std::make_unique<TResponse>());
         ScheduleCleanupSessions(ctx);
         return;
     }
@@ -542,16 +539,22 @@ void TIndexTabletActor::CleanupSessions(
         list[i].CopyFrom(*sessions[i]);
     }
 
-    auto actor = std::make_unique<TCleanupSessionsActor>(
+    auto actor = std::make_unique<TCleanupSessionsActor<TResponse>>(
         LogTag,
         ctx.SelfID,
         std::move(requestInfo),
-        std::move(list),
-        std::move(buildResponse));
+        std::move(list));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
 }
+
+// for SyncShardSessions, which is in tablet_actor_createsession.cpp
+template void TIndexTabletActor::CleanupSessions<
+    TEvIndexTablet::TEvSyncShardSessionsResponse>(
+        const TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const TVector<TSession*>& sessions);
 
 void TIndexTabletActor::HandleCleanupSessionsCompleted(
     const TEvIndexTabletPrivate::TEvCleanupSessionsCompleted::TPtr& ev,

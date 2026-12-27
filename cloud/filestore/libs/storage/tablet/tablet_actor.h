@@ -136,13 +136,6 @@ void CompleteResponse(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Makes the response to the request which TIndexTabletActor::CleanupSessions
-// is called for.
-using TCleanupSessionsResponseBuilder =
-    std::function<NActors::IEventBasePtr(const NProto::TError&)>;
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TIndexTabletActor final
     : public NActors::TActor<TIndexTabletActor>
     , public TTabletBase<TIndexTabletActor>
@@ -378,14 +371,12 @@ private:
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
-    // Destroys the sessions via DestroySessionInternal and then replies to
-    // the request with what buildResponse makes of the first error, if any.
-    // See TCleanupSessionsActor.
+    // Destroys the sessions via DestroySessionInternal.
+    template <typename TResponse>
     void CleanupSessions(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
-        const TVector<TSession*>& sessions,
-        TCleanupSessionsResponseBuilder buildResponse);
+        const TVector<TSession*>& sessions);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
