@@ -18,12 +18,17 @@ namespace {
 // gets E_REJECTED.
 void FailDestroySessionInternal(TTestEnv& env, ui32 nodeIdx)
 {
-    env.GetRuntime().SetEventFilter(
-        [nodeIdx] (auto& runtime, TAutoPtr<NActors::IEventHandle>& event) {
+    auto& runtime = env.GetRuntime();
+
+    // An observer and not an event filter: a filter is called from within
+    // Send, i.e. while the sender is still in its Bootstrap, and runtime.Send
+    // delivers the response to it at once.
+    runtime.SetObserverFunc(
+        [&runtime, nodeIdx] (TAutoPtr<NActors::IEventHandle>& event) {
             if (event->GetTypeRewrite() !=
                     TEvIndexTablet::EvDestroySessionInternalRequest)
             {
-                return false;
+                return NKikimr::TTestActorRuntime::DefaultObserverFunc(event);
             }
 
             using TResponse = TEvIndexTablet::TEvDestroySessionInternalResponse;
@@ -37,7 +42,7 @@ void FailDestroySessionInternal(TTestEnv& env, ui32 nodeIdx)
                     0,   // flags
                     event->Cookie),
                 nodeIdx);
-            return true;
+            return NKikimr::TTestActorRuntime::EEventAction::DROP;
         });
 }
 
@@ -2181,6 +2186,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         // a migration: seqno 1 is read-write, seqno 2 is read-only
         tablet.InitSession("client", "session", "", 1, false);
         tablet.InitSession("client", "session", "", 2, true);
+
+        // TODO(#8091): uncomment. The session is never destroyed after a
+        // restart of the tablet, see TCleanupSessionsActor::DestroySessions.
+        // tablet.RebootTablet();
 
         auto syncAndCountSessions = [&] () {
             tablet.SyncShardSessions(

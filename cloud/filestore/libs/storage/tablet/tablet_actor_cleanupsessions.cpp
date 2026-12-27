@@ -300,6 +300,11 @@ void TCleanupSessionsActor::DestroySessions(const TActorContext& ctx)
         auto* headers = request->Record.MutableHeaders();
         headers->SetSessionId(Sessions[i].GetSessionId());
         headers->SetClientId(Sessions[i].GetClientId());
+        // TODO(#8091): destroy the whole session. If its latest subsession is
+        // read-only while another one is read-write, the request with
+        // MaxSeqNo deletes only the latest subsession, and after a restart of
+        // the tablet it does nothing: the response is S_OK, and the session
+        // is never destroyed.
         headers->SetSessionSeqNo(Sessions[i].GetMaxSeqNo());
 
         NCloud::Send(ctx, Tablet, std::move(request), i);
