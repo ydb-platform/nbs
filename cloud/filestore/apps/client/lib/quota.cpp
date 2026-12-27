@@ -6,7 +6,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TSetQuotaCommand final
+class TCreateQuotaCommand final
     : public TFileStoreCommand
 {
 private:
@@ -15,12 +15,12 @@ private:
     ui64 MaxNodes = 0;
 
 public:
-    TSetQuotaCommand()
+    TCreateQuotaCommand()
     {
         Opts.AddLongOption("name")
             .Required()
             .RequiredArgument("STR")
-            .Help("creates the quota or replaces both its limits")
+            .Help("quota name, fails if it exists with other limits")
             .StoreResult(&Name);
 
         Opts.AddLongOption("max-bytes")
@@ -40,14 +40,73 @@ public:
     {
         auto callContext = PrepareCallContext();
 
-        auto request = std::make_shared<NProto::TSetQuotaRequest>();
+        auto request = std::make_shared<NProto::TCreateQuotaRequest>();
         request->SetFileSystemId(FileSystemId);
         request->SetName(Name);
         request->SetMaxBytes(MaxBytes);
         request->SetMaxNodes(MaxNodes);
 
         auto response = WaitFor(
-            Client->SetQuota(std::move(callContext), std::move(request)));
+            Client->CreateQuota(std::move(callContext), std::move(request)));
+
+        if (HasError(response)) {
+            STORAGE_THROW_SERVICE_ERROR(response.GetError());
+        }
+
+        if (JsonOutput) {
+            response.PrintJSON(Cout);
+        } else {
+            Cout << ProtoMessagePrinter.ToString(response.GetQuota()) << Endl;
+        }
+
+        return true;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TUpdateQuotaCommand final
+    : public TFileStoreCommand
+{
+private:
+    TString Name;
+    ui64 MaxBytes = 0;
+    ui64 MaxNodes = 0;
+
+public:
+    TUpdateQuotaCommand()
+    {
+        Opts.AddLongOption("name")
+            .Required()
+            .RequiredArgument("STR")
+            .Help("quota name, the quota must exist")
+            .StoreResult(&Name);
+
+        Opts.AddLongOption("max-bytes")
+            .Required()
+            .RequiredArgument("NUM")
+            .Help("byte limit, 0 means unlimited")
+            .StoreResult(&MaxBytes);
+
+        Opts.AddLongOption("max-nodes")
+            .Required()
+            .RequiredArgument("NUM")
+            .Help("node limit, 0 means unlimited")
+            .StoreResult(&MaxNodes);
+    }
+
+    bool Execute() override
+    {
+        auto callContext = PrepareCallContext();
+
+        auto request = std::make_shared<NProto::TUpdateQuotaRequest>();
+        request->SetFileSystemId(FileSystemId);
+        request->SetName(Name);
+        request->SetMaxBytes(MaxBytes);
+        request->SetMaxNodes(MaxNodes);
+
+        auto response = WaitFor(
+            Client->UpdateQuota(std::move(callContext), std::move(request)));
 
         if (HasError(response)) {
             STORAGE_THROW_SERVICE_ERROR(response.GetError());
@@ -141,9 +200,14 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCommandPtr NewSetQuotaCommand()
+TCommandPtr NewCreateQuotaCommand()
 {
-    return std::make_shared<TSetQuotaCommand>();
+    return std::make_shared<TCreateQuotaCommand>();
+}
+
+TCommandPtr NewUpdateQuotaCommand()
+{
+    return std::make_shared<TUpdateQuotaCommand>();
 }
 
 TCommandPtr NewDeleteQuotaCommand()

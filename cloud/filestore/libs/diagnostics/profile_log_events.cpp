@@ -206,7 +206,8 @@ void FinalizeProfileLogRequestInfo(
     IMPLEMENT_DEFAULT_METHOD(ListEndpoints)
     IMPLEMENT_DEFAULT_METHOD(KickEndpoint)
     IMPLEMENT_DEFAULT_METHOD(ExecuteAction)
-    IMPLEMENT_DEFAULT_METHOD(SetQuota)
+    IMPLEMENT_DEFAULT_METHOD(CreateQuota)
+    IMPLEMENT_DEFAULT_METHOD(UpdateQuota)
     IMPLEMENT_DEFAULT_METHOD(DeleteQuota)
     IMPLEMENT_DEFAULT_METHOD(ListQuotas)
 
@@ -680,7 +681,8 @@ void UpdateRangeNodeIds(
     IMPLEMENT_DEFAULT_METHOD(CancelAddData, NProtoPrivate)
     IMPLEMENT_DEFAULT_METHOD(Fsync, NProto)
     IMPLEMENT_DEFAULT_METHOD(FsyncDir, NProto)
-    IMPLEMENT_DEFAULT_METHOD(SetQuota, NProto)
+    IMPLEMENT_DEFAULT_METHOD(CreateQuota, NProto)
+    IMPLEMENT_DEFAULT_METHOD(UpdateQuota, NProto)
     IMPLEMENT_DEFAULT_METHOD(DeleteQuota, NProto)
     IMPLEMENT_DEFAULT_METHOD(ListQuotas, NProto)
 

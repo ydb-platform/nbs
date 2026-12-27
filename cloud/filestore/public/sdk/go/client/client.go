@@ -607,9 +607,9 @@ func (client *Client) SetNodeQuotaID(
 	return err
 }
 
-// Creates the quota or replaces its limits, the quota id is assigned by the
-// filesystem.
-func (client *Client) SetQuota(
+// Creates the quota, the quota id is assigned by the filesystem. Creating an
+// existing quota with the same limits is a no-op, with other limits it fails.
+func (client *Client) CreateQuota(
 	ctx context.Context,
 	fileSystemID string,
 	name string,
@@ -617,14 +617,38 @@ func (client *Client) SetQuota(
 	maxNodes uint64,
 ) (*protos.TQuota, error) {
 
-	req := &protos.TSetQuotaRequest{
+	req := &protos.TCreateQuotaRequest{
 		FileSystemId: fileSystemID,
-		QuotaKey:     &protos.TSetQuotaRequest_Name{Name: name},
+		QuotaKey:     &protos.TCreateQuotaRequest_Name{Name: name},
 		MaxBytes:     maxBytes,
 		MaxNodes:     maxNodes,
 	}
 
-	resp, err := client.Impl.SetQuota(ctx, req)
+	resp, err := client.Impl.CreateQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return resp.GetQuota(), nil
+}
+
+// Replaces both limits of an existing quota.
+func (client *Client) UpdateQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (*protos.TQuota, error) {
+
+	req := &protos.TUpdateQuotaRequest{
+		FileSystemId: fileSystemID,
+		QuotaKey:     &protos.TUpdateQuotaRequest_Name{Name: name},
+		MaxBytes:     maxBytes,
+		MaxNodes:     maxNodes,
+	}
+
+	resp, err := client.Impl.UpdateQuota(ctx, req)
 	if err != nil {
 		return nil, err
 	}

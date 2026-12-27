@@ -178,13 +178,23 @@ func (c *NfsClientMock) SetNodeAttr(
 	return res, args.Error(1)
 }
 
-func (c *NfsClientMock) SetQuota(
+func (c *NfsClientMock) CreateQuota(
 	ctx context.Context,
-	req *protos.TSetQuotaRequest,
-) (*protos.TSetQuotaResponse, error) {
+	req *protos.TCreateQuotaRequest,
+) (*protos.TCreateQuotaResponse, error) {
 
 	args := c.Called(ctx, req)
-	res, _ := args.Get(0).(*protos.TSetQuotaResponse)
+	res, _ := args.Get(0).(*protos.TCreateQuotaResponse)
+	return res, args.Error(1)
+}
+
+func (c *NfsClientMock) UpdateQuota(
+	ctx context.Context,
+	req *protos.TUpdateQuotaRequest,
+) (*protos.TUpdateQuotaResponse, error) {
+
+	args := c.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TUpdateQuotaResponse)
 	return res, args.Error(1)
 }
 

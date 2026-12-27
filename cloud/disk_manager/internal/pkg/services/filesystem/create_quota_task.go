@@ -75,7 +75,7 @@ func (t *createQuotaTask) Run(
 	}
 	defer client.Close()
 
-	err = client.SetQuota(
+	err = client.CreateQuota(
 		ctx,
 		t.request.Filesystem.FilesystemId,
 		t.request.QuotaId,

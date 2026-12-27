@@ -37,7 +37,8 @@ namespace NCloud::NFileStore {
     xxx(CreateCheckpoint,                   __VA_ARGS__)                       \
     xxx(DestroyCheckpoint,                  __VA_ARGS__)                       \
                                                                                \
-    xxx(SetQuota,                           __VA_ARGS__)                       \
+    xxx(CreateQuota,                        __VA_ARGS__)                       \
+    xxx(UpdateQuota,                        __VA_ARGS__)                       \
     xxx(DeleteQuota,                        __VA_ARGS__)                       \
     xxx(ListQuotas,                         __VA_ARGS__)                       \
                                                                                \
@@ -223,10 +224,11 @@ enum class EFileStoreRequest
     FuseFsync = 66,
     FuseFsyncDir = 67,
     AsyncDestroyHandle = 68,
-    SetQuota = 69,
+    CreateQuota = 69,
     DeleteQuota = 70,
     ListQuotas = 71,
-    MAX = 72,
+    UpdateQuota = 72,
+    MAX = 73,
 };
 
 constexpr size_t FileStoreRequestCount = static_cast<size_t>(EFileStoreRequest::MAX);

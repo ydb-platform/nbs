@@ -78,7 +78,8 @@ TPermissionList GetRequestPermissions(EFileStoreRequest requestType)
             return CreatePermissionList({
                 EPermission::Read,
                 EPermission::Write});
-        case EFileStoreRequest::SetQuota:
+        case EFileStoreRequest::CreateQuota:
+        case EFileStoreRequest::UpdateQuota:
         case EFileStoreRequest::DeleteQuota:
             return CreatePermissionList({EPermission::Update});
         case EFileStoreRequest::ListQuotas:

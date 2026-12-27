@@ -1000,7 +1000,7 @@ func TestQuotas(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, quotas)
 
-	err = client.SetQuota(ctx, filesystemID, "quota", 1024*1024, 10)
+	err = client.CreateQuota(ctx, filesystemID, "quota", 1024*1024, 10)
 	require.NoError(t, err)
 
 	quotas, err = client.ListQuotas(ctx, filesystemID)
@@ -1013,15 +1013,16 @@ func TestQuotas(t *testing.T) {
 
 	quotaID := quotas[0].QuotaID
 
-	err = client.SetQuota(ctx, filesystemID, "quota", 2*1024*1024, 20)
+	// A repeated create of the same quota is a no-op.
+	err = client.CreateQuota(ctx, filesystemID, "quota", 1024*1024, 10)
 	require.NoError(t, err)
 
 	quotas, err = client.ListQuotas(ctx, filesystemID)
 	require.NoError(t, err)
 	require.Len(t, quotas, 1)
 	require.Equal(t, quotaID, quotas[0].QuotaID)
-	require.Equal(t, uint64(2*1024*1024), quotas[0].MaxBytes)
-	require.Equal(t, uint64(20), quotas[0].MaxNodes)
+	require.Equal(t, uint64(1024*1024), quotas[0].MaxBytes)
+	require.Equal(t, uint64(10), quotas[0].MaxNodes)
 
 	err = client.DeleteQuota(ctx, filesystemID, "quota")
 	require.NoError(t, err)

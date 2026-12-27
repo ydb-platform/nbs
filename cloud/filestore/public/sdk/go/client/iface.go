@@ -103,10 +103,15 @@ type ClientIface interface {
 		req *protos.TSetNodeAttrRequest,
 	) (*protos.TSetNodeAttrResponse, error)
 
-	SetQuota(
+	CreateQuota(
 		ctx context.Context,
-		req *protos.TSetQuotaRequest,
-	) (*protos.TSetQuotaResponse, error)
+		req *protos.TCreateQuotaRequest,
+	) (*protos.TCreateQuotaResponse, error)
+
+	UpdateQuota(
+		ctx context.Context,
+		req *protos.TUpdateQuotaRequest,
+	) (*protos.TUpdateQuotaResponse, error)
 
 	DeleteQuota(
 		ctx context.Context,

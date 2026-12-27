@@ -26,14 +26,14 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
-        auto quota1 = tablet.SetQuota("quota1", 1_GB, 10)->Record.GetQuota();
+        auto quota1 = tablet.CreateQuota("quota1", 1_GB, 10)->Record.GetQuota();
         UNIT_ASSERT_VALUES_EQUAL(1u, quota1.GetQuotaId());
         UNIT_ASSERT_VALUES_EQUAL("quota1", quota1.GetName());
         UNIT_ASSERT_VALUES_EQUAL(1_GB, quota1.GetMaxBytes());
         UNIT_ASSERT_VALUES_EQUAL(10u, quota1.GetMaxNodes());
         UNIT_ASSERT(quota1.GetCreationTimestampUs() != 0);
 
-        auto quota2 = tablet.SetQuota("quota2", 2_GB, 20)->Record.GetQuota();
+        auto quota2 = tablet.CreateQuota("quota2", 2_GB, 20)->Record.GetQuota();
         UNIT_ASSERT_VALUES_EQUAL(2u, quota2.GetQuotaId());
 
         auto response = tablet.ListQuotas();
@@ -52,7 +52,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         UNIT_ASSERT_VALUES_EQUAL(20u, quotaById[2].GetMaxNodes());
     }
 
-    Y_UNIT_TEST(ShouldUpsertQuotaByNamePreservingIdAndCreationTimestamp)
+    Y_UNIT_TEST(ShouldKeepExistingQuotaUponCreateAndReplaceLimitsUponUpdate)
     {
         TTestEnv env;
 
@@ -61,20 +61,31 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
-        auto created = tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota();
-        auto resetSame = tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota();
-        auto updated = tablet.SetQuota("quota", 2_GB, 200)->Record.GetQuota();
+        // only an existing quota can be updated
+        auto response = tablet.AssertUpdateQuotaFailed("quota", 2_GB, 200);
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, response->GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, tablet.ListQuotas()->Record.QuotasSize());
 
-        UNIT_ASSERT_VALUES_EQUAL(created.GetQuotaId(), resetSame.GetQuotaId());
+        auto created =
+            tablet.CreateQuota("quota", 1_GB, 100)->Record.GetQuota();
+
+        // a repeated create changes nothing
+        auto repeated = tablet.CreateQuota("quota", 1_GB, 100);
+        UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, repeated->GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            created.GetQuotaId(),
+            repeated->Record.GetQuota().GetQuotaId());
+
+        // and it can't change the limits
+        auto rejected = tablet.AssertCreateQuotaFailed("quota", 2_GB, 200);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, rejected->GetError().GetCode());
+
+        auto updated =
+            tablet.UpdateQuota("quota", 2_GB, 200)->Record.GetQuota();
+
         UNIT_ASSERT_VALUES_EQUAL(created.GetQuotaId(), updated.GetQuotaId());
-
-        UNIT_ASSERT_VALUES_EQUAL(1_GB, resetSame.GetMaxBytes());
         UNIT_ASSERT_VALUES_EQUAL(2_GB, updated.GetMaxBytes());
         UNIT_ASSERT_VALUES_EQUAL(200u, updated.GetMaxNodes());
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            created.GetCreationTimestampUs(),
-            resetSame.GetCreationTimestampUs());
         UNIT_ASSERT_VALUES_EQUAL(
             created.GetCreationTimestampUs(),
             updated.GetCreationTimestampUs());
@@ -94,12 +105,14 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         tablet.DeleteQuota("quota");   // noop, nothing exists yet
 
         const auto quotaId =
-            tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota().GetQuotaId();
+            tablet.CreateQuota("quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
         tablet.DeleteQuota("quota");
         UNIT_ASSERT_VALUES_EQUAL(0, tablet.ListQuotas()->Record.QuotasSize());
 
         // nodes may still carry the old id, so the same name gets a new one
-        auto quota = tablet.SetQuota("quota", 2_GB, 200)->Record.GetQuota();
+        auto quota = tablet.CreateQuota("quota", 2_GB, 200)->Record.GetQuota();
         UNIT_ASSERT_VALUES_UNEQUAL(quotaId, quota.GetQuotaId());
         UNIT_ASSERT_VALUES_EQUAL(2_GB, quota.GetMaxBytes());
         UNIT_ASSERT_VALUES_EQUAL(200u, quota.GetMaxNodes());
@@ -108,11 +121,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         tablet.DeleteQuota("quota");
         tablet.RebootTablet();
         const auto newQuotaId =
-            tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota().GetQuotaId();
+            tablet.CreateQuota("quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
         UNIT_ASSERT_VALUES_EQUAL(quota.GetQuotaId() + 1, newQuotaId);
     }
 
-    Y_UNIT_TEST(ShouldRejectSetQuotaPastMaxQuotasLimit)
+    Y_UNIT_TEST(ShouldRejectCreateQuotaPastMaxQuotasLimit)
     {
         TTestEnv env;
 
@@ -122,26 +137,26 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
         for (ui32 i = 1; i <= MaxQuotas; ++i) {
-            tablet.SetQuota(TStringBuilder() << "quota" << i, 1_GB, 100);
+            tablet.CreateQuota(TStringBuilder() << "quota" << i, 1_GB, 100);
         }
         UNIT_ASSERT_VALUES_EQUAL(
             MaxQuotas,
             tablet.ListQuotas()->Record.QuotasSize());
 
         // a brand new name past the limit is rejected
-        tablet.AssertSetQuotaFailed("extra", 1_GB, 100);
+        tablet.AssertCreateQuotaFailed("extra", 1_GB, 100);
         UNIT_ASSERT_VALUES_EQUAL(
             MaxQuotas,
             tablet.ListQuotas()->Record.QuotasSize());
 
         // updating an already-existing quota is still allowed at the limit
-        auto quota = tablet.SetQuota("quota1", 2_GB, 200)->Record.GetQuota();
+        auto quota = tablet.UpdateQuota("quota1", 2_GB, 200)->Record.GetQuota();
         UNIT_ASSERT_VALUES_EQUAL(2_GB, quota.GetMaxBytes());
         UNIT_ASSERT_VALUES_EQUAL(200u, quota.GetMaxNodes());
 
         // freeing up a slot by deleting one allows a new name again
         tablet.DeleteQuota("quota1");
-        tablet.SetQuota("extra", 1_GB, 100);
+        tablet.CreateQuota("extra", 1_GB, 100);
         UNIT_ASSERT_VALUES_EQUAL(
             MaxQuotas,
             tablet.ListQuotas()->Record.QuotasSize());
@@ -160,10 +175,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         // a shard may still hold quotas already deleted on the main tablet, so
         // it accepts any quota the main tablet propagates
         for (ui32 quotaId = 1; quotaId <= MaxQuotas + 1; ++quotaId) {
-            auto request = tablet.CreateSetQuotaRequest("", 1_GB, 100);
+            auto request = tablet.CreateCreateQuotaRequest("", 1_GB, 100);
             request->Record.SetQuotaId(quotaId);
             tablet.SendRequest(std::move(request));
-            auto response = tablet.RecvSetQuotaResponse();
+            auto response = tablet.RecvCreateQuotaResponse();
             UNIT_ASSERT_VALUES_EQUAL_C(
                 S_OK,
                 response->GetError().GetCode(),
@@ -175,7 +190,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
             tablet.ListQuotas()->Record.QuotasSize());
     }
 
-    Y_UNIT_TEST(ShouldRejectInvalidSetQuotaRequest)
+    Y_UNIT_TEST(ShouldRejectInvalidCreateQuotaRequest)
     {
         TTestEnv env;
 
@@ -184,14 +199,17 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
-        tablet.AssertSetQuotaFailed("", 1_GB, 100);
-        tablet.AssertSetQuotaFailed(TString(MaxQuotaName + 1, 'q'), 1_GB, 100);
+        tablet.AssertCreateQuotaFailed("", 1_GB, 100);
+        tablet.AssertCreateQuotaFailed(
+            TString(MaxQuotaName + 1, 'q'),
+            1_GB,
+            100);
 
         // ids are assigned by the main tablet, not by the caller
-        auto request = tablet.CreateSetQuotaRequest("quota", 1_GB, 100);
+        auto request = tablet.CreateCreateQuotaRequest("quota", 1_GB, 100);
         request->Record.SetQuotaId(42);
         tablet.SendRequest(std::move(request));
-        auto response = tablet.RecvSetQuotaResponse();
+        auto response = tablet.RecvCreateQuotaResponse();
         UNIT_ASSERT_VALUES_EQUAL_C(
             E_ARGUMENT,
             response->GetError().GetCode(),
@@ -210,7 +228,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
         const auto quotaId =
-            tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota().GetQuotaId();
+            tablet.CreateQuota("quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         tablet.AssertDeleteQuotaFailed("");
 
@@ -236,7 +256,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
-        auto quota = tablet.SetQuota("quota", 1_GB, 100)->Record.GetQuota();
+        auto quota = tablet.CreateQuota("quota", 1_GB, 100)->Record.GetQuota();
 
         tablet.RebootTablet();
 
@@ -252,7 +272,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         // the name still resolves to the same quota
         UNIT_ASSERT_VALUES_EQUAL(
             quota.GetQuotaId(),
-            tablet.SetQuota("quota", 2_GB, 200)
+            tablet.CreateQuota("quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId());
     }
@@ -266,7 +286,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
-        tablet.SetQuota("quota1", 1_GB, 10);
+        tablet.CreateQuota("quota1", 1_GB, 10);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -301,7 +321,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
-        tablet.SetQuota("quota1", 1_GB, 10);
+        tablet.CreateQuota("quota1", 1_GB, 10);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -360,7 +380,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -414,7 +434,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -441,7 +461,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        // quota 99 is never defined via SetQuota - attaching a directory to
+        // quota 99 is never defined via CreateQuota - attaching a directory to
         // it is rejected, same as attaching to any other nonexistent quota
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -458,7 +478,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -481,7 +501,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         // deleted one are no longer charged
         UNIT_ASSERT_VALUES_EQUAL(
             2u,
-            tablet.SetQuota("quota1", 1_GB, 100)
+            tablet.CreateQuota("quota1", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId());
         CreateNode(tablet, TCreateNodeArgs::File(dirId, "file2"));
@@ -501,7 +521,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
 
         // two separate directories, both attached to the same quota
         auto dir1Id =
@@ -541,8 +561,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
-        tablet.SetQuota("quota2", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota2", 1_GB, 100);
 
         auto dir1Id =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir1"));
@@ -616,8 +636,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
-        tablet.SetQuota("quota1", 1_GB, 10);
-        tablet.SetQuota("quota2", 2_GB, 20);
+        tablet.CreateQuota("quota1", 1_GB, 10);
+        tablet.CreateQuota("quota2", 2_GB, 20);
 
         auto dirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
@@ -638,7 +658,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 
         // a directory attached to a new quota of the same name
         auto createQuotaDir = [&] (const TString& name) {
-            const ui32 quotaId = tablet.SetQuota(name, 1_GB, 100)
+            const ui32 quotaId = tablet.CreateQuota(name, 1_GB, 100)
                                      ->Record.GetQuota()
                                      .GetQuotaId();
             auto dirId = CreateNode(
@@ -691,7 +711,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
         tablet.InitSession("client", "session");
 
-        tablet.SetQuota("quota1", 1_GB, 100);
+        tablet.CreateQuota("quota1", 1_GB, 100);
 
         auto emptyDirId =
             CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "empty"));
@@ -703,7 +723,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         CreateNode(tablet, TCreateNodeArgs::File(dirId, "file"));
 
         tablet.DeleteQuota("quota1");
-        tablet.SetQuota("quota2", 1_GB, 100);
+        tablet.CreateQuota("quota2", 1_GB, 100);
 
         tablet.SetNodeAttr(TSetNodeAttrArgs(emptyDirId).SetQuotaId(2));
         CreateNode(tablet, TCreateNodeArgs::File(emptyDirId, "file"));

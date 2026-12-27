@@ -51,7 +51,8 @@ TCommandPtr NewRemoveNodeXAttrCommand();
 TCommandPtr NewAcquireLockCommand();
 TCommandPtr NewReleaseLockCommand();
 TCommandPtr NewTestLockCommand();
-TCommandPtr NewSetQuotaCommand();
+TCommandPtr NewCreateQuotaCommand();
+TCommandPtr NewUpdateQuotaCommand();
 TCommandPtr NewDeleteQuotaCommand();
 TCommandPtr NewListQuotasCommand();
 
@@ -65,6 +66,7 @@ static const TMap<TString, TFactoryFunc> Commands = {
     { "addclusternode", NewAddClusterNodeCommand },
     { "alter", NewAlterCommand },
     { "create", NewCreateCommand },
+    { "createquota", NewCreateQuotaCommand },
     { "createsession", NewCreateSessionCommand },
     { "deletequota", NewDeleteQuotaCommand },
     { "describe", NewDescribeCommand },
@@ -97,12 +99,12 @@ static const TMap<TString, TFactoryFunc> Commands = {
     { "rm", NewRmCommand },
     { "setnodeattr", NewSetNodeAttrCommand },
     { "setnodexattr", NewSetNodeXAttrCommand },
-    { "setquota", NewSetQuotaCommand },
     { "startendpoint", NewStartEndpointCommand },
     { "stat", NewStatCommand },
     { "stopendpoint", NewStopEndpointCommand },
     { "testlock", NewTestLockCommand },
     { "touch", NewTouchCommand },
+    { "updatequota", NewUpdateQuotaCommand },
     { "write", NewWriteCommand },
     { "ping", NewPingCommand },
     { "diagnosefilesystem", NewDiagnoseFilesystemCommand },

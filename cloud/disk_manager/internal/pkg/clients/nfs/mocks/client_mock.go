@@ -210,7 +210,7 @@ func (c *ClientMock) ConfigureShards(
 	return args.Error(0)
 }
 
-func (c *ClientMock) SetQuota(
+func (c *ClientMock) CreateQuota(
 	ctx context.Context,
 	filesystemID string,
 	name string,

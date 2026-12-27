@@ -359,20 +359,36 @@ func (client *durableClient) SetNodeAttr(
 	return resp.(*protos.TSetNodeAttrResponse), err
 }
 
-func (client *durableClient) SetQuota(
+func (client *durableClient) CreateQuota(
 	ctx context.Context,
-	req *protos.TSetQuotaRequest,
-) (*protos.TSetQuotaResponse, error) {
+	req *protos.TCreateQuotaRequest,
+) (*protos.TCreateQuotaResponse, error) {
 
 	resp, err := client.executeRequest(
 		ctx,
 		req,
 		func(ctx context.Context) (response, error) {
-			return client.impl.SetQuota(ctx, req)
+			return client.impl.CreateQuota(ctx, req)
 		},
 	)
 
-	return resp.(*protos.TSetQuotaResponse), err
+	return resp.(*protos.TCreateQuotaResponse), err
+}
+
+func (client *durableClient) UpdateQuota(
+	ctx context.Context,
+	req *protos.TUpdateQuotaRequest,
+) (*protos.TUpdateQuotaResponse, error) {
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.UpdateQuota(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TUpdateQuotaResponse), err
 }
 
 func (client *durableClient) DeleteQuota(

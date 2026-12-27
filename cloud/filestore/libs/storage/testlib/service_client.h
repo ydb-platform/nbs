@@ -697,14 +697,30 @@ public:
         return request;
     }
 
-    auto CreateSetQuotaRequest(
+    auto CreateCreateQuotaRequest(
         const THeaders& headers,
         const TString& fileSystemId,
         const TString& name,
         ui64 maxBytes,
         ui64 maxNodes = 0)
     {
-        auto request = std::make_unique<TEvService::TEvSetQuotaRequest>();
+        auto request = std::make_unique<TEvService::TEvCreateQuotaRequest>();
+        headers.Fill(request->Record);
+        request->Record.SetFileSystemId(fileSystemId);
+        request->Record.SetName(name);
+        request->Record.SetMaxBytes(maxBytes);
+        request->Record.SetMaxNodes(maxNodes);
+        return request;
+    }
+
+    auto CreateUpdateQuotaRequest(
+        const THeaders& headers,
+        const TString& fileSystemId,
+        const TString& name,
+        ui64 maxBytes,
+        ui64 maxNodes = 0)
+    {
+        auto request = std::make_unique<TEvService::TEvUpdateQuotaRequest>();
         headers.Fill(request->Record);
         request->Record.SetFileSystemId(fileSystemId);
         request->Record.SetName(name);
