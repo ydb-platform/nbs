@@ -524,7 +524,7 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
     }
 
     // The sessions which the main tablet doesn't have are destroyed the way
-    // the timed out ones are, and then the response is sent.
+    // the timed out ones are.
     CleanupSessions(
         ctx,
         args.RequestInfo,
