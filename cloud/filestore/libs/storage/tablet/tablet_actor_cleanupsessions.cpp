@@ -240,7 +240,7 @@ private:
 
     size_t ResponsesCollected = 0;
     // the first error of DestroySessionInternal
-    NProto::TError Error;
+    NProto::TError FirstError;
 
 public:
     TCleanupSessionsActor(
@@ -323,13 +323,12 @@ void TCleanupSessionsActor<TResponse>::HandleSessionDestroyed(
         Sessions[ev->Cookie].GetSessionId().c_str(),
         FormatError(msg->GetError()).c_str());
 
-    // only the first error is saved
-    if (HasError(msg->GetError()) && !HasError(Error)) {
-        Error = msg->GetError();
+    if (HasError(msg->GetError()) && !HasError(FirstError)) {
+        FirstError = msg->GetError();
     }
 
     if (++ResponsesCollected == Sessions.size()) {
-        ReplyAndDie(ctx, Error);
+        ReplyAndDie(ctx, FirstError);
     }
 }
 
