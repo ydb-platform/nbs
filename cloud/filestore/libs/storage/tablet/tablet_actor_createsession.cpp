@@ -513,16 +513,6 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
         FormatError(args.Error).c_str(),
         sessionsToDestroy.size());
 
-    using TResponse = TEvIndexTablet::TEvSyncShardSessionsResponse;
-
-    if (sessionsToDestroy.empty()) {
-        NCloud::Reply(
-            ctx,
-            *args.RequestInfo,
-            std::make_unique<TResponse>(args.Error));
-        return;
-    }
-
     // The sessions which the main tablet doesn't have are destroyed the way
     // the timed out ones are.
     CleanupSessions(
@@ -530,6 +520,7 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
         args.RequestInfo,
         sessionsToDestroy,
         [error = args.Error] (const NProto::TError& destroyError) {
+            using TResponse = TEvIndexTablet::TEvSyncShardSessionsResponse;
             return std::make_unique<TResponse>(
                 HasError(error) ? error : destroyError);
         });

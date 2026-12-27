@@ -272,19 +272,19 @@ void TSyncShardSessionsActor::HandlePrepareSyncShardSessionsResponse(
 
     auto& record = msg->SyncShardSessionsRequest;
 
-    const ui32 sessionCount = record.SessionsToCreateSize();
-    const ui32 staleSessionCount = record.SessionsToDestroySize();
-    if (!sessionCount && !staleSessionCount) {
+    const ui32 sessionCount =
+        record.SessionsToCreateSize() + record.SessionsToDestroySize();
+    if (!sessionCount) {
         // the shard is up to date
         FinishShard(ctx, shardIdx);
         return;
     }
 
     LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
-        "%s Sending %u sessions to create and %u to destroy to shard %s",
+        "%s Sending %d sessions to create and %d to destroy to shard %s",
         LogTag.c_str(),
-        sessionCount,
-        staleSessionCount,
+        record.SessionsToCreateSize(),
+        record.SessionsToDestroySize(),
         ShardIds[shardIdx].c_str());
 
     shard->Step = EStep::SyncShardSessions;
@@ -310,7 +310,7 @@ void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
     const auto& error = ev->Get()->GetError();
     if (HasError(error)) {
         LOG_ERROR(ctx, TFileStoreComponents::TABLET_WORKER,
-            "%s[%s] failed to create sessions: %s",
+            "%s[%s] failed to sync sessions: %s",
             LogTag.c_str(),
             shardId.c_str(),
             FormatError(error).c_str());
