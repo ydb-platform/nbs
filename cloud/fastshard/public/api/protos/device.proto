@@ -41,7 +41,9 @@ message TAcquireDevicesRequest
 
     // Generation of the client. The storage node remembers the generation of
     // the last acquire or release per device and rejects a request from the
-    // same client with a lower generation. 0 disables the check.
+    // same client with a lower generation. 0 disables this check.
+    // After the acquire by a writer with a generation, the devices reject the
+    // writes with another generation.
     uint32 Generation = 3;
 
     // Identifier of the fastshard the devices belong to.
@@ -222,6 +224,9 @@ message TWriteLogRecordRequest
 
     // Prev log sequence number used to validate order.
     uint64 PrevLogSequenceNumber = 5;
+
+    // Generation of the client.
+    uint32 Generation = 6;
 }
 
 message TWriteLogRecordResponse
@@ -293,6 +298,9 @@ message TAdvanceLsnLowWatermarkRequest
     // The records with LogSequenceNumber below this value may be applied to
     // their final locations and dropped from the journal.
     uint64 LsnLowWatermark = 3;
+
+    // Generation of the client.
+    uint32 Generation = 4;
 }
 
 message TAdvanceLsnLowWatermarkResponse
@@ -318,6 +326,9 @@ message TWritePagesRequest
     // Pages to write to the data area, past the journal. A journal record
     // for a page keeps precedence until it is flushed.
     repeated TDevicePageGroup PageGroups = 3;
+
+    // Generation of the client.
+    uint32 Generation = 4;
 }
 
 message TWritePagesResponse

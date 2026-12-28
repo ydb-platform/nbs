@@ -25,6 +25,12 @@ public:
         return MakeFuture();
     }
 
+    TFuture<NProto::TError> UpdateGeneration(ui32 generation) final
+    {
+        Y_UNUSED(generation);
+        return MakeFuture<NProto::TError>();
+    }
+
     TFuture<TResultOrError<ui64>> ReadPages(
         TVector<TPageRangeView> rangeViews) final
     {
@@ -39,11 +45,12 @@ public:
     }
 
     TFuture<NProto::TError> WriteLogRecord(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) final
     {
-        Y_UNUSED(ranges, lsn, prevLsn);
+        Y_UNUSED(generation, ranges, lsn, prevLsn);
         return MakeFuture<NProto::TError>();
     }
 
@@ -55,16 +62,19 @@ public:
         return MakeFuture<TResultOrError<TJournalTail>>(TJournalTail());
     }
 
-    TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) final
+    TFuture<NProto::TError> AdvanceWatermark(
+        ui32 generation,
+        ui64 lsnLowWatermark) final
     {
-        Y_UNUSED(lsnLowWatermark);
+        Y_UNUSED(generation, lsnLowWatermark);
         return MakeFuture<NProto::TError>();
     }
 
     TFuture<NProto::TError> WritePages(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges) final
     {
-        Y_UNUSED(ranges);
+        Y_UNUSED(generation, ranges);
         return MakeFuture<NProto::TError>();
     }
 };

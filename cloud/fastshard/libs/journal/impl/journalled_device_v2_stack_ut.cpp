@@ -35,6 +35,10 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The tests do not acquire the device, so the requests carry no generation
+// and the device does not check it.
+constexpr ui32 NoGeneration = 0;
+
 // The page size of the journal, of its metadata and of the data device - a
 // record must fit one page of the metadata, so the size sets how many page
 // mappings a record holds.
@@ -332,7 +336,12 @@ struct TFixture: public NUnitTest::TBaseFixture
     {
         const auto ranges = MakeRanges(tag, groups);
 
-        return Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
+        return Device
+            ->WriteLogRecord(
+                NoGeneration,
+                MakePageRangeViews(ranges),
+                lsn,
+                prevLsn)
             .GetValueSync()
             .GetCode();
     }
@@ -343,7 +352,12 @@ struct TFixture: public NUnitTest::TBaseFixture
         const auto ranges = MakeRanges(tag, groups);
 
         const auto error =
-            Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
+            Device
+                ->WriteLogRecord(
+                    NoGeneration,
+                    MakePageRangeViews(ranges),
+                    lsn,
+                    prevLsn)
                 .GetValueSync();
 
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
@@ -386,7 +400,9 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     ui32 AdvanceLsnLowWatermark(ui64 lsn)
     {
-        return Device->AdvanceWatermark(lsn).GetValueSync().GetCode();
+        return Device->AdvanceWatermark(NoGeneration, lsn)
+            .GetValueSync()
+            .GetCode();
     }
 
     // Goes straight to the data device, bypassing the journal.
@@ -767,7 +783,11 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
         // the record arrives before the one it chains from
         // the test keeps the pages until the write is done
         const auto ranges = MakeRanges('B', {{20, 1}});
-        auto second = Device->WriteLogRecord(MakePageRangeViews(ranges), 2, 1);
+        auto second = Device->WriteLogRecord(
+            NoGeneration,
+            MakePageRangeViews(ranges),
+            2,
+            1);
 
         Sleep(TDuration::MilliSeconds(200));
 
@@ -799,7 +819,11 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
         //
 
         const auto ranges = MakeRanges('B', {{20, 1}});
-        auto second = Device->WriteLogRecord(MakePageRangeViews(ranges), 2, 1);
+        auto second = Device->WriteLogRecord(
+            NoGeneration,
+            MakePageRangeViews(ranges),
+            2,
+            1);
 
         Sleep(TDuration::MilliSeconds(200));
 

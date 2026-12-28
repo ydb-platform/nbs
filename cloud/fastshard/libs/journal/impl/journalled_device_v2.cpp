@@ -19,6 +19,8 @@
 #include <util/generic/scope.h>
 #include <util/string/builder.h>
 
+#include <optional>
+
 namespace NCloud::NJournalled {
 
 using namespace NThreading;
@@ -161,6 +163,7 @@ public:
 class TRequestsInFlight
 {
 private:
+    bool Stopped = false;
     std::atomic<ui64> Count = 1;
     TPromise<void> DrainedPromise = NewPromise<void>();
 
@@ -184,10 +187,20 @@ public:
         }
     }
 
-    // Must be called once.
     void Stop()
     {
-        Release();
+        if (std::exchange(Stopped, true) == false) {
+            Release();
+        }
+    }
+
+    void Restart()
+    {
+        Y_ABORT_UNLESS(Stopped && Count.load() == 0);
+
+        Stopped = false;
+        DrainedPromise = NewPromise<void>();
+        Count = 1;
     }
 
     // The future is set after Stop, when the last request is done.
@@ -221,11 +234,16 @@ private:
     TPagesInFlight PagesInFlight;
 
     // Stop waits for these requests.
-    const std::shared_ptr<TRequestsInFlight> RequestsInFlight =
+    const std::shared_ptr<TRequestsInFlight> WriteRequestsInFlight =
+        std::make_shared<TRequestsInFlight>();
+    const std::shared_ptr<TRequestsInFlight> ReadRequestsInFlight =
         std::make_shared<TRequestsInFlight>();
 
     std::atomic_bool ShouldStop = false;
     std::atomic_bool RestoreFailed = false;
+
+    std::atomic<ui32> Generation = 0;
+    std::atomic_bool GenerationUpdating = false;
 
     TPromise<void> FlushCycleStopped;
 
@@ -241,10 +259,13 @@ public:
 
     TFuture<void> Stop() noexcept override;
 
+    TFuture<NProto::TError> UpdateGeneration(ui32 generation) override;
+
     TFuture<TResultOrError<ui64>> ReadPages(
         TVector<TPageRangeView> rangeViews) override;
 
     TFuture<NProto::TError> WriteLogRecord(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override;
@@ -253,23 +274,32 @@ public:
         ui64 afterLsn,
         ui32 maxRecordCount) override;
 
-    TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) override;
+    TFuture<NProto::TError> AdvanceWatermark(
+        ui32 generation,
+        ui64 lsnLowWatermark) override;
 
     TFuture<NProto::TError> WritePages(
+        ui32 generation,
         TVector<TConstPageRangeView> ranges) override;
 
 private:
     NProto::TError CheckRestored() const;
 
-    // Runs |func| as a request that Stop waits for.
+    // Runs |func| as a request that Stop waits for. A write request has a
+    // generation, a read request has none. UpdateGeneration waits only for
+    // the write requests. The generation 0 is not checked.
     template <typename F>
-    std::invoke_result_t<F> RunRequest(F func);
+    std::invoke_result_t<F> RunRequest(
+        std::optional<ui32> generation,
+        F func);
 
     // Runs |func| in the executor.
     template <typename F>
     TFuture<std::invoke_result_t<F, TJournalledDeviceV2&>> Execute(F func);
 
     NProto::TError DoStart();
+    void DoStop();
+    NProto::TError DoUpdateGeneration(ui32 generation);
 
     TFuture<TResultOrError<ui64>> DoReadPages(
         TVector<TPageRangeView> rangeViews);
@@ -329,27 +359,89 @@ NProto::TError TJournalledDeviceV2::DoStart()
 
 TFuture<void> TJournalledDeviceV2::Stop() noexcept
 {
+    return Executor->Execute(
+        [weakSelf = weak_from_this()]()
+        {
+            if (auto self = weakSelf.lock()) {
+                self->DoStop();
+            }
+        });
+}
+
+void TJournalledDeviceV2::DoStop()
+{
     //
     // Wait for all the requests that are running. New requests are rejected.
     //
 
     if (!ShouldStop.exchange(true)) {
-        RequestsInFlight->Stop();
+        WriteRequestsInFlight->Stop();
+        ReadRequestsInFlight->Stop();
         Journal->Close();
     }
 
-    auto drained = RequestsInFlight->GetDrainedFuture();
-    if (!FlushCycleStopped.Initialized()) {
-        return drained;
+    TVector<TFuture<void>> futures;
+
+    futures.push_back(WriteRequestsInFlight->GetDrainedFuture());
+    futures.push_back(ReadRequestsInFlight->GetDrainedFuture());
+
+    if (FlushCycleStopped.Initialized()) {
+        futures.push_back(FlushCycleStopped.GetFuture());
     }
 
-    return WaitAll(drained, FlushCycleStopped.GetFuture());
+    Executor->WaitFor(WaitAll(futures));
+}
+
+TFuture<NProto::TError> TJournalledDeviceV2::UpdateGeneration(ui32 generation)
+{
+    return Execute([generation](auto& self)
+                   { return self.DoUpdateGeneration(generation); });
+}
+
+NProto::TError TJournalledDeviceV2::DoUpdateGeneration(ui32 generation)
+{
+    if (generation == Generation) {
+        return MakeError(S_ALREADY);
+    }
+
+    if (generation < Generation) {
+        return MakeError(
+            E_INVALID_STATE,
+            TStringBuilder() << "generation " << generation
+                             << " is less than current "
+                             << Generation.load());
+    }
+
+    if (GenerationUpdating.exchange(true) == true) {
+        // TODO: wait for GenerationUpdating == false
+        return MakeError(
+            E_REJECTED,
+            "generation update is already in progress");
+    }
+    Y_DEFER { GenerationUpdating.store(false); };
+
+    WriteRequestsInFlight->Stop();
+    Journal->Close();
+
+    auto future = WriteRequestsInFlight->GetDrainedFuture();
+    Executor->WaitFor(future);
+
+    Generation.store(generation);
+
+    if (!ShouldStop.load()) {
+        Journal->Reopen();
+        WriteRequestsInFlight->Restart();
+    }
+
+    return {};
 }
 
 TFuture<TResultOrError<ui64>> TJournalledDeviceV2::ReadPages(
     TVector<TPageRangeView> rangeViews)
 {
-    return RunRequest([&]() { return DoReadPages(std::move(rangeViews)); });
+    return RunRequest(
+        std::nullopt,
+        [&]() { return DoReadPages(std::move(rangeViews)); });
 }
 
 TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
@@ -420,11 +512,13 @@ TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::WriteLogRecord(
+    ui32 generation,
     TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
     return RunRequest(
+        generation,
         [&]() { return DoWriteLogRecord(std::move(ranges), lsn, prevLsn); });
 }
 
@@ -456,6 +550,7 @@ TFuture<TResultOrError<TJournalTail>> TJournalledDeviceV2::ReadJournalTail(
     ui32 maxRecordCount)
 {
     return RunRequest(
+        std::nullopt,
         [&]()
         {
             return Execute(
@@ -465,9 +560,11 @@ TFuture<TResultOrError<TJournalTail>> TJournalledDeviceV2::ReadJournalTail(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::AdvanceWatermark(
+    ui32 generation,
     ui64 lsnLowWatermark)
 {
     return RunRequest(
+        generation,
         [&]()
         {
             return Execute(
@@ -479,9 +576,11 @@ TFuture<NProto::TError> TJournalledDeviceV2::AdvanceWatermark(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::WritePages(
+    ui32 generation,
     TVector<TConstPageRangeView> ranges)
 {
     return RunRequest(
+        generation,
         [&]()
         {
             return Execute([ranges = std::move(ranges)](auto& self) mutable
@@ -633,7 +732,9 @@ NProto::TError TJournalledDeviceV2::CheckRestored() const
 }
 
 template <typename F>
-std::invoke_result_t<F> TJournalledDeviceV2::RunRequest(F func)
+std::invoke_result_t<F> TJournalledDeviceV2::RunRequest(
+    std::optional<ui32> generation,
+    F func)
 {
     using TResponse = typename std::invoke_result_t<F>::value_type;
 
@@ -641,15 +742,33 @@ std::invoke_result_t<F> TJournalledDeviceV2::RunRequest(F func)
         return MakeFuture<TResponse>(std::move(error));
     }
 
-    if (ShouldStop.load() || !RequestsInFlight->TryAcquire()) {
+    const bool isWrite = generation.has_value();
+
+    auto& requestsInFlight =
+        isWrite ? WriteRequestsInFlight : ReadRequestsInFlight;
+
+    if (ShouldStop.load() ||
+        (isWrite && GenerationUpdating.load()) ||
+        !requestsInFlight->TryAcquire())
+    {
         return MakeFuture<TResponse>(MakeError(
             E_REJECTED,
             TStringBuilder()
-                << "the device " << DeviceUUID.Quote() << " is stopping"));
+                << "the device " << DeviceUUID.Quote() << " is busy"));
+    }
+
+    if (isWrite && *generation > 0 && *generation != Generation.load()) {
+        requestsInFlight->Release();
+        return MakeFuture<TResponse>(MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "the device " << DeviceUUID.Quote()
+                << " has generation " << Generation.load()
+                << ", but request " << *generation));
     }
 
     auto future = func();
-    future.Subscribe([requests = RequestsInFlight](const auto&)
+    future.Subscribe([requests = requestsInFlight](const auto&)
                      { requests->Release(); });
     return future;
 }

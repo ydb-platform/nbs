@@ -17,6 +17,10 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The tests do not acquire the device, so the requests carry no generation
+// and the device does not check it.
+constexpr ui32 NoGeneration = 0;
+
 struct TTestDevice final: public IDevice
 {
     ui32 WritePagesCount = 0;
@@ -78,7 +82,12 @@ struct TFixture: public NUnitTest::TBaseFixture
         range.FirstPageNo = 0x10;
         range.Pages.push_back(MakePage('A'));
 
-        return Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
+        return Device
+            ->WriteLogRecord(
+                NoGeneration,
+                MakePageRangeViews(ranges),
+                lsn,
+                prevLsn)
             .GetValueSync();
     }
 };
@@ -134,7 +143,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceTest)
         ranges[0].Pages.push_back(MakePage('B'));
 
         const auto error =
-            Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges))
+                .GetValueSync();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
 
         UNIT_ASSERT_VALUES_EQUAL(1, DataStore->WritePagesCount);
@@ -164,7 +174,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceTest)
         ranges[0].Pages.push_back(MakePage('A'));
 
         const auto error =
-            Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges))
+                .GetValueSync();
         UNIT_ASSERT_VALUES_EQUAL_C(E_IO, error.GetCode(), FormatError(error));
     }
 }

@@ -262,7 +262,61 @@ public:
     [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
         NProto::TAcquireDevicesRequest request) final
     {
-        return DeviceManager->AcquireDevices(std::move(request));
+        using TResponse = NProto::TAcquireDevicesResponse;
+
+        //
+        // Take the generation only from a writer: a reader must not cut off
+        // the writer. A writer without a generation does not use the check
+        //
+
+        const bool isWriter =
+            request.GetAccessMode() == NProto::ACCESS_READ_WRITE;
+        const ui32 generation = isWriter ? request.GetGeneration() : 0;
+
+        TVector<TString> deviceUUIDs(
+            request.GetDeviceUUIDs().begin(),
+            request.GetDeviceUUIDs().end());
+
+        auto future = DeviceManager->AcquireDevices(std::move(request));
+        if (!generation) {
+            return future;
+        }
+
+        //
+        // Update the generation of the devices after the acquire: from this
+        // point the devices reject the writes of the previous writer
+        //
+
+        return future.Apply(
+            [weakSelf = weak_from_this(),
+             deviceUUIDs = std::move(deviceUUIDs),
+             generation](const auto& future) -> TFuture<TResponse>
+            {
+                auto response = future.GetValue();
+                if (HasError(response.GetError())) {
+                    return MakeFuture(std::move(response));
+                }
+
+                auto self = weakSelf.lock();
+                if (!self) {
+                    return MakeFuture<TResponse>(TErrorResponse(
+                        E_CANCELLED,
+                        "TJournalledDeviceHandler is destroyed"));
+                }
+
+                return self->UpdateGeneration(deviceUUIDs, generation)
+                    .Apply(
+                        [response = std::move(response)](
+                            const auto& future) mutable -> TResponse
+                        {
+                            const auto& error = future.GetValue();
+                            if (HasError(error)) {
+                                return TErrorResponse(error);
+                            }
+
+                            return std::move(response);
+                        });
+            });
     }
 
     [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
@@ -396,6 +450,7 @@ public:
             std::move(request));
 
         auto future = device->WriteLogRecord(
+            holder->GetGeneration(),
             MakePageRangeViews(*holder),
             holder->GetLogSequenceNumber(),
             holder->GetPrevLogSequenceNumber());
@@ -449,7 +504,9 @@ public:
                 TErrorResponse(error));
         }
 
-        auto future = device->AdvanceWatermark(request.GetLsnLowWatermark());
+        auto future = device->AdvanceWatermark(
+            request.GetGeneration(),
+            request.GetLsnLowWatermark());
 
         return future.Apply(
             [](const auto& future) -> NProto::TAdvanceLsnLowWatermarkResponse
@@ -477,7 +534,9 @@ public:
         auto holder = std::make_shared<const NProto::TWritePagesRequest>(
             std::move(request));
 
-        auto future = device->WritePages(MakePageRangeViews(*holder));
+        auto future = device->WritePages(
+            holder->GetGeneration(),
+            MakePageRangeViews(*holder));
 
         return future.Apply(
             [holder = std::move(holder)](
@@ -597,6 +656,39 @@ private:
     NProto::TError FormatJournalledDevice(
         TJournalledDeviceSpec& spec,
         ui64 blocksCount);
+
+    // Sets the generation of the started devices and waits for all of them.
+    // Returns the first error. A device that is not started is skipped.
+    TFuture<NProto::TError> UpdateGeneration(
+        const TVector<TString>& deviceUUIDs,
+        ui32 generation)
+    {
+        TVector<TFuture<NProto::TError>> futures;
+
+        for (const auto& deviceUUID: deviceUUIDs) {
+            auto* spec = DeviceSpecs.FindPtr(deviceUUID);
+            if (!spec) {
+                continue;
+            }
+
+            if (auto device = spec->GetDevice()) {
+                futures.push_back(device->UpdateGeneration(generation));
+            }
+        }
+
+        return WaitAll(futures).Apply(
+            [futures](const auto&) -> NProto::TError
+            {
+                for (const auto& future: futures) {
+                    const auto& error = future.GetValue();
+                    if (HasError(error)) {
+                        return error;
+                    }
+                }
+
+                return {};
+            });
+    }
 
     TResultOrError<IJournalledDevicePtr> GetDevice(
         const TString& deviceUUID,

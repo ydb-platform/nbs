@@ -53,6 +53,10 @@ namespace {
 
 constexpr TStringBuf DeviceUUID = "bench-device";
 
+// The bench is the only client of the device and never acquires it, so the
+// requests carry no generation and the device does not check it.
+constexpr ui32 NoGeneration = 0;
+
 // How many pages one prefill request carries.
 constexpr ui64 PrefillRequestPages = 256;
 
@@ -840,7 +844,8 @@ void TBench::PrefillData()
              .PageCount = Min(PrefillRequestPages, workingSetPages - pageNo)},
             page));
 
-        auto error = Device->WritePages(std::move(ranges)).GetValueSync();
+        auto error = Device->WritePages(NoGeneration, std::move(ranges))
+                         .GetValueSync();
         if (HasError(error)) {
             Fail("Prefill of the data area", error);
         }
@@ -873,7 +878,12 @@ void TBench::PrefillJournal(const TVector<TPageRangeRef>& ranges)
         }
 
         auto error =
-            Device->WriteLogRecord(std::move(recordRanges), lsn, lsn - 1)
+            Device
+                ->WriteLogRecord(
+                    NoGeneration,
+                    std::move(recordRanges),
+                    lsn,
+                    lsn - 1)
                 .GetValueSync();
         if (HasError(error)) {
             Fail("Prefill of the journal", error);
@@ -955,8 +965,11 @@ void TBench::WriteLogRecord(
     const ui64 startNs = NowNs();
 
     for (;;) {
-        auto future =
-            Device->WriteLogRecord(std::move(request), lsn, lsn - 1);
+        auto future = Device->WriteLogRecord(
+            NoGeneration,
+            std::move(request),
+            lsn,
+            lsn - 1);
         const ui64 doneNs = WaitFor(future);
         const auto& error = future.GetValue();
 
@@ -994,7 +1007,7 @@ void TBench::AdvanceLsnLowWatermark(ui64 lsn, TActionStats& stats)
 {
     const ui64 startNs = NowNs();
 
-    auto future = Device->AdvanceWatermark(lsn);
+    auto future = Device->AdvanceWatermark(NoGeneration, lsn);
     const ui64 doneNs = WaitFor(future);
     const auto& error = future.GetValue();
 

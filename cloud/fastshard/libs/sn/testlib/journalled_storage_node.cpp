@@ -203,6 +203,7 @@ NProto::TWriteLogRecordResponse TJournalledStorageNode::WriteLogRecord(
     }
 
     return TErrorResponse(WaitInFiber(Device->WriteLogRecord(
+        request.GetGeneration(),
         MakePageRangeViews(request),
         request.GetLogSequenceNumber(),
         request.GetPrevLogSequenceNumber())));
@@ -249,8 +250,9 @@ TJournalledStorageNode::AdvanceLsnLowWatermark(
         return TErrorResponse(E_INVALID_STATE, "not started");
     }
 
-    return TErrorResponse(
-        WaitInFiber(Device->AdvanceWatermark(request.GetLsnLowWatermark())));
+    return TErrorResponse(WaitInFiber(Device->AdvanceWatermark(
+        request.GetGeneration(),
+        request.GetLsnLowWatermark())));
 }
 
 NProto::TWritePagesResponse TJournalledStorageNode::WritePages(
@@ -268,8 +270,9 @@ NProto::TWritePagesResponse TJournalledStorageNode::WritePages(
         return TErrorResponse(E_INVALID_STATE, "not started");
     }
 
-    return TErrorResponse(
-        WaitInFiber(Device->WritePages(MakePageRangeViews(request))));
+    return TErrorResponse(WaitInFiber(Device->WritePages(
+        request.GetGeneration(),
+        MakePageRangeViews(request))));
 }
 
 }   // namespace NCloud::NFastShard

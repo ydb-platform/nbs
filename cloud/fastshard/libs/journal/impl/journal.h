@@ -47,6 +47,9 @@ struct IJournal
     // Answers with an error the writes that wait for a gap in the chain.
     virtual void Close() = 0;
 
+    // Reopens the journal for writing.
+    virtual void Reopen() = 0;
+
     //
     // Device API
     //

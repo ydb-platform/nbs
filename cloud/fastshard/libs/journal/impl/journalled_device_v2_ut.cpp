@@ -20,6 +20,7 @@
 #include <util/system/event.h>
 #include <util/system/mutex.h>
 
+#include <atomic>
 #include <cstring>
 #include <functional>
 
@@ -30,6 +31,10 @@ using namespace NThreading;
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// The tests do not acquire the device, so the requests carry no generation
+// and the device does not check it.
+constexpr ui32 NoGeneration = 0;
 
 constexpr TStringBuf DefaultDeviceUUID = "uuid";
 
@@ -200,10 +205,22 @@ struct TTestJournal final: public IJournal
     ui32 RestoreCount = 0;
     ui32 CleanupCount = 0;
 
+    std::atomic<ui32> CloseCount = 0;
+    std::atomic<ui32> ReopenCount = 0;
+    TManualEvent Closed;
+
     // IJournal
 
     void Close() override
-    {}
+    {
+        ++CloseCount;
+        Closed.Signal();
+    }
+
+    void Reopen() override
+    {
+        ++ReopenCount;
+    }
 
     TResultOrError<ui64> Restore() override
     {
@@ -582,7 +599,19 @@ struct TFixture: public NUnitTest::TBaseFixture
             .Pages = std::move(pages)};
     }
 
-    NProto::TError WriteLogRecord()
+    ui32 UpdateGeneration(ui32 generation)
+    {
+        return Device->UpdateGeneration(generation).GetValueSync().GetCode();
+    }
+
+    // Waits until a generation update has closed the journal. From this point
+    // the update rejects the new writes and waits for the running ones.
+    void WaitForJournalClose()
+    {
+        UNIT_ASSERT(Journal->Closed.WaitT(TDuration::Seconds(30)));
+    }
+
+    NProto::TError WriteLogRecord(ui32 generation = NoGeneration)
     {
         const TString page = "W10";
 
@@ -591,7 +620,8 @@ struct TFixture: public NUnitTest::TBaseFixture
         range.FirstPageNo = 10;
         range.Pages.emplace_back(page.data(), page.size());
 
-        return Device->WriteLogRecord(std::move(ranges), 1, 0).GetValueSync();
+        return Device->WriteLogRecord(generation, std::move(ranges), 1, 0)
+            .GetValueSync();
     }
 
     NProto::TError ReadJournalTail()
@@ -599,16 +629,19 @@ struct TFixture: public NUnitTest::TBaseFixture
         return Device->ReadJournalTail(0, 0).GetValueSync().GetError();
     }
 
-    NProto::TError AdvanceWatermark()
+    NProto::TError AdvanceWatermark(ui32 generation = NoGeneration)
     {
-        return Device->AdvanceWatermark(1).GetValueSync();
+        return Device->AdvanceWatermark(generation, 1).GetValueSync();
     }
 
-    NProto::TError WritePages(const TPageRefs& refs = {{10, 2}, {20, 1}})
+    NProto::TError WritePages(
+        const TPageRefs& refs = {{10, 2}, {20, 1}},
+        ui32 generation = NoGeneration)
     {
         const auto ranges = MakePageRanges(refs);
 
-        return Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
+        return Device->WritePages(generation, MakePageRangeViews(ranges))
+            .GetValueSync();
     }
 
     void HoldFirstDataStoreWrite()
@@ -925,7 +958,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         // pages 10, 11 and 20 stay in flight
         // the test keeps the pages until the write is done
         const auto ranges = MakePageRanges();
-        auto first = Device->WritePages(MakePageRangeViews(ranges));
+        auto first =
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, WritePages({{11, 3}}).GetCode());
@@ -951,7 +985,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
 
         // the test keeps the pages until the write is done
         const auto ranges = MakePageRanges();
-        auto first = Device->WritePages(MakePageRangeViews(ranges));
+        auto first =
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         DataStore->FirstWriteResult.SetValue(
@@ -979,7 +1014,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         // pages 10, 11 and 20 stay in flight
         // the test keeps the pages until the write is done
         const auto ranges = MakePageRanges();
-        auto first = Device->WritePages(MakePageRangeViews(ranges));
+        auto first =
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         Journal->RestoreResponse = 1;
@@ -1211,7 +1247,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         HoldFirstDataStoreWrite();
 
         const auto ranges = MakePageRanges();
-        auto write = Device->WritePages(MakePageRangeViews(ranges));
+        auto write =
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         auto stopped = Device->Stop();
@@ -1246,6 +1283,281 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, WritePages({{10, 1}}).GetCode());
 
         UNIT_ASSERT_VALUES_EQUAL(0, DataStore->GetWriteRequests().size());
+    }
+
+    Y_UNIT_TEST_F(ShouldAcceptWritesWithCurrentGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(2));
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteLogRecord(2).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceWatermark(2).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WritePages({{10, 1}}, 2).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(1, DataStore->GetWriteRequests().size());
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectWritesWithWrongGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        //
+        // Check a device that nobody has acquired yet: it has no generation,
+        // so it accepts no generation at all
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, WriteLogRecord(1).GetCode());
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(2));
+
+        //
+        // Send the writes of an old client and of a client that the device
+        // does not know yet
+        //
+
+        for (ui32 generation: {1, 3}) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                WriteLogRecord(generation).GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                AdvanceWatermark(generation).GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                WritePages({{10, 1}}, generation).GetCode());
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(0, DataStore->GetWriteRequests().size());
+
+        //
+        // Check that a rejected write does not stay in flight: the next
+        // update would wait for it forever
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(3));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteLogRecord(3).GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotCheckGenerationOfReads, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(2));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ReadPages({{10, 1}}).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, ReadJournalTail().GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldUpdateGenerationOnlyToGreaterOne, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(2));
+        UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, UpdateGeneration(2));
+        UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, UpdateGeneration(1));
+
+        //
+        // Check that the failed updates changed nothing
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteLogRecord(2).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, WriteLogRecord(1).GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldReopenJournalOnUpdateGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(1));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, Journal->CloseCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(1, Journal->ReopenCount.load());
+
+        //
+        // Repeat the update: it must not touch the journal
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, UpdateGeneration(1));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, Journal->CloseCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(1, Journal->ReopenCount.load());
+    }
+
+    Y_UNIT_TEST_F(ShouldWaitForWritesInFlightOnUpdateGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(1));
+        Journal->Closed.Reset();
+
+        //
+        // Keep a write of the old client in flight. The test keeps the pages
+        // until the write is done
+        //
+
+        HoldFirstDataStoreWrite();
+
+        const auto ranges = MakePageRanges();
+        auto write = Device->WritePages(1, MakePageRangeViews(ranges));
+        WaitForFirstDataStoreWrite();
+
+        auto update = Device->UpdateGeneration(2);
+        WaitForJournalClose();
+
+        //
+        // Check that the update waits for the write
+        //
+
+        UNIT_ASSERT(!update.Wait(TDuration::MilliSeconds(100)));
+        UNIT_ASSERT(!write.HasValue());
+
+        //
+        // Send new writes during the update. The old client, the new client
+        // and a client without a generation must retry. The pages differ from
+        // the ones in flight, so the device rejects the writes only because
+        // of the update
+        //
+
+        for (ui32 generation: {NoGeneration, ui32{1}, ui32{2}}) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                WriteLogRecord(generation).GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                AdvanceWatermark(generation).GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                WritePages({{30, 1}}, generation).GetCode());
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, UpdateGeneration(3));
+
+        //
+        // Read during the update: the update does not stop the reads
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, ReadJournalTail().GetCode());
+
+        DataStore->FirstWriteResult.SetValue({});
+
+        UNIT_ASSERT(update.Wait(TDuration::Seconds(30)));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, update.GetValue().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, write.GetValueSync().GetCode());
+
+        //
+        // Check that the device accepts only the new client now
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, WriteLogRecord(1).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteLogRecord(2).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceWatermark(2).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WritePages({{30, 1}}, 2).GetCode());
+    }
+
+    Y_UNIT_TEST_F(
+        ShouldWaitForWritesWithoutGenerationOnUpdateGeneration,
+        TFixture)
+    {
+        StartDeviceAndCheck();
+
+        //
+        // Keep a write without a generation in flight. The device does not
+        // check its generation, but it is still a write
+        //
+
+        HoldFirstDataStoreWrite();
+
+        const auto ranges = MakePageRanges();
+        auto write =
+            Device->WritePages(NoGeneration, MakePageRangeViews(ranges));
+        WaitForFirstDataStoreWrite();
+
+        auto update = Device->UpdateGeneration(1);
+        WaitForJournalClose();
+
+        UNIT_ASSERT(!update.Wait(TDuration::MilliSeconds(100)));
+        UNIT_ASSERT(!write.HasValue());
+
+        DataStore->FirstWriteResult.SetValue({});
+
+        UNIT_ASSERT(update.Wait(TDuration::Seconds(30)));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, update.GetValue().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, write.GetValueSync().GetCode());
+
+        //
+        // Check that a write without a generation still passes after the
+        // update
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteLogRecord().GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotWaitForReadsInFlightOnUpdateGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        //
+        // Keep a read in flight: the journal does not answer until the test
+        // lets it
+        //
+
+        auto journalReadBarrier = NewPromise<void>();
+        Journal->ReadBarrier = journalReadBarrier.GetFuture();
+
+        TVector<TBuffer> pages;
+        auto read = StartReadPages({{10, 1}}, &pages);
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(1));
+        UNIT_ASSERT(!read.HasValue());
+
+        journalReadBarrier.SetValue();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            read.GetValueSync().GetError().GetCode());
+    }
+
+    Y_UNIT_TEST_F(ShouldStopDuringUpdateGeneration, TFixture)
+    {
+        StartDeviceAndCheck();
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, UpdateGeneration(1));
+        Journal->Closed.Reset();
+
+        HoldFirstDataStoreWrite();
+
+        const auto ranges = MakePageRanges();
+        auto write = Device->WritePages(1, MakePageRangeViews(ranges));
+        WaitForFirstDataStoreWrite();
+
+        auto update = Device->UpdateGeneration(2);
+        WaitForJournalClose();
+
+        //
+        // Stop the device while the update waits for the write. Both must
+        // wait for the write and then finish
+        //
+
+        auto stopped = Device->Stop();
+
+        UNIT_ASSERT(!stopped.Wait(TDuration::MilliSeconds(100)));
+        UNIT_ASSERT(!update.HasValue());
+
+        DataStore->FirstWriteResult.SetValue({});
+
+        UNIT_ASSERT(stopped.Wait(TDuration::Seconds(30)));
+        UNIT_ASSERT(update.Wait(TDuration::Seconds(30)));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, write.GetValueSync().GetCode());
+
+        //
+        // Check that the update did not open the stopped device again
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(1, Journal->ReopenCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, WriteLogRecord(2).GetCode());
     }
 }
 
