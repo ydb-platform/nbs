@@ -1232,7 +1232,6 @@ private:
         } else {
             PrepareWriteDataRequestPayload(ctx, *request, state.RequestContext);
         }
-
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
         }
