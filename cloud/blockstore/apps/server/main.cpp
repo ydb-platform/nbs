@@ -1,4 +1,3 @@
-#include <cloud/blockstore/config/root_kms.pb.h>
 #include <cloud/blockstore/libs/daemon/ydb/bootstrap.h>
 #include <cloud/blockstore/libs/kms/iface/compute_client.h>
 #include <cloud/blockstore/libs/kms/iface/kms_client.h>
@@ -8,18 +7,19 @@
 #include <cloud/blockstore/libs/notify/iface/config.h>
 #include <cloud/blockstore/libs/notify/impl/notify.h>
 #include <cloud/blockstore/libs/rdma/helper.h>
-#include <cloud/blockstore/libs/root_kms/iface/client.h>
-#include <cloud/blockstore/libs/root_kms/impl/client.h>
 #include <cloud/blockstore/libs/service/device_handler.h>
 #include <cloud/blockstore/libs/spdk/iface/env_stub.h>
 
 #include <cloud/storage/core/config/grpc_client.pb.h>
+#include <cloud/storage/core/config/root_kms.pb.h>
 #include <cloud/storage/core/libs/daemon/app.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/iam/iface/client.h>
 #include <cloud/storage/core/libs/iam/iface/config.h>
 #include <cloud/storage/core/libs/opentelemetry/iface/trace_service_client.h>
 #include <cloud/storage/core/libs/opentelemetry/impl/trace_service_client.h>
+#include <cloud/storage/core/libs/root_kms/iface/client.h>
+#include <cloud/storage/core/libs/root_kms/impl/client.h>
 
 #include <contrib/ydb/core/driver_lib/run/factories.h>
 #include <contrib/ydb/core/security/ticket_parser.h>
@@ -86,11 +86,11 @@ int main(int argc, char** argv)
     };
 
     serverModuleFactories->RootKmsClientFactory = [] (
-        const NProto::TRootKmsConfig& config,
+        const ::NCloud::NProto::TRootKmsConfig& config,
         NCloud::ILoggingServicePtr logging)
     {
         if (config.GetAddress()) {
-            return NCloud::NBlockStore::CreateRootKmsClient(
+            return NCloud::CreateRootKmsClient(
                 std::move(logging),
                 {.Address = config.GetAddress(),
                  .RootCertsFile = config.GetRootCertsFile(),
@@ -100,7 +100,7 @@ int main(int argc, char** argv)
                      TDuration::MilliSeconds(config.GetRequestTimeout())});
         }
 
-        return NCloud::NBlockStore::CreateRootKmsClientStub();
+        return NCloud::CreateRootKmsClientStub();
     };
 
     serverModuleFactories->TraceServiceClientFactory = [] (

@@ -4,7 +4,7 @@
 
 #include <util/generic/string.h>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -37,4 +37,4 @@ TResultOrError<TEncryptionKey> ReadKeyFromFile(
     const TString& filePath,
     ui32 expectedLen);
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

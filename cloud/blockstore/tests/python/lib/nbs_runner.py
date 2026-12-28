@@ -7,7 +7,7 @@ import contrib.ydb.tests.library.common.yatest_common as yatest_common
 from cloud.blockstore.config.client_pb2 import TClientAppConfig
 from cloud.blockstore.config.diagnostics_pb2 import TDiagnosticsConfig
 from cloud.blockstore.config.disk_pb2 import TDiskRegistryProxyConfig
-from cloud.blockstore.config.root_kms_pb2 import TRootKmsConfig
+from cloud.storage.core.config.root_kms_pb2 import TRootKmsConfig
 from cloud.blockstore.config.storage_pb2 import TStorageServiceConfig
 from cloud.blockstore.config.server_pb2 import TServerAppConfig, TKikimrServiceConfig, TServerConfig, TLocation
 from cloud.blockstore.config.cells_pb2 import TCellsConfig

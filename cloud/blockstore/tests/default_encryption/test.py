@@ -11,7 +11,7 @@ from cloud.blockstore.tests.python.lib.test_client import CreateTestClient
 
 from cloud.blockstore.public.sdk.python.client import Session
 from cloud.blockstore.public.sdk.python.protos import STORAGE_MEDIA_SSD_NONREPLICATED
-from cloud.blockstore.config.root_kms_pb2 import TRootKmsConfig
+from cloud.storage.core.config.root_kms_pb2 import TRootKmsConfig
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator, \
     generate_disk_agent_txt
 from cloud.storage.core.config.features_pb2 import TFeaturesConfig

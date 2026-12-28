@@ -14,7 +14,6 @@ import "cloud/blockstore/config/local_nvme.proto";
 import "cloud/blockstore/config/logbroker.proto";
 import "cloud/blockstore/config/notify.proto";
 import "cloud/blockstore/config/rdma.proto";
-import "cloud/blockstore/config/root_kms.proto";
 import "cloud/blockstore/config/server.proto";
 import "cloud/blockstore/config/spdk.proto";
 import "cloud/blockstore/config/storage.proto";
@@ -23,6 +22,7 @@ import "cloud/blockstore/config/volume_throttling.proto";
 import "cloud/storage/core/config/features.proto";
 import "cloud/storage/core/config/iam.proto";
 import "cloud/storage/core/config/markers.proto";
+import "cloud/storage/core/config/root_kms.proto";
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -44,7 +44,7 @@ message TBlockstoreConfig
     optional .NCloud.NProto.TIamClientConfig IamClient = 14;
     optional TGrpcClientConfig KmsClient = 15;
     optional TGrpcClientConfig ComputeClient = 16;
-    optional TRootKmsConfig RootKms = 17;
+    optional .NCloud.NProto.TRootKmsConfig RootKms = 17;
     optional TCellsConfig Cells = 18;
     optional TLocalNVMeConfig LocalNVMe = 19;
     optional TVolumeThrottlingServiceConfig VolumeThrottling = 20 [(NMarkers.AllowRuntimeUpdate) = true];

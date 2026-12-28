@@ -10,7 +10,6 @@
 #include <cloud/blockstore/libs/local_nvme/public.h>
 #include <cloud/blockstore/libs/logbroker/iface/public.h>
 #include <cloud/blockstore/libs/notify/iface/public.h>
-#include <cloud/blockstore/libs/root_kms/iface/public.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/ydbstats/public.h>
 
@@ -20,14 +19,18 @@
 #include <cloud/storage/core/libs/iam/iface/public.h>
 #include <cloud/storage/core/libs/opentelemetry/iface/public.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
+#include <cloud/storage/core/libs/root_kms/iface/public.h>
 
 #include <contrib/ydb/core/driver_lib/run/factories.h>
 
 namespace NCloud::NBlockStore::NProto {
     class TEdsConfig;
     class TGrpcClientConfig;
-    class TRootKmsConfig;
 }   // namespace NCloud::NBlockStore::NProto
+
+namespace NCloud::NProto {
+    class TRootKmsConfig;
+}   // namespace NCloud::NProto
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -68,7 +71,7 @@ struct TServerModuleFactories
         ILoggingServicePtr logging)> KmsClientFactory;
 
     std::function<IRootKmsClientPtr(
-        const NProto::TRootKmsConfig& config,
+        const ::NCloud::NProto::TRootKmsConfig& config,
         ILoggingServicePtr logging)> RootKmsClientFactory;
 
     std::function<ITraceServiceClientPtr(

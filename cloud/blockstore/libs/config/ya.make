@@ -30,6 +30,7 @@ PEERDIR(
     cloud/blockstore/libs/storage/disk_registry_proxy/model
     cloud/blockstore/libs/storage/volume_throttling_manager/model
     cloud/blockstore/libs/ydbstats
+    cloud/storage/core/config
     cloud/storage/core/libs/common
     cloud/storage/core/libs/config
     cloud/storage/core/libs/features

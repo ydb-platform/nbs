@@ -1,8 +1,8 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
+#include <cloud/storage/core/libs/encryption/encryption_key.h>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 using namespace NThreading;
 
@@ -48,4 +48,4 @@ IRootKmsClientPtr CreateRootKmsClientStub()
     return std::make_shared<TRootKmsClientStub>();
 }
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

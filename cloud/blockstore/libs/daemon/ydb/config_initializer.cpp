@@ -231,7 +231,7 @@ void TConfigInitializerYdb::InitKmsClientConfig()
 
 void TConfigInitializerYdb::InitRootKmsConfig()
 {
-    NProto::TRootKmsConfig config;
+    NCloud::NProto::TRootKmsConfig config;
 
     if (Options->RootKmsConfig) {
         ParseProtoTextFromFileRobust(Options->RootKmsConfig, config);
@@ -511,7 +511,7 @@ void TConfigInitializerYdb::ApplyKmsClientConfig(const TString& text)
 
 void TConfigInitializerYdb::ApplyRootKmsConfig(const TString& text)
 {
-    NProto::TRootKmsConfig config;
+    NCloud::NProto::TRootKmsConfig config;
     ParseProtoTextFromStringRobust(text, config);
 
     if (ServerConfig && !config.GetRootCertsFile()) {

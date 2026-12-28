@@ -18,7 +18,7 @@ def start(argv):
     port = pm.get_port()
 
     binary_path = common.binary_path(
-        "cloud/blockstore/tools/testing/fake-root-kms/fake-root-kms")
+        "cloud/storage/core/tools/testing/fake-root-kms/fake-root-kms")
 
     try:
         test_name = common.context.test_name or ''
@@ -30,7 +30,7 @@ def start(argv):
     os.makedirs(working_dir, exist_ok=True)
 
     certs_dir = common.source_path(
-        'cloud/blockstore/tests/recipes/fake-root-kms/certs')
+        'cloud/storage/core/tests/recipes/fake-root-kms/certs')
 
     ca = os.path.join(certs_dir, 'ca.crt')
 

@@ -9,7 +9,7 @@
 
 #include <util/generic/string.h>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -37,4 +37,4 @@ struct IRootKmsClient
 
 IRootKmsClientPtr CreateRootKmsClientStub();
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

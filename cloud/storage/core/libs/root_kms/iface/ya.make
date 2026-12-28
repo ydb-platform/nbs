@@ -5,9 +5,8 @@ SRCS(
 )
 
 PEERDIR(
-    cloud/blockstore/libs/encryption/key
-
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/encryption
 
     library/cpp/threading/future
 )

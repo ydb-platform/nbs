@@ -140,7 +140,7 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
           std::make_shared<NProto::TGrpcClientConfig>(
               config.GetComputeClient()))
     , RootKmsConfig(
-          std::make_shared<NProto::TRootKmsConfig>(config.GetRootKms()))
+          std::make_shared<NCloud::NProto::TRootKmsConfig>(config.GetRootKms()))
     , CellsConfig(std::make_shared<NCells::TCellsConfig>(config.GetCells()))
     , LocalNVMeConfig(std::make_shared<TLocalNVMeConfig>(config.GetLocalNVMe()))
     , VolumeThrottlingConfig(
