@@ -196,34 +196,63 @@ func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady},
 		{id: "deleting", zoneID: "zone-b", status: baseDiskStatusDeleting},
 		{id: "deleted", zoneID: "zone-a", status: baseDiskStatusDeleted},
-		{id: "creation-failed", zoneID: "zone-b", status: baseDiskStatusCreationFailed},
+		{
+			id:     "creation-failed",
+			zoneID: "zone-b",
+			status: baseDiskStatusCreationFailed,
+		},
 		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady},
 	}
 	var values []persistence.Value
 
 	for _, disk := range disks {
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(disk.id)),
-			persistence.StructFieldValue("zone_id", persistence.UTF8Value(disk.zoneID)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(disk.status))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue(
+					"id",
+					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value(disk.zoneID),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(disk.status)),
+				),
+			),
+		)
 	}
 
 	var bulkIDs []string
 	for i := 0; i < matchingDiskCount; i++ {
 		id := fmt.Sprintf("bulk-%d", i)
 		bulkIDs = append(bulkIDs, id)
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(id)),
-			persistence.StructFieldValue("zone_id", persistence.UTF8Value("zone-a")),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(baseDiskStatusReady))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value("zone-a"),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(baseDiskStatusReady)),
+				),
+			),
+		)
 	}
 
 	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
-		declare $base_disks as List<Struct<id: Utf8, zone_id: Utf8, status: Int64>>;
+		declare $base_disks as List<Struct<
+			id: Utf8,
+			zone_id: Utf8,
+			status: Int64
+		>>;
 
 		upsert into base_disks
 		select * from AS_TABLE($base_disks)
@@ -234,12 +263,29 @@ func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 	require.NoError(t, res.Close())
 
 	t.Run("requested live IDs across cells and statuses", func(t *testing.T) {
-		ids, err := storage.GetExistingBaseDiskIDs(ctx,
-			[]string{"scheduling", "creating", "ready", "deleting", "deleted", "creation-failed", "missing"},
+		ids, err := storage.GetExistingBaseDiskIDs(
+			ctx,
+			[]string{
+				"scheduling",
+				"creating",
+				"ready",
+				"deleting",
+				"deleted",
+				"creation-failed",
+				"missing",
+			},
 		)
 		require.NoError(t, err)
-		require.ElementsMatch(t,
-			[]string{"scheduling", "creating", "ready", "deleting", "creation-failed"}, ids,
+		require.ElementsMatch(
+			t,
+			[]string{
+				"scheduling",
+				"creating",
+				"ready",
+				"deleting",
+				"creation-failed",
+			},
+			ids,
 		)
 	})
 
@@ -259,7 +305,10 @@ func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		ids, err := storage.GetExistingBaseDiskIDs(cancelledCtx, []string{"ready", "deleted"})
+		ids, err := storage.GetExistingBaseDiskIDs(
+			cancelledCtx,
+			[]string{"ready", "deleted"},
+		)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, ids)
 	})

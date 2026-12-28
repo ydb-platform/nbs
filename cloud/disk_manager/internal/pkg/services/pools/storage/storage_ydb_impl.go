@@ -93,7 +93,10 @@ func (s *storageYDB) getExistingBaseDiskIDs(
 		where id in $ids and (status is null or status != $deleted)
 	`, s.tablesPath),
 		persistence.ValueParam("$ids", persistence.ListValue(values...)),
-		persistence.ValueParam("$deleted", persistence.Int64Value(int64(baseDiskStatusDeleted))),
+		persistence.ValueParam(
+			"$deleted",
+			persistence.Int64Value(int64(baseDiskStatusDeleted)),
+		),
 	)
 	if err != nil {
 		return nil, err
