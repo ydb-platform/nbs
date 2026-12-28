@@ -2,7 +2,6 @@
 
 #include "part_nonrepl_common.h"
 
-#include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/service_local/rdma_protocol.h>
 #include <cloud/blockstore/libs/storage/core/forward_helpers.h>
@@ -464,7 +463,20 @@ void TNonreplicatedPartitionRdmaActor::SendRdmaUnavailableIfNeeded(
         PartConfig->GetParentActorId(),
         std::make_unique<TEvVolume::TEvRdmaUnavailable>());
 
-    ReportRdmaError("RDMA Unavailable");
+    // Falling back to interconnect is an expected degradation, not a fatal
+    // error, so it is counted instead of being reported as a critical event.
+    LOG_WARN(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s RDMA unavailable, falling back to interconnect",
+        LogTitle.GetWithTime().c_str());
+
+    if (auto counters = AppData(ctx)->Counters) {
+        counters->GetSubgroup("counters", "blockstore")
+            ->GetSubgroup("component", "server")
+            ->GetCounter("RdmaUnavailable", true)
+            ->Inc();
+    }
 
     SentRdmaUnavailableNotification = true;
 }
