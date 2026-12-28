@@ -25,6 +25,7 @@ constexpr ui32 ShardNo = 1;
 constexpr size_t PageSize = 4_KB;
 constexpr size_t PageCount = 128_MB / PageSize;
 constexpr size_t NodesPerGroup = 64;
+constexpr size_t SessionsPerGroup = 256;
 constexpr ui64 PageClusterPageCount = 8;
 constexpr ui64 PageClusterSize = PageClusterPageCount * PageSize;
 
@@ -41,6 +42,7 @@ struct TShardFixture
     TShardFixture()
     {
         Config.SetNodesPerGroup(NodesPerGroup);
+        Config.SetSessionsPerGroup(SessionsPerGroup);
         Config.SetExpectedGroupCapacity(PageCount * PageSize);
         Config.SetPageSize(PageSize);
     }

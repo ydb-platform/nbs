@@ -57,6 +57,7 @@ constexpr size_t PageSize = 4_KB;
 constexpr size_t PageCount = 128_MB / PageSize;
 constexpr size_t FileSize = PageSize * PageCount;
 constexpr size_t NodesPerGroup = 64;
+constexpr size_t SessionsPerGroup = 256;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Test fixture:
@@ -114,6 +115,7 @@ struct TStorageFixture
         }
 
         Config.SetNodesPerGroup(NodesPerGroup);
+        Config.SetSessionsPerGroup(SessionsPerGroup);
         Config.SetExpectedGroupCapacity(FileSize);
         Config.SetPageSize(PageSize);
 
@@ -805,7 +807,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(0ULL, stats.UsedPageCount);
-        EXPECT_EQ(18240ULL, stats.TotalPageCount);
+        EXPECT_EQ(30592ULL, stats.TotalPageCount);
     }
 
     ui64 nodeId = 0;
@@ -871,7 +873,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
-        EXPECT_EQ(18240ULL, stats.TotalPageCount);
+        EXPECT_EQ(30592ULL, stats.TotalPageCount);
     }
 
     {
@@ -895,7 +897,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
         EXPECT_EQ(918ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
-        EXPECT_EQ(18240ULL, stats.TotalPageCount);
+        EXPECT_EQ(30592ULL, stats.TotalPageCount);
     }
 }
 

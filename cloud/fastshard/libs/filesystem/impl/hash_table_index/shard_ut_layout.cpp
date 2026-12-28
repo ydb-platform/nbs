@@ -24,6 +24,7 @@ namespace {
 
 constexpr ui32 ShardNo = 1;
 constexpr size_t NodesPerGroup = 64;
+constexpr size_t SessionsPerGroup = 512;
 
 ////////////////////////////////////////////////////////////////////////////////
 // The layout dump does no IO, so a storage group whose methods do
@@ -84,6 +85,7 @@ struct TStorageFixture
     TStorageFixture()
     {
         Config.SetNodesPerGroup(NodesPerGroup);
+        Config.SetSessionsPerGroup(SessionsPerGroup);
         Config.SetExpectedGroupCapacity(64_MB);
         Config.SetPageSize(4_KB);
 
@@ -111,9 +113,6 @@ struct TStorageFixture
 TEST(HashTableIndexShardLayoutTest, DumpsLayout)
 {
     TStorageFixture fx;
-    const ui64 sessionsPerGroup = 512;
-    fx.Config.SetSessionsPerGroup(sessionsPerGroup);
-
     auto shard = CreateHashTableIndexFileSystemShard(
         "fs0",
         ShardNo,
