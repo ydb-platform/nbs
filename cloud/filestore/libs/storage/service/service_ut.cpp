@@ -891,6 +891,98 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(1, describeFileStoreError->Val());
     }
 
+    Y_UNIT_TEST(ShouldRejectPendingCreateSessionOnReconnectFailure)
+    {
+        TTestEnv env;
+        const ui32 nodeIdx = env.AddDynamicNode();
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateFileStore("test", 1000);
+
+        TActorId actor;
+        TAutoPtr<IEventHandle> failure;
+        TAutoPtr<IEventHandle> delayedReply;
+        ui32 responses = 0;
+        bool poisoned = false;
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                const auto type = event->GetTypeRewrite();
+                if (type == TEvServicePrivate::EvSessionCreated) {
+                    const auto* msg =
+                        event->Get<TEvServicePrivate::TEvSessionCreated>();
+                    if (msg->ClientId == "client" && !actor) {
+                        actor = event->Sender;
+                    } else if (event->Sender == actor && !msg->RequestInfo &&
+                               msg->GetStatus() == E_REJECTED && !failure && !delayedReply)
+                    {
+                        failure = event.Release();
+                        return true;
+                    }
+                } else if (type == TEvIndexTablet::EvCreateSessionInternalResponse &&
+                           event->Recipient == actor && failure && !delayedReply)
+                {
+                    delayedReply = event.Release();
+                    return true;
+                } else if (type == TEvents::TEvPoisonPill::EventType &&
+                           event->Recipient == actor)
+                {
+                    poisoned = true;
+                } else if (type == TEvService::EvCreateSessionResponse) {
+                    ++responses;
+                }
+
+                return false;
+            });
+
+        auto headers = service.InitSession("test", "client");
+        UNIT_ASSERT(actor);
+        responses = 0;
+
+        // Simulate a failed background reconnect without rebooting the tablet.
+        using TResponse = TEvIndexTablet::TEvCreateSessionInternalResponse;
+        runtime.Send(
+            new IEventHandle(
+                actor,
+                actor,
+                new TResponse(MakeError(E_REJECTED, "Tablet is dead"))),
+            nodeIdx);
+        runtime.DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&] { return !!failure; }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(failure);
+
+        // Let the same actor accept the external request before the service
+        // learns that the reconnect failed.
+        service.SendCreateSessionRequest(headers);
+        runtime.DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&] { return !!delayedReply; }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(delayedReply);
+        UNIT_ASSERT_VALUES_EQUAL(0, responses);
+
+        runtime.Send(failure.Release(), nodeIdx);
+        runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+        UNIT_ASSERT(poisoned);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            1,
+            responses,
+            "The session actor lost the pending CreateSession on shutdown");
+        auto response = service.RecvCreateSessionResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+
+        runtime.Send(delayedReply.Release(), nodeIdx);
+        runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(1, responses);
+        runtime.SetEventFilter(TTestActorRuntimeBase::DefaultFilterFunc);
+
+        service.CreateSession(headers);
+        service.PingSession(headers);
+        service.DestroySession(headers);
+    }
+
     Y_UNIT_TEST(ShouldCleanUpIfSessionFailed)
     {
         TTestEnv env;
