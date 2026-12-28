@@ -88,6 +88,16 @@ func (s *SessionMock) UnlinkNode(
 	return args.Error(0)
 }
 
+func (s *SessionMock) SetNodeQuotaID(
+	ctx context.Context,
+	nodeID uint64,
+	quotaID uint32,
+) error {
+
+	args := s.Called(ctx, nodeID, quotaID)
+	return args.Error(0)
+}
+
 func (s *SessionMock) Close(ctx context.Context) error {
 	args := s.Called(ctx)
 	return args.Error(0)

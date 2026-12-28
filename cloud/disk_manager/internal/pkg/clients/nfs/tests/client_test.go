@@ -1023,6 +1023,25 @@ func TestQuotas(t *testing.T) {
 	require.Equal(t, uint64(2*1024*1024), quotas[0].MaxBytes)
 	require.Equal(t, uint64(20), quotas[0].MaxNodes)
 
+	session, err := client.CreateSession(ctx, filesystemID, "", false)
+	require.NoError(t, err)
+	defer session.Close(ctx)
+
+	dirID, err := session.CreateNode(ctx, nfs.Node{
+		ParentNodeID: nfs.RootNodeID,
+		Name:         "dir",
+		Type:         nfs.NODE_KIND_DIR,
+		Mode:         0755,
+	})
+	require.NoError(t, err)
+
+	err = session.SetNodeQuotaID(ctx, dirID, quotaID)
+	require.NoError(t, err)
+
+	// Attaching to the same quota once again is a no-op.
+	err = session.SetNodeQuotaID(ctx, dirID, quotaID)
+	require.NoError(t, err)
+
 	err = client.DeleteQuota(ctx, filesystemID, "quota")
 	require.NoError(t, err)
 

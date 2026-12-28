@@ -2371,3 +2371,40 @@ func TestClientListQuotasError(t *testing.T) {
 	nfsMock.AssertExpectations(t)
 	registryMock.AssertAllExpectations(t)
 }
+
+func TestSessionSetNodeQuotaIDSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetNodeQuotaID", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("SetNodeQuotaID", mock.Anything, testSession, uint64(42), uint32(1)).
+		Return(nil)
+
+	s := newTestSession(nfsMock, registryMock, testSession)
+
+	err := s.SetNodeQuotaID(ctx, 42, 1)
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestSessionSetNodeQuotaIDError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetNodeQuotaID", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("SetNodeQuotaID", mock.Anything, testSession, uint64(42), uint32(1)).
+		Return(testError)
+
+	s := newTestSession(nfsMock, registryMock, testSession)
+
+	err := s.SetNodeQuotaID(ctx, 42, 1)
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
