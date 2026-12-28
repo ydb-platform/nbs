@@ -2,6 +2,7 @@
 #include "ctx.h"
 #include "ctx_impl.h"
 #include <mutex>
+#include <shared_mutex>
 
 #include <contrib/ydb/library/actors/interconnect/address/interconnect_address.h>
 
@@ -120,8 +121,8 @@ public:
             }
 
             /*
-             * TODO: Add ibv_query_gid_table support into arcadia ibv wrapper (contrib/libs/ibdrv) 
-             * This extension allows to get type of GID index to skip unsupported RoCEv1 
+             * TODO: Add ibv_query_gid_table support into arcadia ibv wrapper (contrib/libs/ibdrv)
+             * This extension allows to get type of GID index to skip unsupported RoCEv1
              */
 
             for (uint8_t portNum = 1; portNum <= devAttrs.phys_port_cnt; portNum++) {
@@ -146,7 +147,7 @@ public:
         std::sort(CtxMap.begin(), CtxMap.end(),
             [](const auto& a, const auto& b) {
                 if (std::equal_to<ibv_gid>()(a.first, b.first)) {
-                    // Hack: Most implementations have RoCEv2 after RoCEv1, but we prefer RoCEv2 gid index 
+                    // Hack: Most implementations have RoCEv2 after RoCEv1, but we prefer RoCEv2 gid index
                     return a.second->GetGidIndex() > b.second->GetGidIndex();
                 }
                 return std::less<ibv_gid>()(a.first, b.first);
@@ -241,24 +242,61 @@ TRdmaCtx* GetCtx(const NInterconnect::TAddress& addr) {
     return nullptr;
 #endif
 
-} 
+}
 
-TRdmaCtx* GetCtxByInterface(const TString& interfaceName) {
-    TRdmaCtx* linkLocalCtx = nullptr;
-    for (const auto& interface : NAddr::GetNetworkInterfaces()) {
-        if (interface.Name == interfaceName) {
-            NInterconnect::TAddress address(*interface.Address);
-            if (TRdmaCtx* ctx = GetCtx(address)) {
-                if (!address.IsLinkLocal()) {
-                    return ctx;
-                }
-                if (!linkLocalCtx) {
-                    linkLocalCtx = ctx;
-                }
-            }
+class TNetworkInterfaceCache {
+public:
+    TNetworkInterfaceCache() {
+        Interfaces = NAddr::GetNetworkInterfaces();
+        if (Interfaces.empty()) {
+            Cerr << "Err: unable to get list of network interfaces." << Endl;
         }
     }
-    return linkLocalCtx;
+    TRdmaCtx* GetAndUpdate(const TString& interfaceName) {
+        //TODO: Maybe implement invalidation and rescan ifaces
+        {
+            std::shared_lock lock(Mtx);
+            auto it = Cache.find(interfaceName);
+            if (it != Cache.end()) {
+                return it->second;
+            }
+        }
+        {
+            std::unique_lock lock(Mtx);
+            auto it = Cache.find(interfaceName);
+            if (it != Cache.end()) {
+                return it->second;
+            }
+            TRdmaCtx* ifaceCtx = nullptr;
+            for (const auto& interface : Interfaces) {
+                if (interface.Name == interfaceName) {
+                    NInterconnect::TAddress address(*interface.Address);
+                    if (TRdmaCtx* ctx = GetCtx(address)) {
+                        if (!address.IsLinkLocal()) {
+                            ifaceCtx = ctx;
+                            break;
+                        }
+                        if (!ifaceCtx) {
+                            ifaceCtx = ctx;
+                        }
+                    }
+                }
+            }
+            if (ifaceCtx) {
+                Cache[interfaceName] = ifaceCtx;
+            }
+            return ifaceCtx;
+        }
+    }
+private:
+    std::unordered_map<TString, TRdmaCtx*> Cache;
+    std::shared_mutex Mtx;
+    NAddr::TNetworkInterfaceList Interfaces;
+};
+
+TRdmaCtx* GetCtxByInterface(const TString& interfaceName) {
+    static TNetworkInterfaceCache cache;
+    return cache.GetAndUpdate(interfaceName);
 }
 
 }
