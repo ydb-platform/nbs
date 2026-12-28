@@ -192,10 +192,12 @@ public:
              request = std::move(request),
              isDirect]() mutable
             {
+                if (isDirect) {
+                    request->SetBypassCache(true);
+                }
                 return Cache.ReadData(
                     std::move(callContext),
-                    std::move(request),
-                    isDirect);
+                    std::move(request));
             });
     }
 
@@ -212,10 +214,12 @@ public:
              isDirect,
              onBypassCache = std::move(onBypassCache)]() mutable
             {
+                if (isDirect) {
+                    request->SetBypassCache(true);
+                }
                 return Cache.WriteData(
                     std::move(callContext),
                     std::move(request),
-                    isDirect,
                     onBypassCache);
             });
     }

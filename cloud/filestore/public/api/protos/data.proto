@@ -228,6 +228,9 @@ message TReadDataRequest
     // For vector I/O, the caller can pass an identifier. Its interpretation
     // is up to the callee.
     uint64 RegionId = 8;
+
+    // Bypass the server write-back cache.
+    bool BypassCache = 9;
 }
 
 // TReadDataResponse uses a custom parser implemented in
@@ -296,6 +299,9 @@ message TWriteDataRequest
 
     // Optional linux specific flags for write operation.
     uint32 Flags = 10;
+
+    // Bypass the server write-back cache for direct I/O or guest writeback.
+    bool BypassCache = 11;
 }
 
 message TWriteDataResponse

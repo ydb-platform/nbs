@@ -16,6 +16,8 @@
 #include <cloud/filestore/libs/service/context.h>
 #include <cloud/filestore/libs/service/request.h>
 
+#include <fcntl.h>
+
 namespace NCloud::NFileStore::NFuse {
 
 using namespace NThreading;
@@ -44,6 +46,11 @@ TFlushBatchLimits BuildFlushBatchLimits(const TWriteBackCacheArgs& args)
         .MaxSumWriteRequestsSize = args.FlushMaxSumWriteRequestsSize,
         .MaxQueuedFlushBatchesPerNode = args.MaxQueuedFlushBatchesPerNode
     };
+}
+
+bool HasWriteSyncFlags(ui32 flags)
+{
+    return (flags & static_cast<ui32>(O_SYNC | O_DSYNC)) != 0;
 }
 
 }   // namespace
@@ -198,15 +205,14 @@ public:
 
     TFuture<NProto::TReadDataResponse> ReadData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TReadDataRequest> request,
-        bool isDirect)
+        std::shared_ptr<NProto::TReadDataRequest> request)
     {
         if (State.IsDrained()) {
             return Session->ReadData(
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect) {
+        if (request->GetBypassCache()) {
             return ReadDataDirect(std::move(callContext), std::move(request));
         }
 
@@ -307,7 +313,6 @@ public:
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect,
         TFunctionRef<void()> onBypassCache)
     {
         if (State.IsDrained()) {
@@ -316,7 +321,8 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect) {
+        if (request->GetBypassCache() || HasWriteSyncFlags(request->GetFlags()))
+        {
             onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
@@ -769,22 +775,19 @@ bool TWriteBackCache::IsDrained() const
 
 TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadData(
     TCallContextPtr callContext,
-    std::shared_ptr<NProto::TReadDataRequest> request,
-    bool isDirect)
+    std::shared_ptr<NProto::TReadDataRequest> request)
 {
-    return Impl->ReadData(std::move(callContext), std::move(request), isDirect);
+    return Impl->ReadData(std::move(callContext), std::move(request));
 }
 
 TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteData(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteDataRequest> request,
-    bool isDirect,
     TFunctionRef<void()> onBypassCache)
 {
     return Impl->WriteData(
         std::move(callContext),
         std::move(request),
-        isDirect,
         onBypassCache);
 }
 
