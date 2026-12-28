@@ -108,7 +108,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         volume.UpdateVolumeConfig();
     }
 
-    Y_UNIT_TEST(ShouldOnlyEstimateCompressionForEncryptedVolumes)
+    Y_UNIT_TEST(ShouldSkipCompressionAndKeepEstimationOnEncryptedVolumes)
     {
         for (const auto mode:
              {NProto::NO_ENCRYPTION,
