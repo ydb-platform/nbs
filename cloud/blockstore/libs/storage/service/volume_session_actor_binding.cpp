@@ -63,6 +63,8 @@ void TVolumeSessionActor::HandleChangeVolumeBindingRequest(
         using TResponse = TEvService::TEvChangeVolumeBindingResponse;
         auto response = std::make_unique<TResponse>(std::move(result));
         NCloud::Reply(ctx, *ev, std::move(response));
+
+        ReceiveNextMountOrUnmountRequest(ctx);
     };
 
     const auto* localMounter = VolumeInfo->GetLocalMountClientInfo();
