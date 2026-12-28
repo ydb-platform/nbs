@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
@@ -284,4 +285,90 @@ func TestDeleteQuotaZone(t *testing.T) {
 			require.Equal(t, "task", taskID)
 		})
 	}
+}
+
+func TestAttachQuotaTaskRun(t *testing.T) {
+	ctx := context.Background()
+	nfsFactory := nfs_mocks.NewFactoryMock()
+	nfsClient := nfs_mocks.NewClientMock()
+	session := nfs_mocks.NewSessionMock()
+	execCtx := newExecutionContextMock()
+
+	task := &attachQuotaTask{
+		factory: nfsFactory,
+		request: &protos.AttachQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       "zone",
+				FilesystemId: "filesystem",
+			},
+			QuotaId: "quota",
+			Path:    "/dir/subdir",
+		},
+		state: &protos.AttachQuotaTaskState{},
+	}
+
+	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
+	nfsClient.On("ListQuotas", ctx, "filesystem").Return(
+		[]nfs.Quota{
+			{QuotaID: 1, Name: "other"},
+			{QuotaID: 2, Name: "quota"},
+		},
+		nil,
+	)
+	nfsClient.On(
+		"CreateSession",
+		ctx,
+		"filesystem",
+		"",
+		false,
+	).Return(session, nil)
+	nfsClient.On("Close").Return(nil)
+
+	session.On(
+		"GetNodeAttr",
+		ctx,
+		nfs.RootNodeID,
+		"dir",
+	).Return(nfs.Node{NodeID: 10}, nil)
+	session.On(
+		"GetNodeAttr",
+		ctx,
+		uint64(10),
+		"subdir",
+	).Return(nfs.Node{NodeID: 20}, nil)
+	session.On("SetNodeQuotaID", ctx, uint64(20), uint32(2)).Return(nil)
+	session.On("Close", ctx).Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	mock.AssertExpectationsForObjects(t, nfsFactory, nfsClient, session)
+	require.NoError(t, err)
+}
+
+func TestAttachQuotaTaskRunQuotaNotFound(t *testing.T) {
+	ctx := context.Background()
+	nfsFactory := nfs_mocks.NewFactoryMock()
+	nfsClient := nfs_mocks.NewClientMock()
+	execCtx := newExecutionContextMock()
+
+	task := &attachQuotaTask{
+		factory: nfsFactory,
+		request: &protos.AttachQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       "zone",
+				FilesystemId: "filesystem",
+			},
+			QuotaId: "quota",
+			Path:    "/dir",
+		},
+		state: &protos.AttachQuotaTaskState{},
+	}
+
+	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
+	nfsClient.On("ListQuotas", ctx, "filesystem").Return([]nfs.Quota{}, nil)
+	nfsClient.On("Close").Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	mock.AssertExpectationsForObjects(t, nfsFactory, nfsClient)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 }

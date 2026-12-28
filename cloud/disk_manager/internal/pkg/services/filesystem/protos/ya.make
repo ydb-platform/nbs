@@ -7,6 +7,7 @@ PEERDIR(
 )
 
 SRCS(
+    attach_quota_task.proto
     create_filesystem_from_snapshot_task.proto
     create_filesystem_task.proto
     create_quota_task.proto

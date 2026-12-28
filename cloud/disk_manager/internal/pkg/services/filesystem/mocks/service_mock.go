@@ -69,6 +69,15 @@ func (s *ServiceMock) DeleteQuota(
 	return args.String(0), args.Error(1)
 }
 
+func (s *ServiceMock) AttachQuota(
+	ctx context.Context,
+	req *disk_manager.AttachQuotaRequest,
+) (string, error) {
+
+	args := s.Called(ctx, req)
+	return args.String(0), args.Error(1)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewServiceMock() *ServiceMock {

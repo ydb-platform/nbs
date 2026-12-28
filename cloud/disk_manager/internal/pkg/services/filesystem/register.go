@@ -125,6 +125,15 @@ func RegisterForExecution(
 		return err
 	}
 
+	err = registry.RegisterForExecution("filesystem.AttachQuota", func() tasks.Task {
+		return &attachQuotaTask{
+			factory: factory,
+		}
+	})
+	if err != nil {
+		return err
+	}
+
 	err = registry.RegisterForExecution("filesystems.ClearDeletedFilesystems", func() tasks.Task {
 		return &clearDeletedFilesystemsTask{
 			storage:           storage,

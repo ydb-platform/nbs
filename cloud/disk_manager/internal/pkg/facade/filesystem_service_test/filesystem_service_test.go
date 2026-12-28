@@ -9,6 +9,7 @@ import (
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	internal_api "github.com/ydb-platform/nbs/cloud/disk_manager/internal/api"
 	internal_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/client"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/facade/testcommon"
 )
 
@@ -553,6 +554,43 @@ func TestFilesystemServiceCreateDeleteQuota(t *testing.T) {
 	require.Equal(t, "quota", quotas[0].Name)
 	require.Equal(t, uint64(1024*1024), quotas[0].MaxBytes)
 	require.Equal(t, uint64(10), quotas[0].MaxNodes)
+
+	session, err := nfsClient.CreateSession(
+		ctx,
+		filesystemID.FilesystemId,
+		"",    // checkpointID
+		false, // readonly
+	)
+	require.NoError(t, err)
+
+	dirID, err := session.CreateNode(ctx, nfs.Node{
+		ParentNodeID: nfs.RootNodeID,
+		Name:         "dir",
+		Type:         nfs.NODE_KIND_DIR,
+		Mode:         0755,
+	})
+	require.NoError(t, err)
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.AttachQuota(
+		reqCtx,
+		&disk_manager.AttachQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "quota",
+			Path:         "/dir",
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	// The directory is attached, so it can't be moved to another quota.
+	err = session.SetNodeQuotaID(ctx, dirID, quotas[0].QuotaID+1)
+	require.ErrorContains(t, err, "already attached to a different quota")
+
+	err = session.Close(ctx)
+	require.NoError(t, err)
 
 	reqCtx = testcommon.GetRequestContext(t, ctx)
 	operation, err = client.DeleteQuota(

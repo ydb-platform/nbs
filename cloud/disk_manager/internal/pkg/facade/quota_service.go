@@ -60,10 +60,12 @@ func (s *quotaService) Attach(
 	req *disk_manager.AttachQuotaRequest,
 ) (*disk_manager.Operation, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.Attach is not implemented yet",
-	)
+	taskID, err := s.service.AttachQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return getOperation(ctx, s.taskScheduler, taskID)
 }
 
 func (s *quotaService) Get(

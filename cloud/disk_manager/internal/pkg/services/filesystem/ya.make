@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    attach_quota_task.go
     clear_deleted_filesystems_task.go
     clear_deleted_quotas_task.go
     create_external_filesystem_task.go
