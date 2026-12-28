@@ -10,7 +10,7 @@
 
 #include <openssl/sha.h>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 namespace {
 
@@ -105,4 +105,4 @@ TResultOrError<TEncryptionKey> ReadKeyFromFile(
     });
 }
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

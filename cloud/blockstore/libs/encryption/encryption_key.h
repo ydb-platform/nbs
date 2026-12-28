@@ -2,10 +2,10 @@
 
 #include "public.h"
 
-#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
 #include <cloud/blockstore/public/api/protos/encryption.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/encryption/encryption_key.h>
 
 #include <util/generic/string.h>
 

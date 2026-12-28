@@ -2,6 +2,7 @@ RECURSE(
     access_service
     access_service_new
     codec_bench
+    fake-root-kms
     fio
     pssh-mock
     qemu

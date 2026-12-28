@@ -15,6 +15,6 @@ PEERDIR(
     cloud/blockstore/tests/python/lib
 )
 
-INCLUDE(${ARCADIA_ROOT}/cloud/blockstore/tests/recipes/fake-root-kms/recipe.inc)
+INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/fake-root-kms/recipe.inc)
 
 END()

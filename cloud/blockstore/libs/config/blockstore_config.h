@@ -9,7 +9,6 @@ factories are declared in blockstore_config_management.h.
 #pragma once
 
 #include <cloud/blockstore/config/grpc_client.pb.h>
-#include <cloud/blockstore/config/root_kms.pb.h>
 #include <cloud/blockstore/config/volume_throttling.pb.h>
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/config.h>
@@ -26,6 +25,7 @@ factories are declared in blockstore_config_management.h.
 #include <cloud/blockstore/libs/storage/disk_registry_proxy/model/config.h>
 #include <cloud/blockstore/libs/ydbstats/config.h>
 
+#include <cloud/storage/core/config/root_kms.pb.h>
 #include <cloud/storage/core/libs/features/features_config.h>
 #include <cloud/storage/core/libs/iam/iface/config.h>
 
@@ -44,7 +44,7 @@ namespace NCloud::NBlockStore {
 // alias only when needed.
 
 using TGrpcClientConfigPtr = std::shared_ptr<const NProto::TGrpcClientConfig>;
-using TRootKmsConfigPtr = std::shared_ptr<const NProto::TRootKmsConfig>;
+using TRootKmsConfigPtr = std::shared_ptr<const NCloud::NProto::TRootKmsConfig>;
 using TVolumeThrottlingConfigPtr =
     std::shared_ptr<const NProto::TVolumeThrottlingServiceConfig>;
 

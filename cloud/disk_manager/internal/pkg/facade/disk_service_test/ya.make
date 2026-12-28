@@ -1,7 +1,7 @@
 GO_TEST_FOR(cloud/disk_manager/internal/pkg/facade)
 
 # To configure NBS with Root KMS support, Fake Root KMS must be started first
-INCLUDE(${ARCADIA_ROOT}/cloud/blockstore/tests/recipes/fake-root-kms/recipe.inc)
+INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/fake-root-kms/recipe.inc)
 
 SET_APPEND(RECIPE_ARGS --multiple-nbs)
 SET_APPEND(RECIPE_ARGS --with-cells)

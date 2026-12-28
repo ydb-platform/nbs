@@ -1,9 +1,8 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
-#include <cloud/blockstore/libs/root_kms/iface/client.h>
-
 #include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/encryption/encryption_key.h>
+#include <cloud/storage/core/libs/root_kms/iface/client.h>
 
 #include <library/cpp/string_utils/base64/base64.h>
 #include <library/cpp/testing/unittest/registar.h>
@@ -13,7 +12,7 @@
 
 #include <chrono>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 using namespace std::chrono_literals;
 
@@ -138,4 +137,4 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
     }
 }
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

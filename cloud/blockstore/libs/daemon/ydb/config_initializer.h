@@ -4,7 +4,6 @@
 
 #include <cloud/blockstore/config/blockstore.pb.h>
 #include <cloud/blockstore/config/grpc_client.pb.h>
-#include <cloud/blockstore/config/root_kms.pb.h>
 
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/client/throttling.h>
@@ -27,6 +26,7 @@
 #include <cloud/blockstore/libs/ydbstats/config.h>
 
 #include <cloud/storage/core/config/opentelemetry_client.pb.h>
+#include <cloud/storage/core/config/root_kms.pb.h>
 #include <cloud/storage/core/libs/coroutine/public.h>
 #include <cloud/storage/core/libs/features/features_config.h>
 #include <cloud/storage/core/libs/iam/iface/public.h>
@@ -67,7 +67,7 @@ struct TConfigInitializerYdb final
     NIamClient::TIamClientConfigPtr IamClientConfig;
     NProto::TGrpcClientConfig KmsClientConfig;
     NProto::TGrpcClientConfig ComputeClientConfig;
-    NProto::TRootKmsConfig RootKmsConfig;
+    NCloud::NProto::TRootKmsConfig RootKmsConfig;
     TLocalNVMeConfigPtr LocalNVMeConfig;
     NProto::TVolumeThrottlingServiceConfig VolumeThrottlingConfig;
 

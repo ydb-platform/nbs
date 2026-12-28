@@ -1,12 +1,11 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
-#include <cloud/blockstore/libs/root_kms/iface/client.h>
-
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/encryption/encryption_key.h>
 #include <cloud/storage/core/libs/grpc/init.h>
 #include <cloud/storage/core/libs/grpc/time_point_specialization.h>
+#include <cloud/storage/core/libs/root_kms/iface/client.h>
 
 #include <contrib/libs/grpc/include/grpcpp/channel.h>
 #include <contrib/libs/grpc/include/grpcpp/client_context.h>
@@ -24,7 +23,7 @@
 #include <chrono>
 #include <thread>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 using namespace NThreading;
 using namespace std::chrono_literals;
@@ -330,4 +329,4 @@ IRootKmsClientPtr CreateRootKmsClient(
         std::move(params));
 }
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

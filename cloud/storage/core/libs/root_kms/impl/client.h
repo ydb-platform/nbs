@@ -1,13 +1,12 @@
 #pragma once
 
-#include <cloud/blockstore/libs/root_kms/iface/public.h>
-
 #include <cloud/storage/core/libs/diagnostics/public.h>
+#include <cloud/storage/core/libs/root_kms/iface/public.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/string.h>
 
-namespace NCloud::NBlockStore {
+namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -24,4 +23,4 @@ IRootKmsClientPtr CreateRootKmsClient(
     ILoggingServicePtr logging,
     TCreateRootKmsClientParams params);
 
-}   // namespace NCloud::NBlockStore
+}   // namespace NCloud

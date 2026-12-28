@@ -9,6 +9,7 @@ SRCS(
     iam.proto
     markers.proto
     opentelemetry_client.proto
+    root_kms.proto
 )
 
 END()

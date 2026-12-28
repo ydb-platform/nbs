@@ -10,6 +10,7 @@ RECURSE(
     daemon
     device_mapper
     diagnostics
+    encryption
     endpoints
     features
     file_backed_containers
@@ -23,6 +24,7 @@ RECURSE(
     netlink
     opentelemetry
     rdma
+    root_kms
     ss_proxy
     systemd_time
     tablet
