@@ -43,6 +43,13 @@ private:
         STOP
     };
 
+    enum class EGentleReleaseState
+    {
+        None,
+        InProgress,
+        Released,
+    };
+
 private:
     const TActorId SessionActorId;
     const TStorageConfigPtr Config;
@@ -84,6 +91,8 @@ private:
         GetCycleCount(),
         TLogTitle::TVolume{.TabletId = VolumeTabletId, .DiskId = DiskId}};
 
+    EGentleReleaseState GentleReleaseState = EGentleReleaseState::None;
+
 public:
     TStartVolumeActor(
         const TActorId& sessionActorId,
@@ -103,6 +112,7 @@ public:
 private:
     void LockTablet(const TActorContext& ctx);
     void UnlockTablet(const TActorContext& ctx);
+    void SendUnlockTabletRequest(const TActorContext& ctx);
 
     void DescribeVolume(const TActorContext& ctx);
 
@@ -175,6 +185,10 @@ private:
 
     void HandleWaitReadyResponse(
         const TEvVolume::TEvWaitReadyResponse::TPtr& ev,
+        const TActorContext& ctx);
+
+    void HandleReleaseVolumeToHiveRequest(
+        const TEvServicePrivate::TEvReleaseVolumeToHiveRequest::TPtr& ev,
         const TActorContext& ctx);
 };
 
@@ -414,14 +428,17 @@ void TStartVolumeActor::UnlockTablet(const TActorContext& ctx)
             LogTitle.GetWithTime().c_str());
         return;
     }
+    PendingRequest = EPendingRequest::UNLOCK;
+    SendUnlockTabletRequest(ctx);
+}
 
+void TStartVolumeActor::SendUnlockTabletRequest(const TActorContext& ctx)
+{
     LOG_INFO(
         ctx,
         TBlockStoreComponents::SERVICE,
         "%s Releasing tablet lock",
         LogTitle.GetWithTime().c_str());
-
-    PendingRequest = EPendingRequest::UNLOCK;
 
     NCloud::Send<TEvHiveProxy::TEvUnlockTabletRequest>(
         ctx,
@@ -434,8 +451,6 @@ void TStartVolumeActor::HandleUnlockTabletResponse(
     const TEvHiveProxy::TEvUnlockTabletResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ev);
-
     if (PendingRequest == EPendingRequest::UNLOCK) {
         PendingRequest = EPendingRequest::NONE;
     }
@@ -446,10 +461,23 @@ void TStartVolumeActor::HandleUnlockTabletResponse(
         "%s Tablet lock has been released",
         LogTitle.GetWithTime().c_str());
 
+    if (GentleReleaseState == EGentleReleaseState::InProgress) {
+        const bool failed = HasError(ev->Get()->GetError());
+        ctx.Send(ev->Forward(SessionActorId));
+
+        if (failed && !Stopping) {
+            GentleReleaseState = EGentleReleaseState::None;
+            return;
+        }
+        GentleReleaseState = EGentleReleaseState::Released;
+    }
     VolumeTabletLocked = false;
 
-    Y_ABORT_UNLESS(Stopping);
-    ContinueShutdown(ctx);
+    if (Stopping) {
+        ContinueShutdown(ctx);
+    } else if (!VolumeSysActor) {
+        StartShutdown(ctx);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -743,6 +771,10 @@ void TStartVolumeActor::HandleTabletDead(
         return;
     }
 
+    if (GentleReleaseState == EGentleReleaseState::Released) {
+        StartShutdown(ctx);
+        return;
+    }
     SendVolumeTabletDeadErrorAndScheduleReboot(ctx);
 }
 
@@ -851,6 +883,33 @@ void TStartVolumeActor::HandleWaitReadyResponse(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// ReleaseVolumeToHive
+
+void TStartVolumeActor::HandleReleaseVolumeToHiveRequest(
+    const TEvServicePrivate::TEvReleaseVolumeToHiveRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+    if (Stopping || GentleReleaseState != EGentleReleaseState::None) {
+        LOG_TRACE(
+            ctx,
+            TBlockStoreComponents::SERVICE,
+            "%s Tablet is already releasing or stopping",
+            LogTitle.GetWithTime().c_str());
+        return;
+    }
+
+    if (VolumeTabletLocked) {
+        GentleReleaseState = EGentleReleaseState::InProgress;
+        SendUnlockTabletRequest(ctx);
+    } else if (VolumeSysActor) {
+        GentleReleaseState = EGentleReleaseState::Released;
+    } else {
+        StartShutdown(ctx);
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // Shutdown
 
 void TStartVolumeActor::StartShutdown(
@@ -886,6 +945,11 @@ void TStartVolumeActor::ContinueShutdown(const TActorContext& ctx)
     // perform steps to shutdown
     if (VolumeSysActor) {
         StopTablet(ctx);
+        return;
+    }
+
+    if (GentleReleaseState == EGentleReleaseState::InProgress) {
+        // wait releasing to hive, then stop tablet properly
         return;
     }
 
@@ -1084,6 +1148,9 @@ STFUNC(TStartVolumeActor::StateWork)
 
         HFunc(TEvVolume::TEvWaitReadyResponse, HandleWaitReadyResponse);
 
+        HFunc(
+            TEvServicePrivate::TEvReleaseVolumeToHiveRequest,
+            HandleReleaseVolumeToHiveRequest);
         default:
             HandleUnexpectedEvent(
                 ev,

@@ -3,7 +3,7 @@
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
-
+using namespace NCloud::NStorage;
 using namespace NKikimr;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -52,11 +52,9 @@ void TVolumeSessionActor::HandleReleaseVolumeToHiveRequest(
     VolumeRequestInfo =
         CreateRequestInfo(ev->Sender, ev->Cookie, ev->Get()->CallContext);
 
-    NCloud::Send<NCloud::NStorage::TEvHiveProxy::TEvUnlockTabletRequest>(
+    NCloud::Send<TEvServicePrivate::TEvReleaseVolumeToHiveRequest>(
         ctx,
-        NCloud::NStorage::MakeHiveProxyServiceId(),
-        0,   // cookie
-        TabletId);
+        StartVolumeActor);
 }
 
 void TVolumeSessionActor::HandleUnlockTabletResponse(
