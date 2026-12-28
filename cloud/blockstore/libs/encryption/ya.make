@@ -13,6 +13,7 @@ PEERDIR(
 
     cloud/blockstore/libs/common
     cloud/blockstore/libs/diagnostics
+    cloud/blockstore/libs/encryption/key
     cloud/blockstore/libs/encryption/model
     cloud/blockstore/libs/service
 

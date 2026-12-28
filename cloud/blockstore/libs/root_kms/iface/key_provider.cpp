@@ -46,7 +46,20 @@ public:
     {
         Y_UNUSED(diskId);
 
-        return Client->GenerateDataEncryptionKey(KeyId);
+        return Client->GenerateDataEncryptionKey(KeyId).Apply(
+            [](const TFuture<TResultOrError<TEncryptedDataKey>>& f)
+                -> TResultOrError<NProto::TKmsKey>
+            {
+                const auto& [key, error] = f.GetValue();
+                if (HasError(error)) {
+                    return error;
+                }
+
+                NProto::TKmsKey kmsKey;
+                kmsKey.SetKekId(key.KekId);
+                kmsKey.SetEncryptedDEK(key.Ciphertext);
+                return kmsKey;
+            });
     }
 };
 

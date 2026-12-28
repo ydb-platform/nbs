@@ -5,11 +5,11 @@ SRCS(
 )
 
 PEERDIR(
-    cloud/blockstore/libs/diagnostics
-    cloud/blockstore/libs/encryption
+    cloud/blockstore/libs/encryption/key
     cloud/blockstore/libs/root_kms/iface
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/grpc
 
     library/cpp/threading/future

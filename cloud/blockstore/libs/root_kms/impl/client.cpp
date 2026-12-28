@@ -1,8 +1,7 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/encryption_key.h>
+#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
 #include <cloud/blockstore/libs/root_kms/iface/client.h>
-#include <cloud/blockstore/public/api/protos/encryption.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -112,7 +111,7 @@ class TGenerateDataKeyRequestHandler final
 private:
     using TReader =
         grpc::ClientAsyncResponseReader<kms::GenerateDataKeyResponse>;
-    using TResult = TResultOrError<NProto::TKmsKey>;
+    using TResult = TResultOrError<TEncryptedDataKey>;
 
     grpc::ClientContext ClientContext;
     grpc::Status Status;
@@ -157,10 +156,9 @@ public:
                 MAKE_GRPC_ERROR(Status.error_code()),
                 Status.error_message()));
         } else {
-            NProto::TKmsKey kmsKey;
-            kmsKey.SetKekId(Response.key_id());
-            kmsKey.SetEncryptedDEK(Response.data_key_ciphertext());
-            Promise.SetValue(std::move(kmsKey));
+            Promise.SetValue(TEncryptedDataKey{
+                .KekId = Response.key_id(),
+                .Ciphertext = Response.data_key_ciphertext()});
         }
     }
 };
@@ -207,7 +205,7 @@ public:
         -> TFuture<TResultOrError<TEncryptionKey>> override;
 
     auto GenerateDataEncryptionKey(const TString& keyId)
-        -> TFuture<TResultOrError<NProto::TKmsKey>> override;
+        -> TFuture<TResultOrError<TEncryptedDataKey>> override;
 
 private:
     void ThreadFn();
@@ -286,7 +284,7 @@ auto TRootKmsClient::Decrypt(const TString& keyId, const TString& ciphertext)
 }
 
 auto TRootKmsClient::GenerateDataEncryptionKey(const TString& keyId)
-    -> TFuture<TResultOrError<NProto::TKmsKey>>
+    -> TFuture<TResultOrError<TEncryptedDataKey>>
 {
     STORAGE_DEBUG("Generate DEK with key " << keyId.Quote());
 
