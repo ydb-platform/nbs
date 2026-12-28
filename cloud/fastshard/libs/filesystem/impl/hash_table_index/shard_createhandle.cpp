@@ -278,14 +278,16 @@ THashTableIndexShardImpl::CreateHandle(
     // before the outcome of the log record is applied gets E_REJECTED.
     //
 
-    l.lock();
-
     if (dupCacheEntryId) {
+        l.lock();
+
         if (HasError(response.GetError())) {
             DupCache.Drop(session.SessionKey, dupCacheEntryId);
         } else {
             DupCache.Commit(session.SessionKey, dupCacheEntryId);
         }
+
+        l.unlock();
     }
 
     return response;
