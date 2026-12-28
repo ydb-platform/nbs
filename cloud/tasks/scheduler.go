@@ -22,6 +22,16 @@ type TaskSchedule struct {
 	Min        int  // (0 - 59)
 }
 
+type TaskScheduleTiming struct {
+	// Time when the caller received the request.
+	// Zero means that the reception time is unknown.
+	ReceivedAt time.Time
+
+	// Earliest time when the task can start.
+	// Zero means that no initial delay is requested.
+	NotBefore time.Time
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type Scheduler interface {
@@ -33,6 +43,21 @@ type Scheduler interface {
 		ctx context.Context,
 		taskType string,
 		description string,
+		request proto.Message,
+	) (string, error)
+
+	// Schedules a task whose first execution cannot start before
+	// timing.NotBefore. A zero NotBefore allows immediate execution.
+	// Repeated requests preserve the original scheduling time.
+	// Requires "idempotency-key" header in ctx metadata.
+	// Returns id of the task.
+	// Fails with InterruptExecutionError, if scheduling of the task type is
+	// disabled (see TaskTypesWithDisabledScheduling in the config).
+	ScheduleTaskAt(
+		ctx context.Context,
+		taskType string,
+		description string,
+		timing TaskScheduleTiming,
 		request proto.Message,
 	) (string, error)
 

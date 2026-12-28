@@ -52,6 +52,27 @@ func (s *scheduler) ScheduleTask(
 		description,
 		"",    // zoneID
 		false, // nonCancellable
+		TaskScheduleTiming{},
+		request,
+	)
+}
+
+func (s *scheduler) ScheduleTaskAt(
+	ctx context.Context,
+	taskType string,
+	description string,
+	timing TaskScheduleTiming,
+	request proto.Message,
+) (string, error) {
+
+	ctx = withComponentLoggingField(ctx)
+	return s.scheduleTaskImpl(
+		ctx,
+		taskType,
+		description,
+		"",    // zoneID
+		false, // nonCancellable
+		timing,
 		request,
 	)
 }
@@ -71,6 +92,7 @@ func (s *scheduler) ScheduleZonalTask(
 		description,
 		zoneID,
 		false, // nonCancellable
+		TaskScheduleTiming{},
 		request,
 	)
 }
@@ -90,6 +112,7 @@ func (s *scheduler) ScheduleNonCancellableTask(
 		description,
 		zoneID,
 		true, // nonCancellable
+		TaskScheduleTiming{},
 		request,
 	)
 }
@@ -596,12 +619,22 @@ func (s *scheduler) ScheduleBlankTask(ctx context.Context) (string, error) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func ceilTaskTimestamp(t time.Time) time.Time {
+	truncated := t.Truncate(time.Microsecond)
+	if t.Equal(truncated) {
+		return t
+	}
+
+	return truncated.Add(time.Microsecond)
+}
+
 func (s *scheduler) scheduleTaskImpl(
 	ctx context.Context,
 	taskType string,
 	description string,
 	zoneID string,
 	nonCancellable bool,
+	timing TaskScheduleTiming,
 	request proto.Message,
 ) (string, error) {
 
@@ -633,6 +666,8 @@ func (s *scheduler) scheduleTaskImpl(
 		TaskType:       taskType,
 		Description:    description,
 		StorageFolder:  storageFolder,
+		ReceivedAt:     timing.ReceivedAt,
+		AvailableAt:    ceilTaskTimestamp(timing.NotBefore),
 		CreatedAt:      createdAt,
 		CreatedBy:      headers.GetAccountID(ctx),
 		ModifiedAt:     createdAt,
