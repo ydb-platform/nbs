@@ -4,18 +4,16 @@
 
 #include <cloud/fastshard/libs/fiber/event.h>
 
-#include <cloud/storage/core/libs/common/zeroes.h>
-
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
 #include <silk/util/logger.h>
 
-#include <util/digest/city.h>
 #include <util/stream/format.h>
 #include <util/string/builder.h>
 
-#include <cstring>
+#include <memory>
 #include <mutex>
+#include <shared_mutex>
 
 namespace NCloud::NFastShard {
 
@@ -24,11 +22,6 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr ui64 ReservedPages = TStorageGroupHeader::StorageGroupReservedPages;
-
-ui64 HashDeviceUUID(TStringBuf deviceUUID)
-{
-    return CityHash64(deviceUUID.data(), deviceUUID.size());
-}
 
 NProto::TError CheckPageRange(ui64 firstPageNo, ui64 pageCount)
 {
@@ -46,37 +39,10 @@ NProto::TError CheckPageRange(ui64 firstPageNo, ui64 pageCount)
     return {};
 }
 
-NProto::TError InitializeDevice(
-    TFastShardContext& ctx,
-    const TStorageGroupConfig& config,
-    ui32 groupType,
-    TDeviceProxy& proxy)
-{
-    TStorageGroupHeader header;
-    header.GroupType = groupType;
-    header.PageSize = config.PageSize;
-    header.DeviceUUIDHash = HashDeviceUUID(proxy.DeviceUUID);
-
-    NProto::TWriteLogRecordRequest request;
-    FillHeaders(config, request.MutableHeaders());
-    request.SetLogSequenceNumber(1);
-
-    auto* pg = request.AddPageGroups();
-    pg->SetFirstPageNo(0);
-
-    auto& content = *pg->AddContent();
-    content.resize(config.PageSize, '\0');
-    std::memcpy(content.begin(), &header, sizeof(header));
-
-    SILK_INFO("sg init: writing header to %s", proxy.DeviceUUID.c_str());
-
-    return proxy.Write(ctx, request);
-}
-
 struct TProxyCallParams
 {
     const TProxyCall* Call;
-    TDeviceProxy* Proxy;
+    IDeviceProxy* Proxy;
     ui32 Index;
     TFastShardContext* Ctx;
     NProto::TError* Error;
@@ -84,8 +50,11 @@ struct TProxyCallParams
 
 int ProxyCallFiberMain(TProxyCallParams* params) noexcept
 {
-    *params->Error =
-        (*params->Call)(*params->Ctx, params->Index, *params->Proxy);
+    *params->Error = (*params->Call)(
+        *params->Ctx,
+        params->Index,
+        *params->Proxy);
+
     return 0;
 }
 
@@ -93,12 +62,10 @@ void RenewSessionsLoop(TFastShardContext& ctx, TGroupState& state)
 {
     ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-            -> NProto::TError
-        {
+        *state.GetDevices(),
+        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy) {
             RenewSession(ctx, state.Health, proxy, state.Generation);
-            return {};
+            return NProto::TError{};
         });
 }
 
@@ -118,8 +85,8 @@ void PushLowWatermarkLoop(TFastShardContext& ctx, TGroupState& state)
 
     ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        *state.GetDevices(),
+        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
             -> NProto::TError
         {
             PushLowWatermark(ctx, state.Health, proxy, watermark);
@@ -195,68 +162,6 @@ NProto::TError ShiftToClient(TVector<TPageGroup>* pageGroups)
     return {};
 }
 
-NProto::TError ValidateDevice(
-    TFastShardContext& ctx,
-    const TStorageGroupConfig& config,
-    ui32 groupType,
-    TDeviceProxy& proxy)
-{
-    NProto::TReadPagesRequest request;
-    FillHeaders(config, request.MutableHeaders());
-
-    auto* ref = request.AddPageGroupRefs();
-    ref->SetPageSize(config.PageSize);
-    ref->SetFirstPageNo(0);
-    ref->SetPageCount(1);
-
-    NProto::TReadPagesResponse response;
-    auto error = proxy.Read(ctx, request, &response);
-    if (HasError(error)) {
-        return error;
-    }
-
-    const auto& groups = response.GetPageGroups();
-    if (groups.size() != 1 || groups.Get(0).ContentSize() != 1) {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder()
-                << proxy.DeviceUUID << " header read returned "
-                << groups.size() << " page groups instead of one page");
-    }
-
-    const auto& content = groups.Get(0).GetContent(0);
-    if (content.size() != config.PageSize) {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder()
-                << proxy.DeviceUUID << " header page is " << content.size()
-                << " bytes instead of " << config.PageSize);
-    }
-
-    if (IsAllZeroes(content.data(), content.size())) {
-        return InitializeDevice(ctx, config, groupType, proxy);
-    }
-
-    TStorageGroupHeader header;
-    std::memcpy(&header, content.data(), sizeof(header));
-
-    if (header.MagicNumber != TStorageGroupHeader::Magic ||
-        header.Version != TStorageGroupHeader::CurrentVersion ||
-        header.GroupType != groupType ||
-        header.PageSize != config.PageSize ||
-        header.DeviceUUIDHash != HashDeviceUUID(proxy.DeviceUUID))
-    {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder()
-                << proxy.DeviceUUID << " header mismatch: " << header
-                << ", expected page size " << config.PageSize);
-    }
-
-    proxy.SeedLsn(response.GetLastAckedLogSequenceNumber());
-    return {};
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 void TGroupHealth::Fail(const NProto::TError& error)
@@ -292,6 +197,12 @@ NProto::TError TGroupState::CheckReady() const
     }
 
     return {};
+}
+
+TDeviceProxiesPtr TGroupState::GetDevices() const
+{
+    std::shared_lock g(DevicesLock);
+    return Devices;
 }
 
 void TGroupState::Stop()
@@ -330,7 +241,7 @@ TResultOrError<TLoopPtr> RunLoop(TDuration period, std::function<bool()> body)
 void PushLowWatermark(
     TFastShardContext& ctx,
     TGroupHealth& health,
-    TDeviceProxy& proxy,
+    IDeviceProxy& proxy,
     ui64 lsn)
 {
     auto error = proxy.AdvanceLsnLowWatermark(ctx, lsn);
@@ -349,7 +260,7 @@ void PushLowWatermark(
 void RenewSession(
     TFastShardContext& ctx,
     TGroupHealth& health,
-    TDeviceProxy& proxy,
+    IDeviceProxy& proxy,
     ui64 generation)
 {
     auto error = proxy.Acquire(ctx, generation);
@@ -370,10 +281,10 @@ void RenewSession(
 
 NProto::TError ForEachProxy(
     TFastShardContext& ctx,
-    const TGroupState& state,
+    const TDeviceProxies& proxies,
     const TProxyCall& call)
 {
-    const ui32 count = state.Proxies.size();
+    const ui32 count = proxies.size();
     TVector<silk::FiberFuture> futures(count);
     TVector<NProto::TError> errors(count);
 
@@ -382,7 +293,7 @@ NProto::TError ForEachProxy(
             ProxyCallFiberMain,
             TProxyCallParams{
                 .Call = &call,
-                .Proxy = state.Proxies[i].get(),
+                .Proxy = proxies[i].get(),
                 .Index = i,
                 .Ctx = &ctx,
                 .Error = &errors[i]},
@@ -410,8 +321,8 @@ NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state)
 {
     return ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        *state.GetDevices(),
+        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
         {
             return proxy.Acquire(ctx, state.Generation);
         });
@@ -439,10 +350,10 @@ NProto::TError ValidateDevices(
 {
     return ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        *state.GetDevices(),
+        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
         {
-            auto error = ValidateDevice(ctx, state.Config, groupType, proxy);
+            auto error = proxy.Init(ctx, groupType);
             if (HasError(error)) {
                 SILK_ERROR(
                     "sg device validation failed: %s",
@@ -475,8 +386,8 @@ void ReleaseDevices(TGroupState& state)
     TFastShardContext ctx(state.RequestId++);
     auto error = ForEachProxy(
         ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        *state.GetDevices(),
+        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
         {
             return proxy.Release(ctx, state.Generation);
         });
