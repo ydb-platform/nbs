@@ -160,18 +160,22 @@ struct TWriteRequestContext
 
 TRcBuf AllocateBuffer(
     const TActorContext& ctx,
-    const bool enableRdmaForWrites,
-    ui64 bufferSize)
+    const TWriteRequestContext& requestContext,
+    ui32 bufferSize)
 {
     TRcBuf putData;
-    if (enableRdmaForWrites) {
-        return ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
-            bufferSize,
-            0,
-            0);
+    if (requestContext.EnableRdmaForWrites) {
+        IRcBufAllocator* allocator = ctx.ActorSystem()->GetRcBufAllocator();
+        if (allocator) {
+            putData = allocator->AllocRcBuf(bufferSize, 0, 0);
+        }
     }
 
-    return TRcBuf(TString::Uninitialized(bufferSize));
+    if (!putData) {
+        putData = TRcBuf(TString::Uninitialized(bufferSize));
+    }
+
+    return putData;
 }
 
 /**
@@ -188,11 +192,10 @@ void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
 /**
  * @brief Prepares a WriteData request to be sent to the tablet.
  *
- * If iovecs are present and external payloads are enabled, references their
- * memory directly when an RDMA endpoint is available. Otherwise, copies the
- * data into a contiguous external payload, using the actor system's buffer
- * allocator when IC RDMA writes are enabled. If external payloads are disabled,
- * copies the iovecs into the request buffer. Clears the iovecs in all cases.
+ * If iovecs are present, copies the data into a contiguous external payload,
+ * using the actor system's buffer allocator when IC RDMA writes are enabled.
+ * If external payloads are disabled, copies the iovecs into the request buffer.
+ * Clears the iovecs in all cases.
  *
  * If no iovecs are present, moves the existing request buffer into an external
  * payload and clears the buffer when external payloads are enabled. Otherwise,
@@ -208,15 +211,6 @@ void PrepareWriteDataRequestPayload(
     const TWriteRequestContext& requestContext)
 {
     auto& record = request.Record;
-    const auto rdmaConnection = requestContext.TabletSender.FindRdmaConnection(
-        record.GetFileSystemId());
-
-    if (requestContext.ExternalWriteDataPayloadEnabled &&
-        !record.GetIovecs().empty() && rdmaConnection.Endpoint)
-    {
-        MoveIovecsToPayload(request);
-    }
-
     if (record.GetIovecs().empty()) {
         if (requestContext.ExternalWriteDataPayloadEnabled) {
             auto& buffer = *record.MutableBuffer();
@@ -237,10 +231,7 @@ void PrepareWriteDataRequestPayload(
     };
 
     if (requestContext.ExternalWriteDataPayloadEnabled) {
-        auto buffer = AllocateBuffer(
-            ctx,
-            requestContext.EnableRdmaForWrites,
-            bytesToCopy);
+        auto buffer = AllocateBuffer(ctx, requestContext, bytesToCopy);
         copyTo(buffer.GetDataMut());
         request.AddPayload(TRope(std::move(buffer)));
     } else {
@@ -676,11 +667,11 @@ private:
             if (!iovecs.empty()) {
                 TRcBuf putData = AllocateBuffer(
                     ctx,
-                    state.RequestContext.EnableRdmaForWrites,
+                    state.RequestContext,
                     blobId.BlobSize());
 
                 auto bytesCopied = TRopeUtils::SafeMemcpy(
-                    putData.GetDataMut(),
+                    &putData[0],
                     ropeIt,
                     blobId.BlobSize());
                 SERVICE_VERIFY(bytesCopied == blobId.BlobSize());
@@ -1229,7 +1220,18 @@ private:
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
-        PrepareWriteDataRequestPayload(ctx, *request, state.RequestContext);
+
+        const auto rdmaConnection =
+            state.RequestContext.TabletSender.FindRdmaConnection(
+                request->Record.GetFileSystemId());
+
+        if (state.RequestContext.ExternalWriteDataPayloadEnabled &&
+            !request->Record.GetIovecs().empty() && rdmaConnection.Endpoint)
+        {
+            MoveIovecsToPayload(*request);
+        } else {
+            PrepareWriteDataRequestPayload(ctx, *request, state.RequestContext);
+        }
 
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
