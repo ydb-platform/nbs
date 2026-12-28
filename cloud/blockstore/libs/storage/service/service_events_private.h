@@ -130,6 +130,7 @@ struct TEvServicePrivate
         const NProto::EPreemptionSource PreemptionSource;
         const bool VolumeSessionRestartRequired;
         const TString TabletHost;
+        const bool LocalMountDelayed;
 
         TMountRequestProcessed(
                 NProto::TVolume volume,
@@ -141,7 +142,8 @@ struct TEvServicePrivate
                 NProto::EVolumeBinding bindingType,
                 NProto::EPreemptionSource preemptionSource,
                 bool volumeSessionRestartRequired,
-                TString tabletHost)
+                TString tabletHost,
+                bool localMountDelayed)
             : Volume(std::move(volume))
             , MountStartTick(mountStartTick)
             , Request(std::move(request))
@@ -152,6 +154,7 @@ struct TEvServicePrivate
             , PreemptionSource(preemptionSource)
             , VolumeSessionRestartRequired(volumeSessionRestartRequired)
             , TabletHost(std::move(tabletHost))
+            , LocalMountDelayed(localMountDelayed)
         {}
     };
 

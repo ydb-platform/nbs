@@ -302,13 +302,16 @@ void TVolumeInfo::OnMountFinished(
     TSharedServiceCounters& sharedCounters,
     NProto::EPreemptionSource preemptionSource,
     NProto::EVolumeBinding bindingType,
-    const NProto::TError& error)
+    const NProto::TError& error,
+    bool localMountDelayed)
 {
     if (SUCCEEDED(error.GetCode())) {
         auto oldSource = PreemptionSource;
-        BindingType = bindingType;
-        if (bindingType == NProto::BINDING_LOCAL) {
+        BindingType = localMountDelayed ? NProto::BINDING_REMOTE : bindingType;
+        if (BindingType == NProto::BINDING_LOCAL) {
             PreemptionSource = NProto::SOURCE_NONE;
+        } else if (localMountDelayed) {
+            UpdatePreemptionSource(NProto::SOURCE_DELAYED_LOCAL_MOUNT);
         } else if (preemptionSource != NProto::SOURCE_NONE) {
             UpdatePreemptionSource(preemptionSource);
         }

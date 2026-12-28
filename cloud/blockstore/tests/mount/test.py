@@ -353,7 +353,7 @@ def test_should_delay_local_mount_on_endpoint_restore(tmp_path):
         storage.DisableLocalService = True
         storage.HiveLockExpireTimeout = 1000
         storage.InitialAddClientTimeout = 10000
-        storage.InitialPullDelay = 0
+        storage.InitialPullDelay = 30000
         storage.BalancerActionDelayInterval = 0
 
         hw.files["diag"].CpuWaitFilename = ""  # Zero CPU wait without a host cgroup

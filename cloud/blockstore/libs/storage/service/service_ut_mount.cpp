@@ -7227,6 +7227,27 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         primary.ReadBlocks(DefaultDiskId, 0, sessionId);
     }
 
+    Y_UNIT_TEST(ShouldDelayLocalMountOfDiskRegistryVolume)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetDelayLocalMountOnStartup(true);
+        config.SetAllocationUnitNonReplicatedSSD(1);
+
+        TServiceClient service(env.GetRuntime(), SetupTestEnv(env, config));
+        service.CreateVolume(
+            DefaultDiskId,
+            1_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            TString(),   // folderId
+            TString(),   // cloudId
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
+
+        SendReadOnlyMount(service);
+        UNIT_ASSERT(!HasError(service.RecvMountVolumeResponse()->GetError()));
+        CheckBinding(service, false, NProto::SOURCE_DELAYED_LOCAL_MOUNT);
+    }
+
     Y_UNIT_TEST(ShouldWaitForVolumeBeforeCompletingDelayedLocalMount)
     {
         TTestEnv env;

@@ -100,6 +100,12 @@ void TVolumeSessionActor::HandleChangeVolumeBindingRequest(
     request->Record.SetMountSeqNumber(localMounter->MountSeqNumber);
     request->Record.SetFillSeqNumber(localMounter->FillSeqNumber);
     request->Record.SetFillGeneration(localMounter->FillGeneration);
+
+    request->Record.SetInstanceId(localMounter->InstanceId);
+    request->Record.SetMountFlags(localMounter->MountFlags);
+    request->Record.SetIpcType(localMounter->IpcType);
+    request->Record.SetClientVersionInfo(localMounter->ClientVersionInfo);
+
     if (VolumeInfo->VolumeInfo) {
         const auto& desc = VolumeInfo->VolumeInfo->GetEncryptionDesc();
         auto& spec = *request->Record.MutableEncryptionSpec();

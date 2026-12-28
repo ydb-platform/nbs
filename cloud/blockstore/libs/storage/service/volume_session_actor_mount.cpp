@@ -412,7 +412,7 @@ private:
     const TStorageConfigPtr Config;
     const TRequestInfoPtr RequestInfo;
     const TString SessionId;
-    TMountRequestParams Params;
+    const TMountRequestParams Params;
     const bool MountOptionsChanged;
 
     NProto::TMountVolumeRequest Request;
@@ -429,6 +429,7 @@ private:
     bool IsVolumeRestarting = false;
     TActorId GentlePreemptionActor = {};
     bool ShouldWaitVolumeAfterGentlePreemption = false;
+    bool LocalMountDelayed = false;
 
 public:
     TMountRequestActor(
@@ -935,7 +936,8 @@ void TMountRequestActor::NotifyAndDie(const TActorContext& ctx)
         Params.BindingType,
         Params.PreemptionSource,
         VolumeSessionRestartRequired,
-        std::move(TabletHost));
+        std::move(TabletHost),
+        LocalMountDelayed);
 
     NCloud::Send(ctx, Params.SessionActorId, std::move(notification));
 
@@ -974,9 +976,7 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
             if (Config->GetDelayLocalMountOnStartup() &&
                 !msg->Record.GetIsBootExternal() && Params.CanDelayLocalMount)
             {
-                Params.BindingType = NProto::BINDING_REMOTE;
-                Params.PreemptionSource = NProto::SOURCE_DELAYED_LOCAL_MOUNT;
-
+                LocalMountDelayed = true;
                 WaitForVolume(ctx, Config->GetLocalStartAddClientTimeout());
             } else if (Params.UseGentlePreemption) {
                 GentlyPullVolume(ctx);
@@ -1366,6 +1366,7 @@ TClientInfo& TVolumeSessionActor::AddClientToVolume(
     ui64 mountTick)
 {
     auto* clientInfo = VolumeInfo->AddClientInfo(mountRequest.GetHeaders().GetClientId());
+    clientInfo->InstanceId = mountRequest.GetInstanceId();
     clientInfo->VolumeAccessMode = mountRequest.GetVolumeAccessMode();
     clientInfo->VolumeMountMode = mountRequest.GetVolumeMountMode();
     clientInfo->ForceRemoteBinding = mountRequest.GetForceRemoteBinding();
@@ -1598,7 +1599,8 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
             *SharedCounters,
             msg->PreemptionSource,
             msg->BindingType,
-            msg->GetError());
+            msg->GetError(),
+            msg->LocalMountDelayed);
 
         if (VolumeInfo->ShouldSyncManuallyPreemptedVolumes()) {
             SendUpdateManuallyPreemptedVolumes(
@@ -1655,7 +1657,8 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
         *SharedCounters,
         msg->PreemptionSource,
         msg->BindingType,
-        msg->GetError());
+        msg->GetError(),
+        msg->LocalMountDelayed);
 
     LOG_INFO(
         ctx,

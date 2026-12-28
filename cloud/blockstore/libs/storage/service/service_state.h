@@ -28,6 +28,7 @@ struct TClientInfo
 {
     TString ClientId;
     TString DiskId;
+    TString InstanceId;
     NProto::EVolumeAccessMode VolumeAccessMode = NProto::VOLUME_ACCESS_READ_WRITE;
     NProto::EVolumeMountMode VolumeMountMode = NProto::VOLUME_MOUNT_LOCAL;
     bool ForceRemoteBinding = false;
@@ -178,7 +179,8 @@ struct TVolumeInfo
         TSharedServiceCounters& sharedCounters,
         NProto::EPreemptionSource preemptionSource,
         NProto::EVolumeBinding bindingType,
-        const NProto::TError& error);
+        const NProto::TError& error,
+        bool localMountDelayed = false);
 
     void OnClientRemoved(TSharedServiceCounters& sharedCounters);
 
