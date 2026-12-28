@@ -4,6 +4,7 @@ package NCloud.NBlockStore.NProto;
 
 option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/libs/storage/protos";
 
+import "cloud/blockstore/public/api/protos/encryption.proto";
 import "cloud/blockstore/public/api/protos/volume.proto";
 
 import "cloud/storage/core/protos/compression.proto";
@@ -79,8 +80,8 @@ message TPartitionConfig
     // used for system needs.
     bool IsSystem = 18;
 
-    // Data is encrypted before it reaches the partition.
-    bool IsEncrypted = 19;
+    // Encryption mode of the parent volume.
+    EEncryptionMode EncryptionMode = 19;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -1182,7 +1182,7 @@ bool TPartitionActor::IsCheckpointAwareCleanupEnabled() const
 
 bool TPartitionActor::IsMergedBlobsCompressionEnabled() const
 {
-    if (PartitionConfig.GetIsEncrypted()) {
+    if (PartitionConfig.GetEncryptionMode() != NProto::NO_ENCRYPTION) {
         return false;
     }
 
