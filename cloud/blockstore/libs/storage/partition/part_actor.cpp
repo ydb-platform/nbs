@@ -1195,7 +1195,9 @@ bool TPartitionActor::IsMergedBlobsCompressionEnabled() const
         return false;
     }
 
-    if (!Config->GetVerifyBlobCompressionMetadata()) {
+    // Prepare the compressor at startup so verification can be enabled live.
+    // Enforce verification when a write or compaction uses the compressor.
+    if (BlobCompressor && !Config->GetVerifyBlobCompressionMetadata()) {
         ReportInvalidBlobCompressionSettings(
             "Merged blob compression requires VerifyBlobCompressionMetadata",
             {{"disk", PartitionConfig.GetDiskId()}});
