@@ -341,7 +341,10 @@ func (s *storageYDB) getExistingDiskIDs(
 		where id in $ids and (status is null or status != $deleted)
 	`, s.disksPath),
 		persistence.ValueParam("$ids", persistence.ListValue(values...)),
-		persistence.ValueParam("$deleted", persistence.Int64Value(int64(diskStatusDeleted))),
+		persistence.ValueParam(
+			"$deleted",
+			persistence.Int64Value(int64(diskStatusDeleted)),
+		),
 	)
 	if err != nil {
 		return nil, err
@@ -1097,11 +1100,14 @@ func (s *storageYDB) GetExistingDiskIDs(
 	}
 
 	var existingIDs []string
-	err := s.db.Execute(ctx, func(ctx context.Context, session *persistence.Session) error {
-		var err error
-		existingIDs, err = s.getExistingDiskIDs(ctx, session, ids)
-		return err
-	})
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			existingIDs, err = s.getExistingDiskIDs(ctx, session, ids)
+			return err
+		},
+	)
 	if err != nil {
 		return nil, err
 	}

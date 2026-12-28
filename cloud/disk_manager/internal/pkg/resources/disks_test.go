@@ -76,20 +76,35 @@ func TestDisksGetExistingDiskIDs(t *testing.T) {
 	var values []persistence.Value
 
 	for _, disk := range disks {
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(disk.id)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(disk.status))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue(
+					"id",
+					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(disk.status)),
+				),
+			),
+		)
 	}
 
 	var bulkIDs []string
 	for i := 0; i < matchingDiskCount; i++ {
 		id := fmt.Sprintf("bulk-%d", i)
 		bulkIDs = append(bulkIDs, id)
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(id)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(diskStatusReady))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(diskStatusReady)),
+				),
+			),
+		)
 	}
 
 	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
@@ -106,7 +121,16 @@ func TestDisksGetExistingDiskIDs(t *testing.T) {
 	require.NoError(t, res.Close())
 
 	t.Run("requested live IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingDiskIDs(ctx, []string{"creating", "ready", "deleting", "deleted", "missing"})
+		ids, err := storage.GetExistingDiskIDs(
+			ctx,
+			[]string{
+				"creating",
+				"ready",
+				"deleting",
+				"deleted",
+				"missing",
+			},
+		)
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{"creating", "ready", "deleting"}, ids)
 	})
