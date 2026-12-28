@@ -128,10 +128,14 @@ public:
                 } else {
                     CountBytes(*counters, bytes);
                 }
-                if (reply.Initialized()) {
-                    queue->Release(bytes);
-                }
+                const bool needDrain =
+                    reply.Initialized() && queue->Release(bytes);
+                // Drain can complete the entire backlog inline.
                 promise.SetValue(std::move(response));
+                if (needDrain) {
+                    TGuard<TMutex> guard(queue->Mutex);
+                    queue->Drain();
+                }
             },
         });
         return future;
@@ -142,7 +146,8 @@ public:
 
 private:
     void Enqueue(TPreparedRequest request);
-    void Release(ui64 bytes);
+    // Returns true if the caller should drain after publishing the result.
+    [[nodiscard]] bool Release(ui64 bytes);
     // Called with Mutex held. May release it temporarily.
     void TryFinishStop();
     void SetPhase(EPhase phase);

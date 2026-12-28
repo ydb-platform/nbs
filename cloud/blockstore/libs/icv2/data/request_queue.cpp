@@ -91,7 +91,7 @@ void TRequestQueue::Enqueue(TPreparedRequest request)
     Drain();
 }
 
-void TRequestQueue::Release(ui64 bytes)
+bool TRequestQueue::Release(ui64 bytes)
 {
     Counters.InflightBytes->Add(-static_cast<i64>(bytes));
     Counters.InflightRequests->Dec();
@@ -101,14 +101,11 @@ void TRequestQueue::Release(ui64 bytes)
         auto next = state;
         --next.Requests;
         if (State.compare_exchange_weak(state, next)) {
-            if (next.Phase == EPhase::Queued) {
-                TGuard<TMutex> guard(Mutex);
-                Drain();
-            } else if (next.Phase == EPhase::Stopping && !next.Requests) {
+            if (next.Phase == EPhase::Stopping && !next.Requests) {
                 TGuard<TMutex> guard(Mutex);
                 TryFinishStop();
             }
-            return;
+            return next.Phase == EPhase::Queued;
         }
     }
 }
@@ -173,8 +170,10 @@ bool TRequestQueue::TryAcquire(ui64 bytes, EPhase phase)
 
 void TRequestQueue::Send(TPreparedRequest request)
 {
-    Sender->Request(std::move(request.Event), request.Timeout)
-        .Subscribe(std::move(request.Complete));
+    TDataResponseFuture reply = SafeAsyncExecute(
+        [&]
+        { return Sender->Request(std::move(request.Event), request.Timeout); });
+    reply.Subscribe(std::move(request.Complete));
 }
 
 void TRequestQueue::Drain()

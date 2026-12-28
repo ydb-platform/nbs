@@ -21,6 +21,7 @@ struct TTestSender final: IDataRequestSender
     TDeque<NThreading::TPromise<TDataResponseResult>> Pending;
     NThreading::TPromise<void> Closed = NThreading::NewPromise<void>();
     bool ReplyInline = false;
+    bool ThrowOnNextRequest = false;
     size_t CloseCalls = 0;
 
     // IDataRequestSender implementation
@@ -29,6 +30,11 @@ struct TTestSender final: IDataRequestSender
         TDuration timeout) override
     {
         Y_UNUSED(timeout);
+
+        if (ThrowOnNextRequest) {
+            ThrowOnNextRequest = false;
+            throw TServiceError(E_UNAVAILABLE) << "send failed";
+        }
         Sent.push_back(
             dynamic_cast<const NActors::TEvents::TEvWakeup&>(*event).Tag);
         if (ReplyInline) {
@@ -233,24 +239,56 @@ Y_UNIT_TEST_SUITE(TRequestQueueTest)
         UNIT_ASSERT_VALUES_EQUAL(1, f.Counters.Read->Errors->Val());
     }
 
+    Y_UNIT_TEST(ReleasesBudgetAndContinuesDrainingWhenSenderThrows)
+    {
+        TFixture f(1, 4_KB);
+        f.Sender->ThrowOnNextRequest = true;
+        auto direct = f.Submit(f.MakeRequest(1, 4_KB));
+        UNIT_ASSERT(direct.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_UNAVAILABLE,
+            direct.GetValue().GetError().GetCode());
+
+        f.Submit(f.MakeRequest(2, 4_KB));
+        auto queued = f.Submit(f.MakeRequest(3, 4_KB));
+        auto next = f.Submit(f.MakeRequest(4, 4_KB));
+        UNIT_ASSERT(!queued.HasValue());
+        f.Sender->ThrowOnNextRequest = true;
+        f.Sender->Reply();
+
+        UNIT_ASSERT(queued.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_UNAVAILABLE,
+            queued.GetValue().GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(2, f.Counters.Read->Errors->Val());
+        UNIT_ASSERT_VALUES_EQUAL((TVector<ui64>{2, 4}), f.Sender->Sent);
+        f.Sender->Reply();
+        UNIT_ASSERT(next.HasValue());
+        UNIT_ASSERT(!HasError(next.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightBytes->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightRequests->Val());
+        f.Sender->Closed.SetValue();
+        UNIT_ASSERT(f.Queue->RequestStop().HasValue());
+    }
+
     Y_UNIT_TEST(InlineRepliesDoNotReenterTheDrainLoop)
     {
         TFixture f(1, 4_KB);
-        f.Submit(f.MakeRequest(1, 4_KB));
-        size_t sentDuringCallback = 0;
-        auto second = f.Submit(f.MakeRequest(2, 4_KB));
-        second.Subscribe(
+        TVector<size_t> sentDuringCallbacks;
+        auto onReply =
             [&](const NThreading::TFuture<TResultOrError<void>>& reply)
-            {
-                Y_UNUSED(reply);
-                sentDuringCallback = f.Sender->Sent.size();
-            });
+        {
+            Y_UNUSED(reply);
+            sentDuringCallbacks.push_back(f.Sender->Sent.size());
+        };
+        f.Submit(f.MakeRequest(1, 4_KB)).Subscribe(onReply);
+        f.Submit(f.MakeRequest(2, 4_KB)).Subscribe(onReply);
         f.Submit(f.MakeRequest(3, 4_KB));
 
         UNIT_ASSERT_VALUES_EQUAL(1, f.Sender->Sent.size());
         f.Sender->ReplyInline = true;
         f.Sender->Reply();
-        UNIT_ASSERT_VALUES_EQUAL(2, sentDuringCallback);
+        UNIT_ASSERT_VALUES_EQUAL((TVector<size_t>{1, 2}), sentDuringCallbacks);
         UNIT_ASSERT_VALUES_EQUAL(3, f.Sender->Sent.size());
         UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightBytes->Val());
         UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightRequests->Val());
