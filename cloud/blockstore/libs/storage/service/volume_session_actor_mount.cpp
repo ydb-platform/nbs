@@ -972,7 +972,7 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
 
         if (!VolumeStarted && MountMode == NProto::VOLUME_MOUNT_LOCAL) {
             if (Config->GetDelayLocalMountOnStartup() &&
-                msg->Record.GetIsHiveManaged() && Params.CanDelayLocalMount)
+                !msg->Record.GetIsBootExternal() && Params.CanDelayLocalMount)
             {
                 Params.BindingType = NProto::BINDING_REMOTE;
                 Params.PreemptionSource = NProto::SOURCE_DELAYED_LOCAL_MOUNT;

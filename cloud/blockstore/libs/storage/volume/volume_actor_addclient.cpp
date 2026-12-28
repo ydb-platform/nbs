@@ -46,7 +46,7 @@ std::unique_ptr<TEvVolume::TEvAddClientResponse> CreateAddClientResponse(
     response->Record.SetForceTabletRestart(forceTabletRestart);
     response->Record.SetVolumeClientMigrationInProgress(volumeClientMigrationInProgress);
     response->Record.SetTabletHost(FQDNHostName());
-    response->Record.SetIsHiveManaged(startMode == EVolumeStartMode::ONLINE);
+    response->Record.SetIsBootExternal(startMode == EVolumeStartMode::MOUNTED);
 
     const auto& volumeConfig = state.GetMeta().GetVolumeConfig();
     auto* volumeInfo = response->Record.MutableVolume();
