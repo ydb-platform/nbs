@@ -1502,8 +1502,8 @@ message TStorageServiceConfig
     optional uint32 FreshChannelCountHDD = 473 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Reject writes when the tablet executor's reject probability exceeds this
-    // percentage. Partition v1 also postpones compaction, flush, cleanup and
-    // AddBlobs. Zero disables the check.
+    // percentage. Partition v1 also postpones Cleanup and AddBlobs.
+    // Zero disables the check.
     optional uint32 TabletExecutorRejectionThreshold = 474 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Interval between resync range requests (in milliseconds).
@@ -1921,7 +1921,8 @@ message TStorageServiceConfig
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
 
-    // Retry interval in milliseconds for partition v1 requests postponed by
-    // TabletExecutorRejectionThreshold. Zero uses 1 ms.
+    // Initial delay in milliseconds before partition v1 rechecks the reject
+    // probability. Zero uses 1 ms. The delay doubles up to 5 seconds or the
+    // initial delay, whichever is greater, and resets when the queue drains.
     optional uint32 TabletExecutorRejectionRetryTimeout = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 }

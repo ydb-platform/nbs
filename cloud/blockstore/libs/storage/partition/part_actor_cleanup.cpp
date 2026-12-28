@@ -92,7 +92,7 @@ void TPartitionActor::HandleCleanup(
     const TActorContext& ctx)
 {
     using TMethod = TEvPartitionPrivate::TCleanupMethod;
-    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
+    if (ExecutorOverload->PostponeIfOverloaded<TMethod>(ev, ctx)) {
         return;
     }
 

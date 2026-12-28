@@ -520,15 +520,12 @@ void TPartitionActor::HandleFlush(
     const TEvPartitionPrivate::TEvFlushRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    using TMethod = TEvPartitionPrivate::TFlushMethod;
-    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
-        return;
-    }
-
     auto* msg = ev->Get();
 
-    auto requestInfo =
-        CreateRequestInfo<TMethod>(ev->Sender, ev->Cookie, msg->CallContext);
+    auto requestInfo = CreateRequestInfo<TEvPartitionPrivate::TFlushMethod>(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
 
     TRequestScope timer(*requestInfo);
 

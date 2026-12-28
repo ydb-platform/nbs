@@ -913,7 +913,7 @@ void TPartitionActor::HandleAddBlobs(
     const TActorContext& ctx)
 {
     using TMethod = TEvPartitionPrivate::TAddBlobsMethod;
-    if (PostponeRequestIfOverloaded<TMethod>(ev, ctx)) {
+    if (ExecutorOverload->PostponeIfOverloaded<TMethod>(ev, ctx)) {
         return;
     }
 

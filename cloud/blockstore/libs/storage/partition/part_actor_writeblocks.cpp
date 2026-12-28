@@ -259,10 +259,7 @@ void TPartitionActor::WriteBlocks(
         return;
     }
 
-    if (Config->GetTabletExecutorRejectionThreshold() &&
-        Executor()->GetRejectProbability() * 100 >
-            Config->GetTabletExecutorRejectionThreshold())
-    {
+    if (ExecutorOverload->IsOverloaded()) {
         replyError(ctx, MakeError(E_REJECTED, "rejected by tablet executor"));
         return;
     }

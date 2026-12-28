@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include "executor_overload_handler.h"
 #include "part_counters.h"
 #include "part_events_private.h"
 #include "part_state.h"
@@ -37,7 +38,6 @@
 #include <cloud/blockstore/libs/storage/partition_common/part_counters_wrapper.h>
 
 #include <cloud/storage/core/libs/api/hive_proxy.h>
-#include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/tablet/blob_id.h>
 #include <cloud/storage/core/libs/tablet/model/commit.h>
 
@@ -51,6 +51,8 @@
 #include <util/generic/deque.h>
 #include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
+
+#include <optional>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -150,6 +152,7 @@ private:
 
     // Pending requests
     TDeque<TPendingRequest> PendingRequests;
+    std::optional<TExecutorOverloadHandler> ExecutorOverload;
 
     // Requests in-progress
     TRunningActors Actors;
@@ -226,6 +229,7 @@ private:
     void UpdateCounters(const NActors::TActorContext& ctx);
 
     void OnActivateExecutor(const NActors::TActorContext& ctx) override;
+    void OnRejectProbabilityRelaxed() override;
 
     bool OnRenderAppHtmlPage(
         NActors::NMon::TEvRemoteHttpInfo::TPtr ev,
@@ -246,41 +250,6 @@ private:
 
     void ConfirmBlobs(const NActors::TActorContext& ctx);
     void BlobsConfirmed(const NActors::TActorContext& ctx);
-
-    template <typename TMethod>
-    [[nodiscard]] bool PostponeRequestIfOverloaded(
-        const typename TMethod::TRequest::TPtr& ev,
-        const NActors::TActorContext& ctx) const
-    {
-        const auto threshold = Config->GetTabletExecutorRejectionThreshold();
-        if (!threshold) {
-            return false;
-        }
-
-        const auto rejectPercent = Executor()->GetRejectProbability() * 100;
-        if (rejectPercent <= threshold) {
-            return false;
-        }
-
-        const auto delay =
-            Max(Config->GetTabletExecutorRejectionRetryTimeout(),
-                TDuration::MilliSeconds(1));
-
-        // Keep the original sender, cookie and request payload across retries.
-        ctx.Schedule(delay, NActors::IEventHandlePtr(ev.Release()));
-        LOG_WARN(
-            ctx,
-            TBlockStoreComponents::PARTITION,
-            "%s Tablet executor overloaded (reject probability %.2f%%, "
-            "threshold %u%%), postponing %s for %s",
-            LogTitle.GetWithTime().c_str(),
-            rejectPercent,
-            threshold,
-            TMethod::Name,
-            FormatDuration(delay).c_str());
-
-        return true;
-    }
 
     [[nodiscard]] static TFlushThresholds BuildFlushThresholds(
         const TStorageConfig& config,
