@@ -9,7 +9,7 @@ page-oriented protocol with a write-ahead journal.
 The protocol is defined in `cloud/fastshard/public/api/protos/device.proto` and
 served over TCP by `cloud/fastshard/libs/journal/server`.
 Each message is a `TDeviceProtocolRequest` / `TDeviceProtocolResponse` pair
-matched by `RequestId`. Six methods:
+matched by `RequestId`. The methods:
 
 | Method | Purpose |
 |--------|---------|
@@ -19,8 +19,9 @@ matched by `RequestId`. Six methods:
 | `WriteLogRecord` | Write one log record: several page groups plus a `LogSequenceNumber`. |
 | `ReadJournalTail` | Read the log records still kept in the journal - needed for storage group recovery. |
 | `AdvanceLsnLowWatermark` | Move the LSN low watermark so that the storage node can apply and drop the journal records below it. |
+| `DescribeDevice` | Return the LSN low watermark, the last acked LSN, the max seen LSN and the numbers of user data pages and journal pages of a device. |
 
-On the shard side the same six methods form the `IStorageNode` interface
+On the shard side the same methods form the `IStorageNode` interface
 (`sn/iface/storage_node.h`); `sn/client` speaks the TCP protocol from silk
 fibers, `sn/server` and `sn/impl` provide an in-process implementation for
 tests.

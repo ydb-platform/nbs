@@ -39,6 +39,7 @@ struct TFakeStorageNode: public IStorageNode
     TVector<NProto::TReadJournalTailRequest> ReadJournalTailCalls;
     TVector<NProto::TAdvanceLsnLowWatermarkRequest> AdvanceLsnLowWatermarkCalls;
     TVector<NProto::TWritePagesRequest> WritePagesCalls;
+    TVector<NProto::TDescribeDeviceRequest> DescribeDeviceCalls;
 
     NProto::TAcquireDevicesResponse AcquireResp;
     NProto::TReleaseDevicesResponse ReleaseResp;
@@ -49,6 +50,7 @@ struct TFakeStorageNode: public IStorageNode
     NProto::TReadJournalTailResponse ReadJournalTailResp;
     NProto::TAdvanceLsnLowWatermarkResponse AdvanceLsnLowWatermarkResp;
     NProto::TWritePagesResponse WritePagesResp;
+    NProto::TDescribeDeviceResponse DescribeDeviceResp;
 
     TDeque<NProto::TAcquireDevicesResponse> AcquireRespQueue;
     TDeque<NProto::TReleaseDevicesResponse> ReleaseRespQueue;
@@ -58,6 +60,7 @@ struct TFakeStorageNode: public IStorageNode
     TDeque<NProto::TWriteLogRecordResponse> WriteRespQueue;
     TDeque<NProto::TReadJournalTailResponse> ReadJournalTailRespQueue;
     TDeque<NProto::TWritePagesResponse> WritePagesRespQueue;
+    TDeque<NProto::TDescribeDeviceResponse> DescribeDeviceRespQueue;
 
     NProto::TAcquireDevicesResponse AcquireDevices(
         TFastShardContext&,
@@ -94,6 +97,10 @@ struct TFakeStorageNode: public IStorageNode
     NProto::TWritePagesResponse WritePages(
         TFastShardContext&,
         NProto::TWritePagesRequest request) override;
+
+    NProto::TDescribeDeviceResponse DescribeDevice(
+        TFastShardContext&,
+        NProto::TDescribeDeviceRequest request) override;
 };
 
 }   // namespace NCloud::NFastShard

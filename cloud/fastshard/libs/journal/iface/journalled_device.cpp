@@ -61,6 +61,11 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
+    TFuture<TResultOrError<TJournalState>> DescribeJournal() final
+    {
+        return MakeFuture<TResultOrError<TJournalState>>(TJournalState());
+    }
+
     TFuture<NProto::TError> WritePages(
         TVector<TConstPageRangeView> ranges) final
     {

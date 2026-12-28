@@ -382,6 +382,19 @@ public:
         return resp;
     }
 
+    NProto::TDescribeDeviceResponse DescribeDevice(
+        TFastShardContext&,
+        NProto::TDescribeDeviceRequest request) override
+    {
+        Y_UNUSED(request);
+
+        NProto::TDescribeDeviceResponse resp;
+        *resp.MutableError() = MakeError(
+            E_NOT_IMPLEMENTED,
+            "sn/impl: DescribeDevice is not implemented");
+        return resp;
+    }
+
 private:
     NProto::TError WritePageGroups(TPageGroups& groups)
     {

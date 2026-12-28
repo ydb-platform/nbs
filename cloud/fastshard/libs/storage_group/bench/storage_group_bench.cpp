@@ -191,6 +191,13 @@ struct TNullStorageNode final: IStorageNode
         return {};
     }
 
+    NProto::TDescribeDeviceResponse DescribeDevice(
+        TFastShardContext&,
+        NProto::TDescribeDeviceRequest) override
+    {
+        return {};
+    }
+
     void Sleep()
     {
         if (const auto delay = Delay->NextDelay()) {

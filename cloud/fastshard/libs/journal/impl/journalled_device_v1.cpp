@@ -50,6 +50,8 @@ public:
 
     TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) final;
 
+    TFuture<TResultOrError<TJournalState>> DescribeJournal() final;
+
     TFuture<NProto::TError> WritePages(
         TVector<TConstPageRangeView> ranges) final;
 };
@@ -133,6 +135,14 @@ TFuture<NProto::TError> TJournalledDeviceV1::AdvanceWatermark(
     LastAckedLsn.store(lsnLowWatermark, std::memory_order_relaxed);
 
     return MakeFuture<NProto::TError>();
+}
+
+TFuture<TResultOrError<TJournalState>> TJournalledDeviceV1::DescribeJournal()
+{
+    TJournalState state{
+        .LsnLowWatermark = LastAckedLsn.load(std::memory_order_relaxed)};
+
+    return MakeFuture<TResultOrError<TJournalState>>(std::move(state));
 }
 
 TFuture<NProto::TError> TJournalledDeviceV1::WritePages(

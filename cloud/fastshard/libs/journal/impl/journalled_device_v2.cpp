@@ -255,6 +255,8 @@ public:
 
     TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) override;
 
+    TFuture<TResultOrError<TJournalState>> DescribeJournal() override;
+
     TFuture<NProto::TError> WritePages(
         TVector<TConstPageRangeView> ranges) override;
 
@@ -475,6 +477,16 @@ TFuture<NProto::TError> TJournalledDeviceV2::AdvanceWatermark(
                     return self.Journal->AdvanceLsnLowWatermark(
                         lsnLowWatermark);
                 });
+        });
+}
+
+TFuture<TResultOrError<TJournalState>> TJournalledDeviceV2::DescribeJournal()
+{
+    return RunRequest(
+        [&]()
+        {
+            return MakeFuture<TResultOrError<TJournalState>>(
+                Journal->GetState());
         });
 }
 

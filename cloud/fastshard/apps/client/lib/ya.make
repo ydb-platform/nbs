@@ -5,6 +5,7 @@ SRCS(
     advance_lsn_low_watermark.cpp
     app.cpp
     command.cpp
+    describe_device.cpp
     factory.cpp
     format_device.cpp
     list_devices.cpp

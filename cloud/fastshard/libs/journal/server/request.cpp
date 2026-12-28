@@ -133,4 +133,12 @@ TString DescribeRequest(const NProto::TWritePagesRequest& request)
     return out;
 }
 
+TString DescribeRequest(const NProto::TDescribeDeviceRequest& request)
+{
+    TStringBuilder out;
+    OutHeaders(out.Out, request);
+    OutDeviceUUID(out.Out, request);
+    return out;
+}
+
 }   // namespace NCloud::NJournalled

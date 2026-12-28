@@ -68,6 +68,10 @@ struct TTestBackend: public IServerBackend
         std::function<TFuture<NProto::TWritePagesResponse>(
             NProto::TWritePagesRequest)>;
 
+    using TDescribeDeviceFunc =
+        std::function<TFuture<NProto::TDescribeDeviceResponse>(
+            NProto::TDescribeDeviceRequest)>;
+
     TAcquireDevicesFunc AcquireDevicesImpl;
     TReleaseDevicesFunc ReleaseDevicesImpl;
     TFormatDeviceFunc FormatDeviceImpl;
@@ -77,6 +81,7 @@ struct TTestBackend: public IServerBackend
     TReadJournalTailFunc ReadJournalTailImpl;
     TAdvanceLsnLowWatermarkFunc AdvanceLsnLowWatermarkImpl;
     TWritePagesFunc WritePagesImpl;
+    TDescribeDeviceFunc DescribeDeviceImpl;
 
     void Start() override
     {}
@@ -156,6 +161,12 @@ struct TTestBackend: public IServerBackend
         -> TFuture<NProto::TWritePagesResponse> final
     {
         return WritePagesImpl(std::move(request));
+    }
+
+    [[nodiscard]] TFuture<NProto::TDescribeDeviceResponse> DescribeDevice(
+        NProto::TDescribeDeviceRequest request) final
+    {
+        return DescribeDeviceImpl(std::move(request));
     }
 };
 
