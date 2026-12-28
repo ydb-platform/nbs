@@ -13,6 +13,7 @@ namespace {
 
 constexpr size_t PageSize = 4_KB;
 constexpr ui64 FirstPageNo = 10;
+constexpr ui64 SessionsPerGroup = 256;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -27,7 +28,7 @@ struct TFixture
 
     TFixture()
     {
-        Table.Init(FirstPageNo, PageStore);
+        Table.Init(SessionsPerGroup, FirstPageNo, PageStore);
     }
 
     template <typename F>
