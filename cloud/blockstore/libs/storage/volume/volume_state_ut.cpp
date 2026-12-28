@@ -2084,9 +2084,8 @@ Y_UNIT_TEST_SUITE(TVolumeStateTest)
 
             const auto& partitions = state.GetPartitions();
             UNIT_ASSERT_VALUES_EQUAL(1, partitions.size());
-            UNIT_ASSERT_VALUES_EQUAL(
-                mode,
-                partitions.front().PartitionConfig.GetEncryptionMode());
+            UNIT_ASSERT(
+                partitions.front().PartitionConfig.GetEncryptionMode() == mode);
         }
     }
 
