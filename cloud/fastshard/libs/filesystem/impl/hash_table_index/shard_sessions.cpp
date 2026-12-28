@@ -123,11 +123,6 @@ THashTableIndexShardImpl::CreateSessionInternal(
         std::move(writeContext.Headers),
         writeContext.ExtractPageGroups(),
         writeContext.GetLink());
-    if (replacedSessionKey && !HasError(error)) {
-        l.lock();
-        DupCache.DeleteSession(replacedSessionKey);
-        l.unlock();
-    }
 
     if (HasError(error)) {
         SILK_LOG(
@@ -138,6 +133,12 @@ THashTableIndexShardImpl::CreateSessionInternal(
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
         return response;
+    }
+
+    if (replacedSessionKey) {
+        l.lock();
+        DupCache.DeleteSession(replacedSessionKey);
+        l.unlock();
     }
 
     SILK_DEBUG("[%s] CreateSessionInternal complete", lc.Describe().c_str());
@@ -332,18 +333,32 @@ THashTableIndexShardImpl::DestroySessionInternal(
     }
 
     error = Sessions.Delete(slot.ClientId, writeContext);
-    if (!HasError(error)) {
-        error = SuperBlock.UpdateCounters(writeContext, {.SessionCount = -1});
-    }
-
-    if (!HasError(error)) {
-        error = DupCacheTable.DeleteSession(slot.SessionKey, writeContext);
-    }
-
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] DestroySessionInternal error=%s",
+            "[%s] DestroySessionInternal::Sessions.Delete error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        *response.MutableError() = std::move(error);
+        return response;
+    }
+
+    error = SuperBlock.UpdateCounters(writeContext, {.SessionCount = -1});
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DestroySessionInternal::SuperBlock.UpdateCounters error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        *response.MutableError() = std::move(error);
+        return response;
+    }
+
+    error = DupCacheTable.DeleteSession(slot.SessionKey, writeContext);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DestroySessionInternal::DupCacheTable.DeleteSession error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
@@ -358,11 +373,6 @@ THashTableIndexShardImpl::DestroySessionInternal(
         std::move(writeContext.Headers),
         writeContext.ExtractPageGroups(),
         writeContext.GetLink());
-    if (!HasError(error)) {
-        l.lock();
-        DupCache.DeleteSession(slot.SessionKey);
-        l.unlock();
-    }
 
     if (HasError(error)) {
         SILK_LOG(
@@ -374,6 +384,10 @@ THashTableIndexShardImpl::DestroySessionInternal(
         PageStore->RollbackPages(writeContext.Lsn, pages);
         return response;
     }
+
+    l.lock();
+    DupCache.DeleteSession(slot.SessionKey);
+    l.unlock();
 
     SILK_DEBUG("[%s] DestroySessionInternal complete", lc.Describe().c_str());
 
