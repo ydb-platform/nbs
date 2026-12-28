@@ -311,6 +311,7 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     totalPageCount += sessionTablePageCount;
 
     const ui64 dupCacheTablePageCount = TDupCacheTable::CalcRequiredPageCount(
+        sessionCount,
         pageSize);
     SILK_INFO("dup cache table metadata pages=%lu", dupCacheTablePageCount);
     totalPageCount += dupCacheTablePageCount;
@@ -416,7 +417,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     const ui64 dupCacheTableOffset = firstPageNo * PageSize;
     SILK_INFO("dup cache table offset=%lu", dupCacheTableOffset);
     const ui64 dupCacheTablePageCount =
-        DupCacheTable.Init(firstPageNo, PageStore);
+        DupCacheTable.Init(sessionCount, firstPageNo, PageStore);
     firstPageNo += dupCacheTablePageCount;
     DupCache.Clear();
 

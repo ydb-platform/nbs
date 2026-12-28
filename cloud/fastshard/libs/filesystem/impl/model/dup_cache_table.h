@@ -17,7 +17,7 @@ constexpr ui32 DupCacheTableLayoutMinVersion = 1;
 constexpr ui32 DupCacheTableLayoutVersion = 1;
 
 constexpr ui64 DupCacheSlotSize = 256;
-constexpr ui64 DupCacheTableSize = 16_MB;
+constexpr ui64 DupCacheTableSize = 128_MB;
 
 //
 // The number of the entries of a session. The entries of a session are
@@ -65,9 +65,11 @@ private:
     std::unique_ptr<THt> Slots;
 
 public:
-    [[nodiscard]] static ui64 CalcRequiredPageCount(ui32 pageSize);
+    [[nodiscard]] static ui64 CalcRequiredPageCount(
+        ui64 sessionCount,
+        ui32 pageSize);
 
-    ui64 Init(ui64 firstPageNo, IPageStorePtr pageStore);
+    ui64 Init(ui64 sessionCount, ui64 firstPageNo, IPageStorePtr pageStore);
 
     [[nodiscard]] ui64 GetSlotCount() const
     {

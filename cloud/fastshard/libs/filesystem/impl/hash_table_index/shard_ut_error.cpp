@@ -952,6 +952,14 @@ TEST(HashTableIndexShardErrorTest, PunchesHoleInFileOfSizeCloseToMax)
 TEST(HashTableIndexShardErrorTest, DoesNotGrowFileOverUnreleasedData)
 {
     TStorageFixture fx;
+
+    //
+    // Making SessionTable and DupCacheTable a bit smaller so that our 72MiB
+    // file would fit.
+    //
+
+    fx.Config.SetSessionsPerGroup(128);
+
     auto shard = CreateShard(fx);
 
     //

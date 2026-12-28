@@ -1,5 +1,7 @@
 #include "dup_cache_table.h"
 
+#include "helpers.h"
+
 #include <util/digest/city.h>
 #include <util/string/builder.h>
 
@@ -29,7 +31,9 @@ TDupCacheKey MakeKey(ui64 sessionKey, ui64 entryId)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-/* static */ ui64 TDupCacheTable::CalcRequiredPageCount(ui32 pageSize)
+/* static */ ui64 TDupCacheTable::CalcRequiredPageCount(
+    ui64 sessionCount,
+    ui32 pageSize)
 {
     ui64 totalPageCount = 0;
 
@@ -43,12 +47,20 @@ TDupCacheKey MakeKey(ui64 sessionKey, ui64 entryId)
     // Slots.
     //
 
-    totalPageCount += DupCacheTableSize / pageSize;
+    const ui64 slotsPerPage = pageSize / DupCacheSlotSize;
+    const ui64 pageCount =
+        Min(RoundUp(sessionCount * DupCacheEntriesPerSession, slotsPerPage),
+            (DupCacheTableSize / pageSize) * slotsPerPage) /
+        slotsPerPage;
+    totalPageCount += pageCount;
 
     return totalPageCount;
 }
 
-ui64 TDupCacheTable::Init(ui64 firstPageNo, IPageStorePtr pageStore)
+ui64 TDupCacheTable::Init(
+    ui64 sessionCount,
+    ui64 firstPageNo,
+    IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder("DupCacheTable");
 
@@ -63,7 +75,11 @@ ui64 TDupCacheTable::Init(ui64 firstPageNo, IPageStorePtr pageStore)
     {
         debuilder.RegisterOffset("Slots", firstPageNo);
 
-        const ui64 pageCount = DupCacheTableSize / pageSize;
+        const ui64 slotsPerPage = pageSize / DupCacheSlotSize;
+        const ui64 pageCount =
+            Min(RoundUp(sessionCount * DupCacheEntriesPerSession, slotsPerPage),
+                (DupCacheTableSize / pageSize) * slotsPerPage) /
+            slotsPerPage;
         Tombstone.SessionKey = TombstoneSessionKey;
         Slots = std::make_unique<THt>(
             firstPageNo,
