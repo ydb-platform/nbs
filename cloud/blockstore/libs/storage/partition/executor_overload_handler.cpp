@@ -31,26 +31,14 @@ void TExecutorOverloadHandler::ScheduleRetry(const TActorContext& ctx)
         return;
     }
 
-    if (!RetryDelayProvider) {
-        RetryDelayProvider.emplace(
-            Max(Config.GetTabletExecutorRejectionRetryTimeout(),
-                TDuration::MilliSeconds(1)),
-            TDuration::Seconds(5));
-    }
-
+    const auto delay =
+        Max(Config.GetTabletExecutorRejectionRetryTimeout(),
+            TDuration::MilliSeconds(1));
     RetryCookie.Reset(ISchedulerCookie::Make3Way());
     ctx.Schedule(
-        RetryDelayProvider->GetDelayAndIncrease(),
+        delay,
         new TEvPartitionPrivate::TEvRetryPostponedRequests(RetryCookie.Get()),
         RetryCookie.Get());
-}
-
-void TExecutorOverloadHandler::ResetRetry()
-{
-    // A new overload must start at the configured delay even if the previous
-    // retry was still pending when the executor relaxed.
-    RetryCookie.Detach();
-    RetryDelayProvider.reset();
 }
 
 void TExecutorOverloadHandler::HandleRetry(
@@ -72,13 +60,13 @@ void TExecutorOverloadHandler::HandleRetry(
 
 void TExecutorOverloadHandler::ReleaseRequests(const TActorContext& ctx)
 {
-    ResetRetry();
+    RetryCookie.Detach();
     SendPendingRequests(ctx, PostponedRequests);
 }
 
 void TExecutorOverloadHandler::CancelRequests(const TActorContext& ctx)
 {
-    ResetRetry();
+    RetryCookie.Detach();
     CancelPendingRequests(ctx, PostponedRequests);
 }
 

@@ -7,15 +7,12 @@
 #include <cloud/blockstore/libs/storage/core/request_info.h>
 #include <cloud/blockstore/libs/storage/model/log_title.h>
 
-#include <cloud/storage/core/libs/common/backoff_delay_provider.h>
-
 #include <contrib/ydb/core/tablet_flat/tablet_flat_executor.h>
 #include <contrib/ydb/library/actors/core/log.h>
 #include <contrib/ydb/library/actors/core/scheduler_cookie.h>
 
 #include <util/generic/deque.h>
 
-#include <optional>
 #include <utility>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
@@ -33,7 +30,6 @@ private:
     const IExecutor& Executor;
 
     TDeque<TPendingRequest> PostponedRequests;
-    std::optional<TBackoffDelayProvider> RetryDelayProvider;
     NActors::TSchedulerCookieHolder RetryCookie;
 
 public:
@@ -82,7 +78,6 @@ public:
 
 private:
     void ScheduleRetry(const NActors::TActorContext& ctx);
-    void ResetRetry();
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

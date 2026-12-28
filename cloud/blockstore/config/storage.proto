@@ -1921,8 +1921,7 @@ message TStorageServiceConfig
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
 
-    // Initial delay in milliseconds before partition v1 rechecks the reject
-    // probability. Zero uses 1 ms. The delay doubles up to 5 seconds or the
-    // initial delay, whichever is greater, and resets when the queue drains.
+    // Interval in milliseconds between reject probability checks while
+    // partition v1 has postponed requests. Zero uses 1 ms.
     optional uint32 TabletExecutorRejectionRetryTimeout = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 }

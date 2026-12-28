@@ -1810,9 +1810,11 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
     void DoTestRetryPostponedRequests(bool retryByTimer)
     {
+        constexpr auto retryDelay = TDuration::MilliSeconds(200);
         auto config = DefaultConfig();
         config.SetTabletExecutorRejectionThreshold(10);
-        config.SetTabletExecutorRejectionRetryTimeout(100);
+        config.SetTabletExecutorRejectionRetryTimeout(
+            retryDelay.MilliSeconds());
         config.SetWriteBlobThreshold(4_MB);
         config.SetFlushThresholdHDD(128_MB);
 
@@ -1862,17 +1864,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             E_REJECTED,
             partition.RecvWriteBlocksResponse()->GetStatus());
 
-        const TString thresholdControl =
-            "BlockStore_TabletExecutorRejectionThreshold";
-        auto raiseThreshold = [&]
-        {
-            TAtomic previousValue = {};
-            UNIT_ASSERT(
-                !controlBoard.SetValue(thresholdControl, 100, previousValue));
-        };
-
         THashMap<ui32, ui32> attempts;
-        TVector<ui64> retryDelaysMs;
+        TVector<TDuration> retryDelays;
         auto lastRetry = runtime->GetCurrentTime();
         auto observer = runtime->AddObserver(
             [&](const auto& ev)
@@ -1881,7 +1874,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 ++attempts[type];
                 if (type == TEvPartitionPrivate::EvRetryPostponedRequests) {
                     const auto now = runtime->GetCurrentTime();
-                    retryDelaysMs.push_back((now - lastRetry).MilliSeconds());
+                    retryDelays.push_back(now - lastRetry);
                     lastRetry = now;
                 }
             });
@@ -1891,7 +1884,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         partition.SendCleanupRequest();
         // A large zero request uses AddBlobs to commit its deletion marker.
         partition.SendZeroBlocksRequest(zeroRange);
-        runtime->SimulateSleep(350ms);
+        runtime->SimulateSleep(retryDelay * 3 + retryDelay / 2);
 
         // Compaction, flush and zeroing all reach AddBlobs. Only the shared
         // timer fires while Cleanup and the three AddBlobs requests are queued.
@@ -1913,7 +1906,9 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             attempts[TEvPartitionPrivate::EvAddBlobsResponse]);
-        UNIT_ASSERT_VALUES_EQUAL(TVector<ui64>({100, 200}), retryDelaysMs);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<TDuration>(3, retryDelay),
+            retryDelays);
         UNIT_ASSERT(
             partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -1922,7 +1917,11 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
         if (retryByTimer) {
             // Raise the threshold without letting the executor relax.
-            raiseThreshold();
+            TAtomic previousValue = {};
+            UNIT_ASSERT(!controlBoard.SetValue(
+                "BlockStore_TabletExecutorRejectionThreshold",
+                100,
+                previousValue));
         } else {
             // Let the executor notify the partition before the next retry.
             blocker.Remove();
@@ -1943,12 +1942,11 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             S_OK,
             partition.RecvZeroBlocksResponse()->GetStatus());
 
-        // An early release cancels the 400 ms retry.
+        // An early release cancels the fourth retry.
         runtime->SimulateSleep(1s);
         UNIT_ASSERT_VALUES_EQUAL(
-            retryByTimer ? TVector<ui64>({100, 200, 400})
-                         : TVector<ui64>({100, 200}),
-            retryDelaysMs);
+            TVector<TDuration>(retryByTimer ? 4 : 3, retryDelay),
+            retryDelays);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             attempts[TEvPartitionPrivate::EvFlushRequest]);
@@ -1973,22 +1971,6 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         UNIT_ASSERT_VALUES_EQUAL(
             "",
             GetBlockContent(partition.ReadBlocks(zeroRange.Start)));
-
-        if (retryByTimer) {
-            // A new queue starts at the initial delay and backs off up to 5 s.
-            controlBoard.RestoreDefault(thresholdControl);
-            retryDelaysMs.clear();
-            lastRetry = runtime->GetCurrentTime();
-            partition.SendCleanupRequest();
-            runtime->SimulateSleep(12s);
-            UNIT_ASSERT_VALUES_EQUAL(
-                TVector<ui64>({100, 200, 400, 800, 1600, 3200, 5000}),
-                retryDelaysMs);
-            raiseThreshold();
-            runtime->SimulateSleep(5s);
-            UNIT_ASSERT(
-                SUCCEEDED(partition.RecvCleanupResponse()->GetStatus()));
-        }
     }
 
     Y_UNIT_TEST(ShouldRetryRequestsWhenTabletExecutorIsOverloaded)
