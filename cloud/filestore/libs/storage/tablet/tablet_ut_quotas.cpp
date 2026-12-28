@@ -17,7 +17,7 @@ namespace NCloud::NFileStore::NStorage {
 
 Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
 {
-    Y_UNIT_TEST(ShouldSetAndListQuotas)
+    Y_UNIT_TEST(ShouldCreateAndListQuotas)
     {
         TTestEnv env;
 
@@ -210,6 +210,36 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         request->Record.SetQuotaId(42);
         tablet.SendRequest(std::move(request));
         auto response = tablet.RecvCreateQuotaResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            response->GetError().GetCode(),
+            response->GetError().GetMessage());
+
+        UNIT_ASSERT_VALUES_EQUAL(0, tablet.ListQuotas()->Record.QuotasSize());
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidUpdateQuotaRequest)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        for (const auto& name: {TString(), TString(MaxQuotaName + 1, 'q')}) {
+            auto response = tablet.AssertUpdateQuotaFailed(name, 1_GB, 100);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetError().GetCode(),
+                response->GetError().GetMessage());
+        }
+
+        // quotas are updated by name, the ids are internal
+        auto request = tablet.CreateUpdateQuotaRequest("quota", 1_GB, 100);
+        request->Record.SetQuotaId(42);
+        tablet.SendRequest(std::move(request));
+        auto response = tablet.RecvUpdateQuotaResponse();
         UNIT_ASSERT_VALUES_EQUAL_C(
             E_ARGUMENT,
             response->GetError().GetCode(),

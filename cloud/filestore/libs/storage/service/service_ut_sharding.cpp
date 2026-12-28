@@ -764,6 +764,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             UNIT_ASSERT_VALUES_EQUAL_C(100u, quotas[0].GetMaxNodes(), id);
         }
 
+        // a repeated create is sent to the shards again and changes nothing
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_ALREADY,
+            service.CreateQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->GetStatus());
+
         // the limits are replaced in all tablets, under the same id
         UNIT_ASSERT_VALUES_EQUAL(
             quotaId,

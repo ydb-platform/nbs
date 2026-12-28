@@ -1017,6 +1017,10 @@ func TestQuotas(t *testing.T) {
 	err = client.CreateQuota(ctx, filesystemID, "quota", 1024*1024, 10)
 	require.NoError(t, err)
 
+	// And it can't change the limits.
+	err = client.CreateQuota(ctx, filesystemID, "quota", 2*1024*1024, 20)
+	require.ErrorContains(t, err, "quota already exists with other limits")
+
 	quotas, err = client.ListQuotas(ctx, filesystemID)
 	require.NoError(t, err)
 	require.Len(t, quotas, 1)
