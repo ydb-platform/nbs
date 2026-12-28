@@ -132,6 +132,10 @@ type TaskState struct {
 	Regular                   bool
 	Description               string
 	StorageFolder             string
+	ReceivedAt                time.Time
+	AvailableAt               time.Time
+	FirstRunStartedAt         time.Time
+	CancelRequestedAt         time.Time
 	CreatedAt                 time.Time
 	CreatedBy                 string
 	ModifiedAt                time.Time

@@ -223,6 +223,86 @@ func (s *storageYDB) updateReadyToExecute(
 	return err
 }
 
+func (s *storageYDB) updateReadyToRunDelayed(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	transitions []stateTransition,
+) error {
+
+	var values []persistence.Value
+
+	for _, t := range transitions {
+		if t.lastState != nil &&
+			t.lastState.Status != t.newState.Status &&
+			t.lastState.Status == TaskStatusReadyToRunDelayed {
+
+			values = append(values, persistence.StructValue(
+				persistence.StructFieldValue("available_at", persistence.TimestampValue(t.lastState.AvailableAt)),
+				persistence.StructFieldValue("id", persistence.UTF8Value(t.lastState.ID)),
+			))
+		}
+	}
+
+	if len(values) != 0 {
+		_, err := tx.Execute(ctx, fmt.Sprintf(`
+			--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $values as List<Struct<available_at: Timestamp, id: Utf8>>;
+
+			delete from ready_to_run_delayed on
+			select *
+			from AS_TABLE($values)
+		`, s.tablesPath),
+			persistence.ValueParam("$values", persistence.ListValue(values...)),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	values = nil
+
+	for _, t := range transitions {
+		if t.newState.Status != TaskStatusReadyToRunDelayed {
+			// Table is not affected by transition.
+			continue
+		}
+
+		if t.lastState != nil &&
+			t.lastState.Status == t.newState.Status &&
+			t.lastState.GenerationID == t.newState.GenerationID {
+
+			// Nothing to update.
+			continue
+		}
+
+		values = append(values, persistence.StructValue(
+			persistence.StructFieldValue("available_at", persistence.TimestampValue(t.newState.AvailableAt)),
+			persistence.StructFieldValue("id", persistence.UTF8Value(t.newState.ID)),
+			persistence.StructFieldValue("generation_id", persistence.Uint64Value(t.newState.GenerationID)),
+			persistence.StructFieldValue("task_type", persistence.UTF8Value(t.newState.TaskType)),
+			persistence.StructFieldValue("zone_id", persistence.UTF8Value(t.newState.ZoneID)),
+		))
+	}
+
+	if len(values) == 0 {
+		return nil
+	}
+
+	_, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $values as List<%v>;
+
+		upsert into ready_to_run_delayed
+		select *
+		from AS_TABLE($values)
+	`, s.tablesPath, readyToRunDelayedStructTypeString()),
+		persistence.ValueParam("$values", persistence.ListValue(values...)),
+	)
+	return err
+}
+
 func (s *storageYDB) updateExecuting(
 	ctx context.Context,
 	tx *persistence.Transaction,
@@ -364,6 +444,15 @@ func (s *storageYDB) updateTaskStates(
 		tx,
 		"ready_to_run",
 		TaskStatusReadyToRun,
+		transitions,
+	)
+	if err != nil {
+		return err
+	}
+
+	err = s.updateReadyToRunDelayed(
+		ctx,
+		tx,
 		transitions,
 	)
 	if err != nil {
@@ -1491,6 +1580,7 @@ func (s *storageYDB) markForCancellation(
 	state.GenerationID++
 	state.ModifiedAt = at
 	state.ChangedStateAt = at
+	state.CancelRequestedAt = at
 	state.ErrorMessage = "Cancelled by client"
 	state.ErrorCode = grpc_codes.Canceled
 
@@ -1671,6 +1761,10 @@ func (s *storageYDB) updateTaskTx(
 		return TaskState{}, errors.NewWrongGenerationError()
 	}
 
+	state.ReceivedAt = lastState.ReceivedAt
+	state.AvailableAt = lastState.AvailableAt
+	state.FirstRunStartedAt = lastState.FirstRunStartedAt
+	state.CancelRequestedAt = lastState.CancelRequestedAt
 	state.ChangedStateAt = lastState.ChangedStateAt
 	state.EndedAt = lastState.EndedAt
 
@@ -1708,6 +1802,12 @@ func (s *storageYDB) updateTaskTx(
 
 		if IsEnded(state.Status) {
 			state.EndedAt = now
+		}
+
+		if state.Status == TaskStatusReadyToCancel &&
+			state.CancelRequestedAt.IsZero() {
+
+			state.CancelRequestedAt = now
 		}
 
 		state.GenerationID++
