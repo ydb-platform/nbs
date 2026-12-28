@@ -1,7 +1,6 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/encryption_key.h>
-#include <cloud/blockstore/public/api/protos/encryption.pb.h>
+#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
 
 namespace NCloud::NBlockStore {
 
@@ -31,10 +30,10 @@ public:
     }
 
     auto GenerateDataEncryptionKey(const TString& keyId)
-        -> TFuture<TResultOrError<NProto::TKmsKey>> override
+        -> TFuture<TResultOrError<TEncryptedDataKey>> override
     {
         Y_UNUSED(keyId);
-        return MakeFuture<TResultOrError<NProto::TKmsKey>>(TErrorResponse(
+        return MakeFuture<TResultOrError<TEncryptedDataKey>>(TErrorResponse(
             E_NOT_IMPLEMENTED,
             "RootKmsClientStub can't generate DEK"));
     }

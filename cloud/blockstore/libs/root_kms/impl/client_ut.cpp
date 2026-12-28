@@ -1,6 +1,6 @@
 #include "client.h"
 
-#include <cloud/blockstore/libs/encryption/encryption_key.h>
+#include <cloud/blockstore/libs/encryption/key/encryption_key.h>
 #include <cloud/blockstore/libs/root_kms/iface/client.h>
 
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -88,10 +88,10 @@ Y_UNIT_TEST_SUITE(TRootKmsClientTest)
             auto [key, genError] = gen.GetValueSync();
 
             UNIT_ASSERT_VALUES_EQUAL_C(S_OK, genError.GetCode(), genError);
-            UNIT_ASSERT_VALUES_EQUAL(KekId, key.GetKekId());
-            UNIT_ASSERT_VALUES_UNEQUAL("", key.GetEncryptedDEK());
+            UNIT_ASSERT_VALUES_EQUAL(KekId, key.KekId);
+            UNIT_ASSERT_VALUES_UNEQUAL("", key.Ciphertext);
 
-            auto decrypt = Client->Decrypt(KekId, key.GetEncryptedDEK());
+            auto decrypt = Client->Decrypt(KekId, key.Ciphertext);
 
             const auto& [decryptedDEK, decryptError] = decrypt.GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL_C(

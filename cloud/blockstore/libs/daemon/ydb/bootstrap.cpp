@@ -42,7 +42,7 @@
 #include <cloud/blockstore/libs/rdma/fake/client.h>
 #include <cloud/blockstore/libs/rdma/helper.h>
 #include <cloud/blockstore/libs/root_kms/iface/client.h>
-#include <cloud/blockstore/libs/root_kms/iface/key_provider.h>
+#include <cloud/blockstore/libs/root_kms/key_provider/key_provider.h>
 #include <cloud/blockstore/libs/server/config.h>
 #include <cloud/blockstore/libs/service/service_auth.h>
 #include <cloud/blockstore/libs/service_kikimr/auth_provider_kikimr.h>

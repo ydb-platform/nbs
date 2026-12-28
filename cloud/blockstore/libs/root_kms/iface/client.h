@@ -7,17 +7,19 @@
 
 #include <library/cpp/threading/future/future.h>
 
+#include <util/generic/string.h>
+
 namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
 class TEncryptionKey;
 
-namespace NProto {
-
-class TKmsKey;
-
-}   // namespace NProto
+struct TEncryptedDataKey
+{
+    TString KekId;
+    TString Ciphertext;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -28,7 +30,7 @@ struct IRootKmsClient
         -> NThreading::TFuture<TResultOrError<TEncryptionKey>> = 0;
 
     virtual auto GenerateDataEncryptionKey(const TString& keyId)
-        -> NThreading::TFuture<TResultOrError<NProto::TKmsKey>> = 0;
+        -> NThreading::TFuture<TResultOrError<TEncryptedDataKey>> = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -1,8 +1,7 @@
 #include "key_provider.h"
 
-#include "client.h"
-
 #include <cloud/blockstore/libs/encryption/encryption_key.h>
+#include <cloud/blockstore/libs/root_kms/iface/client.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
 
 #include <library/cpp/string_utils/base64/base64.h>
@@ -46,7 +45,20 @@ public:
     {
         Y_UNUSED(diskId);
 
-        return Client->GenerateDataEncryptionKey(KeyId);
+        return Client->GenerateDataEncryptionKey(KeyId).Apply(
+            [](const TFuture<TResultOrError<TEncryptedDataKey>>& f)
+                -> TResultOrError<NProto::TKmsKey>
+            {
+                const auto& [key, error] = f.GetValue();
+                if (HasError(error)) {
+                    return error;
+                }
+
+                NProto::TKmsKey kmsKey;
+                kmsKey.SetKekId(key.KekId);
+                kmsKey.SetEncryptedDEK(key.Ciphertext);
+                return kmsKey;
+            });
     }
 };
 

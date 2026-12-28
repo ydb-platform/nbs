@@ -1,8 +1,11 @@
 #pragma once
 
-#include <cloud/blockstore/libs/diagnostics/public.h>
-#include <cloud/blockstore/libs/encryption/public.h>
 #include <cloud/blockstore/libs/root_kms/iface/public.h>
+
+#include <cloud/storage/core/libs/diagnostics/public.h>
+
+#include <util/datetime/base.h>
+#include <util/generic/string.h>
 
 namespace NCloud::NBlockStore {
 

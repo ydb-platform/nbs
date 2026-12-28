@@ -2,12 +2,14 @@ LIBRARY()
 
 SRCS(
     client.cpp
-    key_provider.cpp
 )
 
 PEERDIR(
-    cloud/blockstore/config
-    cloud/blockstore/libs/common
+    cloud/blockstore/libs/encryption/key
+
+    cloud/storage/core/libs/common
+
+    library/cpp/threading/future
 )
 
 END()
