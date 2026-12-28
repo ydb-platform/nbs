@@ -1864,6 +1864,8 @@ message TStorageServiceConfig
     optional uint32 VolumeBalancerWarningSampleCount = 570 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Compress user merged writes and merged blobs produced by compaction.
+    // Requires VerifyBlobCompressionMetadata. Otherwise the partition reports
+    // invalid compression settings and writes uncompressed blobs.
     optional bool MergedBlobsCompressionEnabled = 571 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Uncompressed chunk size in bytes; rounded up to a positive multiple of

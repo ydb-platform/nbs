@@ -4,12 +4,14 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/api/fresh_blocks_writer.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
+#include <cloud/blockstore/libs/storage/core/compaction_options.h>
 #include <cloud/blockstore/libs/storage/core/volume_model.h>
 #include <cloud/blockstore/libs/storage/model/composite_id.h>
 #include <cloud/blockstore/libs/storage/partition/part_actor.h>
 #include <cloud/blockstore/libs/storage/partition_common/events_private.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/model/processing_blocks.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service_events_private.h>
+#include <cloud/blockstore/libs/storage/testlib/part_client.h>
 #include <cloud/blockstore/libs/storage/testlib/tablet_boot_info.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 #include <cloud/blockstore/libs/storage/volume/actors/follower_disk_actor.h>
@@ -104,6 +106,82 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
 
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig();
+    }
+
+    Y_UNIT_TEST(ShouldOnlyEstimateCompressionForEncryptedVolumes)
+    {
+        for (const auto mode:
+             {NProto::NO_ENCRYPTION,
+              NProto::ENCRYPTION_AES_XTS,
+              NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY})
+        {
+            NProto::TStorageServiceConfig config;
+            config.SetWriteBlobThreshold(1);
+            config.SetVerifyBlobCompressionMetadata(true);
+            config.SetMergedBlobsCompressionEnabled(true);
+            config.SetBlobCompressionRate(1);
+            auto runtime = PrepareTestActorRuntime(config);
+            TVolumeClient volume(*runtime);
+            auto request = volume.CreateUpdateVolumeConfigRequest();
+            const auto tabletId =
+                request->Record.GetPartitions(0).GetTabletId();
+            auto& volumeConfig = *request->Record.MutableVolumeConfig();
+            volumeConfig.MutableEncryptionDesc()->SetMode(mode);
+            for (auto& profile: *volumeConfig.MutableExplicitChannelProfiles())
+            {
+                profile.SetPoolKind("rot");
+            }
+            volume.SendToPipe(std::move(request));
+            UNIT_ASSERT(
+                volume.RecvUpdateVolumeConfigResponse()->Record.GetStatus() ==
+                NKikimrBlockStore::OK);
+            volume.RebootTablet();
+            volume.WaitReady();
+
+            TPartitionClient partition(*runtime, 0, tabletId);
+            using TWriteBlob = TEvPartitionCommonPrivate::TEvWriteBlobRequest;
+            TVector<ui32> blobSizes;
+            auto observer = runtime->AddObserver<TWriteBlob>(
+                [&](TWriteBlob::TPtr& ev)
+                { blobSizes.push_back(ev->Get()->BlobId.BlobSize()); });
+
+            // Use compressible data to isolate the effect of the mode.
+            const auto range = TBlockRange32::WithLength(0, 8);
+            const auto blobSize = range.Size() * DefaultBlockSize;
+            partition.WriteBlocks(range, 'a');
+            partition.Compaction(
+                0,
+                TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+            UNIT_ASSERT_VALUES_EQUAL(2, blobSizes.size());
+            for (const auto size: blobSizes) {
+                if (mode == NProto::NO_ENCRYPTION) {
+                    UNIT_ASSERT_LT(size, blobSize);
+                } else {
+                    UNIT_ASSERT_VALUES_EQUAL(blobSize, size);
+                }
+            }
+
+            if (mode == NProto::NO_ENCRYPTION) {
+                continue;
+            }
+
+            partition.SendToPipe(
+                std::make_unique<
+                    TEvPartitionCommonPrivate::TEvGetPartCountersRequest>());
+            const auto response = partition.RecvResponse<
+                TEvPartitionCommonPrivate::TEvGetPartCountersResponse>();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetErrorReason());
+            const auto& counters = response->DiskCounters->Cumulative;
+            UNIT_ASSERT_VALUES_EQUAL(
+                2 * blobSize,
+                counters.UncompressedBytesWritten.Value);
+            UNIT_ASSERT_GT(counters.CompressedBytesWritten.Value, 0);
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                counters.CompressionRejectedElapsedTimeUs.Value);
+        }
     }
 
     Y_UNIT_TEST(ShouldLazilyStartPartitions)

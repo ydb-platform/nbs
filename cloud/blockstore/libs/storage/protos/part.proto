@@ -78,6 +78,9 @@ message TPartitionConfig
     // Indicates that partition does not belong to the user directly, but is
     // used for system needs.
     bool IsSystem = 18;
+
+    // Data is encrypted before it reaches the partition.
+    bool IsEncrypted = 19;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
