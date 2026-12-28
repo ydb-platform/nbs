@@ -680,6 +680,7 @@ func newDisksCmd(
 		newAlterDiskCmd(clientConfig),
 		newAssignDiskCmd(clientConfig),
 		newUnassignDiskCmd(clientConfig),
+		newDiskConsistencyCheckCmd(clientConfig, serverConfig),
 	)
 
 	return cmd
