@@ -86,12 +86,14 @@ int main(int argc, char** argv)
     };
 
     serverModuleFactories->RootKmsClientFactory = [] (
-        const ::NCloud::NProto::TRootKmsConfig& config,
-        NCloud::ILoggingServicePtr logging)
+        const NServer::TRootKmsClientFactoryArgs& args)
     {
+        const auto& config = *args.Config;
         if (config.GetAddress()) {
             return NCloud::CreateRootKmsClient(
-                std::move(logging),
+                args.Logging,
+                args.Monitoring,
+                "blockstore",
                 {.Address = config.GetAddress(),
                  .RootCertsFile = config.GetRootCertsFile(),
                  .CertChainFile = config.GetCertChainFile(),

@@ -944,8 +944,9 @@ void TBootstrapYdb::InitKikimrService()
     STORAGE_INFO("KmsKeyProvider initialized");
 
     RootKmsClient = ServerModuleFactories->RootKmsClientFactory(
-        *StartupBlockstoreConfig->GetRootKmsConfig(),
-        logging);
+        {.Config = StartupBlockstoreConfig->GetRootKmsConfig(),
+         .Logging = logging,
+         .Monitoring = monitoring});
 
     RootKmsKeyProvider = CreateRootKmsKeyProvider(
         RootKmsClient,

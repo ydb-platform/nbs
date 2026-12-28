@@ -14,11 +14,11 @@ generate_key_and_csr() {
     local PREFIX=$1
     local CN=$2
 
-    openssl genrsa -out $PREFIX.key 4096
+    openssl genrsa -out "$PREFIX.key" 4096
 
     openssl req -new \
-        -key $PREFIX.key \
-        -out $PREFIX.csr \
+        -key "$PREFIX.key" \
+        -out "$PREFIX.csr" \
         -subj "/C=$COUNTRY/ST=$STATE/L=$LOCALITY/O=$ORGANIZATION/OU=$ORG_UNIT/CN=$CN"
 }
 
@@ -57,6 +57,23 @@ openssl x509 -req -sha256 \
     -CAcreateserial \
     -out client.crt \
     -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth")
+
+# expired client certificate for the same key
+
+CA_DIR=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$CA_DIR"' EXIT
+touch "$CA_DIR/index.txt"
+
+openssl ca -batch -notext -md sha256 -create_serial \
+    -startdate 20200101000000Z \
+    -enddate 20200102000000Z \
+    -in client.csr \
+    -cert ca.crt \
+    -keyfile ca.key \
+    -out client-expired.crt \
+    -outdir "$CA_DIR" \
+    -extfile <(printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth") \
+    -config <(printf "[ca]\ndefault_ca=expired\n[expired]\ndatabase=%s/index.txt\nserial=%s/serial\npolicy=subject\n[subject]\ncountryName=supplied\nstateOrProvinceName=supplied\nlocalityName=supplied\norganizationName=supplied\norganizationalUnitName=supplied\ncommonName=supplied\n" "$CA_DIR" "$CA_DIR")
 
 # generate RSA key for nbs
 
