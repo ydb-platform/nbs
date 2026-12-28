@@ -468,14 +468,25 @@ func (s *storageYDB) prepareUnfinishedDependencies(
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
 			declare $id as Utf8;
-			declare $status as Int64;
+			declare $finished_status as Int64;
+			declare $ready_to_run_delayed_status as Int64;
 
 			select *
 			from tasks
-			where id = $id and status < $status
+			where id = $id and (
+				status < $finished_status or
+				status = $ready_to_run_delayed_status
+			)
 		`, s.tablesPath),
 			persistence.ValueParam("$id", persistence.UTF8Value(id)),
-			persistence.ValueParam("$status", persistence.Int64Value(int64(TaskStatusFinished))),
+			persistence.ValueParam(
+				"$finished_status",
+				persistence.Int64Value(int64(TaskStatusFinished)),
+			),
+			persistence.ValueParam(
+				"$ready_to_run_delayed_status",
+				persistence.Int64Value(int64(TaskStatusReadyToRunDelayed)),
+			),
 		)
 		if err != nil {
 			return []stateTransition{}, err

@@ -24,14 +24,15 @@ func (s *TaskStatus) UnmarshalYDB(res persistence.RawValue) error {
 
 // NOTE: These values are stored in DB, do not shuffle them around.
 const (
-	TaskStatusReadyToRun      TaskStatus = iota
-	TaskStatusWaitingToRun    TaskStatus = iota
-	TaskStatusRunning         TaskStatus = iota
-	TaskStatusFinished        TaskStatus = iota
-	TaskStatusReadyToCancel   TaskStatus = iota
-	TaskStatusWaitingToCancel TaskStatus = iota
-	TaskStatusCancelling      TaskStatus = iota
-	TaskStatusCancelled       TaskStatus = iota
+	TaskStatusReadyToRun        TaskStatus = iota
+	TaskStatusWaitingToRun      TaskStatus = iota
+	TaskStatusRunning           TaskStatus = iota
+	TaskStatusFinished          TaskStatus = iota
+	TaskStatusReadyToCancel     TaskStatus = iota
+	TaskStatusWaitingToCancel   TaskStatus = iota
+	TaskStatusCancelling        TaskStatus = iota
+	TaskStatusCancelled         TaskStatus = iota
+	TaskStatusReadyToRunDelayed TaskStatus = iota
 )
 
 func TaskStatusToString(status TaskStatus) string {
@@ -52,12 +53,14 @@ func TaskStatusToString(status TaskStatus) string {
 		return "cancelling"
 	case TaskStatusCancelled:
 		return "cancelled"
+	case TaskStatusReadyToRunDelayed:
+		return "ready_to_run_delayed"
 	}
 	return fmt.Sprintf("unknown_%v", status)
 }
 
 func HasResult(status TaskStatus) bool {
-	return status > TaskStatusRunning
+	return status > TaskStatusRunning && status < TaskStatusReadyToRunDelayed
 }
 
 func IsEnded(status TaskStatus) bool {
@@ -70,7 +73,7 @@ func IsCancellationRequested(status TaskStatus) bool {
 }
 
 func IsCancellingOrCancelled(status TaskStatus) bool {
-	return status >= TaskStatusReadyToCancel
+	return status >= TaskStatusReadyToCancel && status < TaskStatusReadyToRunDelayed
 }
 
 ////////////////////////////////////////////////////////////////////////////////
