@@ -1446,6 +1446,48 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightBytes->Val());
     }
 
+    Y_UNIT_TEST(TargetHoldsByteBudgetUntilReadCompletes)
+    {
+        TString readBuffer(2 * BlockSize, '?');
+        const TString writeBuffer(2 * BlockSize, 'w');
+        TDataConfig config;
+        config.MaxInflightBytes = 3 * BlockSize;
+        TFixture f({}, config);
+        f.DelayRead();
+        const auto& tracker = f.IncomingCounters.Tracker;
+
+        auto read = f.Endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeRead(readBuffer));
+        f.Run(0);
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Reads);
+        UNIT_ASSERT(!read.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            readBuffer.size(),
+            tracker.InflightBytes->Val());
+
+        auto write = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(writeBuffer));
+        f.Submit(1);
+        UNIT_ASSERT(write.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(write).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, tracker.ByteBudgetExceeded->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Writes);
+
+        f.ReadCompletion.SetValue({});
+        f.Executor->Run();
+        UNIT_ASSERT(!HasError(Wait(read)));
+        UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightBytes->Val());
+
+        auto retry = f.Endpoint->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeWrite(writeBuffer));
+        f.Run(2);
+        UNIT_ASSERT(!HasError(Wait(retry)));
+        UNIT_ASSERT_VALUES_EQUAL(1, f.Writes);
+    }
+
     Y_UNIT_TEST(StorageErrorsAndExceptionsAreReturnedWithoutRetry)
     {
         for (ui32 code: {E_BS_INVALID_SESSION, E_BADMSG, E_FAIL}) {
@@ -1886,22 +1928,39 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
         UNIT_ASSERT(waits);
     }
 
-    Y_UNIT_TEST(DestroyedTargetRejectsQueuedRequest)
+    Y_UNIT_TEST(QueuedReadReleasesBudgetOnTargetStopOrDestruction)
     {
-        TFixture f;
-        auto result =
-            f.Endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), MakeZero());
-        f.Target->HandleRequest(
-            std::make_unique<TTestIncomingRequest>(
-                f.Channel,
-                f.Channel->Take(0)));
-        std::weak_ptr<IDataTarget> weak = f.Target;
-        f.Target.reset();
-        UNIT_ASSERT(weak.expired());
-        f.Executor->Run();
-        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, Wait(result).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(0, f.Zeroes);
-        UNIT_ASSERT(!f.Channel->Closing);
+        for (bool destroyTarget: {false, true}) {
+            TString buffer(2 * BlockSize, '?');
+            TFixture f;
+            const auto& tracker = f.IncomingCounters.Tracker;
+            auto read = f.Endpoint->ReadBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeRead(buffer));
+            f.Submit(0);
+            UNIT_ASSERT(!read.HasValue());
+            UNIT_ASSERT_VALUES_EQUAL(1, tracker.InflightRequests->Val());
+            UNIT_ASSERT_VALUES_EQUAL(
+                buffer.size(),
+                tracker.InflightBytes->Val());
+
+            if (destroyTarget) {
+                std::weak_ptr<IDataTarget> weak = f.Target;
+                f.Target.reset();
+                UNIT_ASSERT(weak.expired());
+            } else {
+                f.Target->RequestStop();
+            }
+
+            f.Executor->Run();
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                Wait(read).GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, f.Reads);
+            UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightBytes->Val());
+            UNIT_ASSERT_VALUES_EQUAL(0, tracker.InflightRequests->Val());
+            UNIT_ASSERT(!f.Channel->Closing);
+        }
     }
 
     Y_UNIT_TEST(StartedWriteOutlivesTargetAndKeepsServiceAlive)
