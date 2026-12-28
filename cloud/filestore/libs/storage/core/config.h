@@ -352,6 +352,7 @@ public:
 
     bool GetDirectoryCreationInShardsEnabled() const;
     TString GetControlNamespaceDirName() const;
+    bool GetControlNamespaceDevInternalsEnabled() const;
 
     ui32 GetMaxShardManagementRequestsInFlight() const;
 

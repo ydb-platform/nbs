@@ -147,6 +147,9 @@ void FillFeatures(
     features->SetEnableRdmaForWrites(config.GetEnableRdmaForWrites());
     features->SetWriteDataZeroBlockStatsEnabled(
         config.GetWriteDataZeroBlockStatsEnabled());
+
+    features->SetControlNamespaceDevInternalsEnabled(
+        config.GetControlNamespaceDevInternalsEnabled());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

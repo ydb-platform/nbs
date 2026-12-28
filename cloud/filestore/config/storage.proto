@@ -1103,4 +1103,9 @@ message TStorageConfig
     // with an error which it gets later.
     // 0 - no limit. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsRequestTimeout = 580;
+
+    // Exposes the read-only dev-internals file with internal information (e.g.
+    // the vhost version) in the control namespace directory.
+    // Used with ControlNamespaceDirName.
+    optional bool ControlNamespaceDevInternalsEnabled = 581;
 }

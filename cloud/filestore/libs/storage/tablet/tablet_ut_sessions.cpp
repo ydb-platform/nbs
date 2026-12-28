@@ -1562,6 +1562,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         config.SetAvailabilityTrackingInterval(
             TDuration::Seconds(15).MilliSeconds());
         config.SetMaxRequestSize(4_MB);
+        config.SetControlNamespaceDevInternalsEnabled(true);
 
         features.SetTwoStageReadEnabled(true);
         features.SetTwoStageReadThreshold(64_KB);
@@ -1606,6 +1607,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         features.SetAvailabilityTrackingInterval(
             TDuration::Seconds(15).MilliSeconds());
         features.SetMaxRequestSize(4_MB);
+        features.SetControlNamespaceDevInternalsEnabled(true);
 
         DoTestShouldReturnFeaturesInCreateSessionResponse(config, features);
     }

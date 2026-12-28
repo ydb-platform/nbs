@@ -438,6 +438,7 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(NodeLatencyHalfLife,                      TDuration,   {}             )\
                                                                                \
     xxx(ControlNamespaceDirName,                    TString,   {}             )\
+    xxx(ControlNamespaceDevInternalsEnabled,        bool,      false          )\
                                                                                \
     xxx(EnableRdmaForWrites,                        bool,      false          )\
     xxx(PermanentReadWriteDataActorsEnabled,        bool,      false          )\

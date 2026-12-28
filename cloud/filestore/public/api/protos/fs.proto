@@ -91,6 +91,9 @@ message TFileStoreFeatures
     // cache the data along with nonzero TTLs (false in dry run mode). The
     // client consumes the events only if this is set.
     bool FileSystemEventsEnabled = 63;
+
+    // Exposes the dev-internals file in the control namespace directory.
+    bool ControlNamespaceDevInternalsEnabled = 64;
 }
 
 message TFileStore
