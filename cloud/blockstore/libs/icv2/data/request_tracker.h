@@ -29,7 +29,7 @@ public:
         TReservation& operator=(const TReservation&) = delete;
         ~TReservation();
 
-        // Called by the worker before allocating additional buffers.
+        // Reserve additional bytes before handing the request to the executor.
         NProto::TError ReserveBytes(ui64 bytes);
     };
 
