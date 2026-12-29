@@ -292,6 +292,85 @@ Y_UNIT_TEST_SUITE(TRequestQueueTest)
         UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightRequests->Val());
     }
 
+    Y_UNIT_TEST(SubmitFromCallbackDoesNotDrainTheBacklog)
+    {
+        constexpr ui64 CallbackTag = 5;
+        TFixture f(1, 4_KB);
+        size_t sentBySubmit = 0;
+        f.Submit(f.MakeRequest(1, 4_KB))
+            .Subscribe(
+                [&](const NThreading::TFuture<TResultOrError<void>>& reply)
+                {
+                    Y_UNUSED(reply);
+                    const size_t before = f.Sender->Sent.size();
+                    f.Submit(f.MakeRequest(CallbackTag, 4_KB));
+                    sentBySubmit = f.Sender->Sent.size() - before;
+                });
+        for (ui64 tag = 2; tag < CallbackTag; ++tag) {
+            f.Submit(f.MakeRequest(tag, 4_KB));
+        }
+
+        f.Sender->ReplyInline = true;
+        f.Sender->Reply();
+        UNIT_ASSERT_VALUES_EQUAL(0, sentBySubmit);
+        UNIT_ASSERT_VALUES_EQUAL(
+            (TVector<ui64>{1, 2, 3, 4, CallbackTag}),
+            f.Sender->Sent);
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightRequests->Val());
+    }
+
+    Y_UNIT_TEST(MaximumLimitsKeepBytesWithinThePackedCounter)
+    {
+        constexpr ui64 HalfRange = 1_TB / 2;
+        TFixture f(Max<ui32>(), Max<ui64>());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            f.Queue->CheckRequest(1_TB).GetCode());
+
+        f.Submit(f.MakeRequest(1, HalfRange));
+        f.Submit(f.MakeRequest(2, HalfRange - 1));
+        f.Submit(f.MakeRequest(3, 1));
+        UNIT_ASSERT_VALUES_EQUAL((TVector<ui64>{1, 2}), f.Sender->Sent);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1_TB - 1,
+            f.Counters.Tracker.InflightBytes->Val());
+
+        f.Sender->Reply();
+        UNIT_ASSERT_VALUES_EQUAL((TVector<ui64>{1, 2, 3}), f.Sender->Sent);
+        f.Sender->Reply();
+        f.Sender->Reply();
+        UNIT_ASSERT_VALUES_EQUAL(3, f.Completed);
+        UNIT_ASSERT_VALUES_EQUAL(0, f.Counters.Tracker.InflightBytes->Val());
+        f.Sender->Closed.SetValue();
+        UNIT_ASSERT(f.Queue->RequestStop().HasValue());
+    }
+
+    Y_UNIT_TEST(StopWaitsForInlineReplyDuringDrain)
+    {
+        TFixture f(1, 4_KB);
+        f.Sender->Closed.SetValue();
+        f.Submit(f.MakeRequest(1, 4_KB));
+        bool closedInCallback = true;
+        f.Submit(f.MakeRequest(2, 4_KB))
+            .Subscribe(
+                [&](const NThreading::TFuture<TResultOrError<void>>& reply)
+                {
+                    Y_UNUSED(reply);
+                    closedInCallback = f.Queue->RequestStop().IsReady();
+                });
+        auto pending = f.Submit(f.MakeRequest(3, 4_KB));
+
+        f.Sender->ReplyInline = true;
+        f.Sender->Reply();
+        UNIT_ASSERT(!closedInCallback);
+        UNIT_ASSERT(f.Queue->WhenClosed().HasValue());
+        UNIT_ASSERT_VALUES_EQUAL((TVector<ui64>{1, 2}), f.Sender->Sent);
+        UNIT_ASSERT(pending.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            pending.GetValue().GetError().GetCode());
+    }
+
     Y_UNIT_TEST(StopCancelsPendingAndPrecheckedRequests)
     {
         TFixture f(1, 4_KB);

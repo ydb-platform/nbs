@@ -18,8 +18,8 @@ namespace NCloud::NBlockStore::NIcV2 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Create one queue per endpoint with make_shared. With no backlog,
-// Submit reserves a slot and bytes without taking the queue lock.
+// Create one queue per endpoint with make_shared. When a request fits
+// and no one is waiting, Submit reserves its budget without locking.
 // When either limit is full, requests wait in FIFO order. Replies start
 // requests until the head no longer fits. A single caller drains the queue,
 // so inline replies cannot start a second drain.
@@ -54,27 +54,26 @@ private:
         [[nodiscard]] i64 GetWaitTimeUs() const;
     };
 
-    enum class EPhase : ui32
-    {
-        Ready,
-        Queued,
-        Stopping,
-    };
+    // State packs the used budget and the flags into one word, so one atomic
+    // operation takes or returns both a slot and bytes:
+    // | Stopping: 1 | Queued: 1 | Requests: 22 | Bytes: 40 |
+    // Limits are capped at 2^22 - 1 requests and 1 TiB - 1 byte.
+    // Queued makes new requests wait and replies drain the queue.
+    // Flags change only under Mutex.
+    static constexpr ui64 OneRequest = 1ULL << 40;
+    static constexpr ui64 Queued = 1ULL << 62;
+    static constexpr ui64 Stopping = 1ULL << 63;
+    static constexpr ui64 BytesMask = OneRequest - 1;
+    static constexpr ui64 RequestsMask = Queued - OneRequest;
 
-    struct TState
-    {
-        ui32 Requests = 0;
-        EPhase Phase = EPhase::Ready;
-    };
-
-    static_assert(std::atomic<TState>::is_always_lock_free);
+    static_assert(std::atomic<ui64>::is_always_lock_free);
 
     const IDataRequestSenderPtr Sender;
-    const TDataConfig Config;
+    const ui64 MaxRequests;
+    const ui64 MaxBytes;
     const TRequestTrackerCounters Counters;
 
-    std::atomic<TState> State{TState{}};
-    std::atomic<ui64> Bytes = 0;
+    std::atomic<ui64> State = 0;
     TMutex Mutex;
     TDeque<TPendingRequest> Pending;
     bool Draining = false;
@@ -133,7 +132,6 @@ public:
                 // Drain can complete the entire backlog inline.
                 promise.SetValue(std::move(response));
                 if (needDrain) {
-                    TGuard<TMutex> guard(queue->Mutex);
                     queue->Drain();
                 }
             },
@@ -146,14 +144,12 @@ public:
 
 private:
     void Enqueue(TPreparedRequest request);
+    // Fails if the request does not fit or State has any of the given flags.
+    bool TryAcquire(ui64 bytes, ui64 forbiddenFlags);
     // Returns true if the caller should drain after publishing the result.
     [[nodiscard]] bool Release(ui64 bytes);
-    // Called with Mutex held. May release it temporarily.
-    void TryFinishStop();
-    void SetPhase(EPhase phase);
-    bool TryAcquire(ui64 bytes, EPhase phase);
     void Send(TPreparedRequest request);
-    // Called with Mutex held. May release it temporarily.
+    // Starts waiting requests and detects the end of shutdown.
     void Drain();
 };
 
