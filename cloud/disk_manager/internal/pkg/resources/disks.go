@@ -333,7 +333,7 @@ func (s *storageYDB) listExistingDiskIDs(
 
 			select id
 			from disks
-			where status is null or status != $deleted
+			where status != $deleted
 			`,
 			s.disksPath,
 		),
@@ -360,10 +360,13 @@ func (s *storageYDB) listExistingDiskIDs(
 		}
 	}
 
-	if err = res.Err(); err != nil {
+	err = res.Err()
+	if err != nil {
 		return nil, errors.NewRetriableError(err)
 	}
-	if err = ctx.Err(); err != nil {
+
+	err = ctx.Err()
+	if err != nil {
 		return nil, err
 	}
 

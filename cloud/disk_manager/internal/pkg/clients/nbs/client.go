@@ -47,6 +47,7 @@ func (s *clientCloseState) close() error {
 			s.err = stderrors.Join(s.err, sdkClient.Close())
 		}
 	})
+
 	return s.err
 }
 

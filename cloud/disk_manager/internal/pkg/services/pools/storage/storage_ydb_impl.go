@@ -59,10 +59,14 @@ func (s *storageYDB) findBaseDisks(
 	if err != nil {
 		return nil, err
 	}
-	if err = res.Err(); err != nil {
+
+	err = res.Err()
+	if err != nil {
 		return nil, errors.NewRetriableError(err)
 	}
-	if err = ctx.Err(); err != nil {
+
+	err = ctx.Err()
+	if err != nil {
 		return nil, err
 	}
 
@@ -85,7 +89,7 @@ func (s *storageYDB) listExistingBaseDiskIDs(
 
 			select id
 			from base_disks
-			where status is null or status != $deleted
+			where status != $deleted
 			`,
 			s.tablesPath,
 		),
@@ -111,10 +115,13 @@ func (s *storageYDB) listExistingBaseDiskIDs(
 		}
 	}
 
-	if err = res.Err(); err != nil {
+	err = res.Err()
+	if err != nil {
 		return nil, errors.NewRetriableError(err)
 	}
-	if err = ctx.Err(); err != nil {
+
+	err = ctx.Err()
+	if err != nil {
 		return nil, err
 	}
 

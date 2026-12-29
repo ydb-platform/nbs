@@ -57,94 +57,6 @@ func requireDisksAreEqual(t *testing.T, expected DiskMeta, actual DiskMeta) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestDisksListExistingDiskIDs(t *testing.T) {
-	const bulkDiskCount = 1001
-
-	ctx, db, storage := setupTest(t)
-	defer db.Close(ctx)
-
-	t.Run("empty storage", func(t *testing.T) {
-		ids, err := storage.ListExistingDiskIDs(ctx)
-		require.NoError(t, err)
-		require.Empty(t, ids)
-	})
-
-	disks := []struct {
-		id     string
-		status diskStatus
-	}{
-		{id: "creating", status: diskStatusCreating},
-		{id: "ready", status: diskStatusReady},
-		{id: "deleting", status: diskStatusDeleting},
-		{id: "deleted", status: diskStatusDeleted},
-	}
-	var values []persistence.Value
-
-	for _, disk := range disks {
-		values = append(
-			values,
-			persistence.StructValue(
-				persistence.StructFieldValue(
-					"id",
-					persistence.UTF8Value(disk.id),
-				),
-				persistence.StructFieldValue(
-					"status",
-					persistence.Int64Value(int64(disk.status)),
-				),
-			),
-		)
-	}
-
-	expectedIDs := []string{"creating", "ready", "deleting"}
-	for i := 0; i < bulkDiskCount; i++ {
-		id := fmt.Sprintf("bulk-%d", i)
-		expectedIDs = append(expectedIDs, id)
-		values = append(
-			values,
-			persistence.StructValue(
-				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
-				persistence.StructFieldValue(
-					"status",
-					persistence.Int64Value(int64(diskStatusReady)),
-				),
-			),
-		)
-	}
-
-	res, err := db.ExecuteRW(
-		ctx,
-		fmt.Sprintf(
-			`--!syntax_v1
-			pragma TablePathPrefix = "%v";
-			declare $disks as List<Struct<id: Utf8, status: Int64>>;
-
-			upsert into disks
-			select * from AS_TABLE($disks)
-			`,
-			storage.(*storageYDB).disksPath,
-		),
-		persistence.ValueParam("$disks", persistence.ListValue(values...)),
-	)
-	require.NoError(t, err)
-	require.NoError(t, res.Close())
-
-	t.Run("all live IDs beyond result limit", func(t *testing.T) {
-		ids, err := storage.ListExistingDiskIDs(ctx)
-		require.NoError(t, err)
-		require.ElementsMatch(t, expectedIDs, ids)
-	})
-
-	t.Run("cancelled read", func(t *testing.T) {
-		cancelledCtx, cancel := context.WithCancel(ctx)
-		cancel()
-
-		ids, err := storage.ListExistingDiskIDs(cancelledCtx)
-		require.ErrorIs(t, err, context.Canceled)
-		require.Nil(t, ids)
-	})
-}
-
 func TestDisksCreateDisk(t *testing.T) {
 	ctx, db, storage := setupTest(t)
 	defer db.Close(ctx)
@@ -1085,4 +997,98 @@ func TestDiskUpdatesRequireOwnedLock(t *testing.T) {
 	require.Equal(t, "cell", meta.ZoneID)
 	require.Zero(t, meta.FillGeneration)
 	require.Empty(t, meta.LockTaskID)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestDisksListExistingDiskIDs(t *testing.T) {
+	const bulkDiskCount = 1001
+
+	ctx, db, storage := setupTest(t)
+	defer db.Close(ctx)
+
+	t.Run("empty storage", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	})
+
+	disks := []struct {
+		id     string
+		status diskStatus
+	}{
+		{id: "creating", status: diskStatusCreating},
+		{id: "ready", status: diskStatusReady},
+		{id: "deleting", status: diskStatusDeleting},
+		{id: "deleted", status: diskStatusDeleted},
+	}
+
+	var values []persistence.Value
+
+	for _, disk := range disks {
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue(
+					"id",
+					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(disk.status)),
+				),
+			),
+		)
+	}
+
+	expectedIDs := []string{"creating", "ready", "deleting"}
+	for i := 0; i < bulkDiskCount; i++ {
+		id := fmt.Sprintf("bulk-%d", i)
+		expectedIDs = append(expectedIDs, id)
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(diskStatusReady)),
+				),
+			),
+		)
+	}
+
+	res, err := db.ExecuteRW(
+		ctx,
+		fmt.Sprintf(
+			`--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $disks as List<Struct<id: Utf8, status: Int64>>;
+
+			upsert into disks (id, status)
+			values ("null-status", null);
+
+			upsert into disks
+			select * from AS_TABLE($disks)
+			`,
+			storage.(*storageYDB).disksPath,
+		),
+		persistence.ValueParam("$disks", persistence.ListValue(values...)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	t.Run("all live IDs beyond result limit", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx)
+		require.NoError(t, err)
+		require.ElementsMatch(t, expectedIDs, ids)
+	})
+
+	t.Run("cancelled read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		ids, err := storage.ListExistingDiskIDs(cancelledCtx)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, ids)
+	})
 }

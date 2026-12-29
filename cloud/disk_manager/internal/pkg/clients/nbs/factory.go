@@ -44,7 +44,8 @@ type TlsConfigProvider = nbs_client.TlsConfigProvider
 func limitListVolumesResponseSize(
 	ctx context.Context,
 	method string,
-	req, reply interface{},
+	req interface{},
+	reply interface{},
 	conn *grpc.ClientConn,
 	invoker grpc.UnaryInvoker,
 	opts ...grpc.CallOption,

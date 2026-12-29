@@ -187,6 +187,7 @@ func TestClientClose(t *testing.T) {
 			clients: []*nbs_client.DiscoveryClient{sdkA, sdkB},
 		},
 	}
+
 	clientCopy := *original
 	clients := []*client{original, &clientCopy}
 	closeErrors := make(chan error, len(clients))
@@ -232,7 +233,9 @@ func TestNewClientOwnsAllZones(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, c.Close()) })
+	t.Cleanup(func() {
+		require.NoError(t, c.Close())
+	})
 
 	owned := c.(*client).closeState.clients
 	require.Len(t, owned, 2)
