@@ -176,8 +176,8 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
-	const matchingDiskCount = 1001
+func TestStorageYDBListExistingBaseDiskIDs(t *testing.T) {
+	const bulkDiskCount = 1001
 
 	ctx := newContext()
 	db, err := newYDB(ctx)
@@ -185,6 +185,12 @@ func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 	defer db.Close(ctx)
 
 	storage := newStorage(t, ctx, db)
+
+	t.Run("empty storage", func(t *testing.T) {
+		ids, err := storage.ListExistingBaseDiskIDs(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	})
 
 	disks := []struct {
 		id     string
@@ -196,70 +202,91 @@ func TestStorageYDBGetExistingBaseDiskIDs(t *testing.T) {
 		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady},
 		{id: "deleting", zoneID: "zone-b", status: baseDiskStatusDeleting},
 		{id: "deleted", zoneID: "zone-a", status: baseDiskStatusDeleted},
-		{id: "creation-failed", zoneID: "zone-b", status: baseDiskStatusCreationFailed},
-		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady},
+		{
+			id:     "creation-failed",
+			zoneID: "zone-b",
+			status: baseDiskStatusCreationFailed,
+		},
 	}
 	var values []persistence.Value
 
 	for _, disk := range disks {
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(disk.id)),
-			persistence.StructFieldValue("zone_id", persistence.UTF8Value(disk.zoneID)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(disk.status))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue(
+					"id",
+					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value(disk.zoneID),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(disk.status)),
+				),
+			),
+		)
 	}
 
-	var bulkIDs []string
-	for i := 0; i < matchingDiskCount; i++ {
+	expectedIDs := []string{
+		"scheduling", "creating", "ready", "deleting", "creation-failed",
+	}
+	for i := 0; i < bulkDiskCount; i++ {
 		id := fmt.Sprintf("bulk-%d", i)
-		bulkIDs = append(bulkIDs, id)
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(id)),
-			persistence.StructFieldValue("zone_id", persistence.UTF8Value("zone-a")),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(baseDiskStatusReady))),
-		))
+		expectedIDs = append(expectedIDs, id)
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value("zone-a"),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(baseDiskStatusReady)),
+				),
+			),
+		)
 	}
 
-	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
-		--!syntax_v1
-		pragma TablePathPrefix = "%v";
-		declare $base_disks as List<Struct<id: Utf8, zone_id: Utf8, status: Int64>>;
+	res, err := db.ExecuteRW(
+		ctx,
+		fmt.Sprintf(
+			`--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $base_disks as List<Struct<
+				id: Utf8,
+				zone_id: Utf8,
+				status: Int64
+			>>;
 
-		upsert into base_disks
-		select * from AS_TABLE($base_disks)
-	`, storage.(*storageYDB).tablesPath),
-		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
+			upsert into base_disks
+			select * from AS_TABLE($base_disks)
+			`,
+			storage.(*storageYDB).tablesPath,
+		),
+		persistence.ValueParam(
+			"$base_disks",
+			persistence.ListValue(values...),
+		),
 	)
 	require.NoError(t, err)
 	require.NoError(t, res.Close())
 
-	t.Run("requested live IDs across cells and statuses", func(t *testing.T) {
-		ids, err := storage.GetExistingBaseDiskIDs(ctx,
-			[]string{"scheduling", "creating", "ready", "deleting", "deleted", "creation-failed", "missing"},
-		)
+	t.Run("all live IDs across cells and statuses", func(t *testing.T) {
+		ids, err := storage.ListExistingBaseDiskIDs(ctx)
 		require.NoError(t, err)
-		require.ElementsMatch(t,
-			[]string{"scheduling", "creating", "ready", "deleting", "creation-failed"}, ids,
-		)
-	})
-
-	t.Run("more than 1000 matching IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingBaseDiskIDs(ctx, bulkIDs)
-		require.NoError(t, err)
-		require.ElementsMatch(t, bulkIDs, ids)
-	})
-
-	t.Run("missing IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingBaseDiskIDs(ctx, []string{"missing"})
-		require.NoError(t, err)
-		require.Empty(t, ids)
+		require.ElementsMatch(t, expectedIDs, ids)
 	})
 
 	t.Run("cancelled read", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		ids, err := storage.GetExistingBaseDiskIDs(cancelledCtx, []string{"ready", "deleted"})
+		ids, err := storage.ListExistingBaseDiskIDs(cancelledCtx)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, ids)
 	})

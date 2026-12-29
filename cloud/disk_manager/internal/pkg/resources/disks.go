@@ -319,29 +319,28 @@ func (s *storageYDB) getDiskMeta(
 	}
 }
 
-func (s *storageYDB) getExistingDiskIDs(
+func (s *storageYDB) listExistingDiskIDs(
 	ctx context.Context,
 	session *persistence.Session,
-	ids []string,
 ) ([]string, error) {
 
-	values := make([]persistence.Value, 0, len(ids))
-	for _, id := range ids {
-		values = append(values, persistence.UTF8Value(id))
-	}
+	res, err := session.StreamExecuteRO(
+		ctx,
+		fmt.Sprintf(
+			`--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $deleted as Int64;
 
-	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
-		--!syntax_v1
-		pragma TablePathPrefix = "%v";
-		declare $ids as List<Utf8>;
-		declare $deleted as Int64;
-
-		select id
-		from disks
-		where id in $ids and (status is null or status != $deleted)
-	`, s.disksPath),
-		persistence.ValueParam("$ids", persistence.ListValue(values...)),
-		persistence.ValueParam("$deleted", persistence.Int64Value(int64(diskStatusDeleted))),
+			select id
+			from disks
+			where status is null or status != $deleted
+			`,
+			s.disksPath,
+		),
+		persistence.ValueParam(
+			"$deleted",
+			persistence.Int64Value(int64(diskStatusDeleted)),
+		),
 	)
 	if err != nil {
 		return nil, err
@@ -1087,21 +1086,19 @@ func (s *storageYDB) GetDiskMeta(
 	return disk, err
 }
 
-func (s *storageYDB) GetExistingDiskIDs(
+func (s *storageYDB) ListExistingDiskIDs(
 	ctx context.Context,
-	ids []string,
 ) ([]string, error) {
 
-	if len(ids) == 0 {
-		return nil, nil
-	}
-
 	var existingIDs []string
-	err := s.db.Execute(ctx, func(ctx context.Context, session *persistence.Session) error {
-		var err error
-		existingIDs, err = s.getExistingDiskIDs(ctx, session, ids)
-		return err
-	})
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			existingIDs, err = s.listExistingDiskIDs(ctx, session)
+			return err
+		},
+	)
 	if err != nil {
 		return nil, err
 	}

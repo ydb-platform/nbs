@@ -233,12 +233,11 @@ func (s *StorageMock) ListBaseDisks(
 	return args.Get(0).([]storage.BaseDisk), args.Error(0)
 }
 
-func (s *StorageMock) GetExistingBaseDiskIDs(
+func (s *StorageMock) ListExistingBaseDiskIDs(
 	ctx context.Context,
-	ids []string,
 ) ([]string, error) {
 
-	args := s.Called(ctx, ids)
+	args := s.Called(ctx)
 
 	var existingIDs []string
 	if value := args.Get(0); value != nil {

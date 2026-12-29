@@ -24,9 +24,6 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Bounds the working memory used for DM states and ID matching in one comparison batch.
-const diskConsistencyComparisonBatchSize = 1000
-
 type diskConsistencyDiskType int
 
 const (
@@ -60,6 +57,47 @@ type diskConsistencyCheckResult struct {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func findDiskDesynchronizationCandidates(
+	ctx context.Context,
+	nbsIDs []string,
+	dmIDs []string,
+) ([]string, error) {
+
+	if len(nbsIDs) == 0 {
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	existingDMIDs := make(map[string]struct{}, len(dmIDs))
+	for _, id := range dmIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		existingDMIDs[id] = struct{}{}
+	}
+
+	var desynchronizationCandidates []string
+	for _, id := range nbsIDs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		// DM stores the ID without the physical -copy suffix.
+		dmID := strings.TrimSuffix(id, "-copy")
+		if _, exists := existingDMIDs[dmID]; !exists {
+			desynchronizationCandidates = append(
+				desynchronizationCandidates,
+				id,
+			)
+		}
+	}
+
+	return desynchronizationCandidates, ctx.Err()
+}
+
 func checkDiskConsistency(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
@@ -90,18 +128,38 @@ func checkDiskConsistency(
 		return nil, err
 	}
 
-	baseCandidates, err := findDiskDesynchronizationCandidates(
-		ctx, idsByType[diskConsistencyDiskTypeBase], poolStorage.GetExistingBaseDiskIDs,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("reading DM base disks: %w", err)
+	var baseCandidates []string
+	if len(idsByType[diskConsistencyDiskTypeBase]) != 0 {
+		dmBaseIDs, err := poolStorage.ListExistingBaseDiskIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading DM base disks: %w", err)
+		}
+
+		baseCandidates, err = findDiskDesynchronizationCandidates(
+			ctx,
+			idsByType[diskConsistencyDiskTypeBase],
+			dmBaseIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	commonCandidates, err := findDiskDesynchronizationCandidates(
-		ctx, idsByType[diskConsistencyDiskTypeCommon], resourceStorage.GetExistingDiskIDs,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("reading DM common disks: %w", err)
+	var commonCandidates []string
+	if len(idsByType[diskConsistencyDiskTypeCommon]) != 0 {
+		dmCommonIDs, err := resourceStorage.ListExistingDiskIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading DM common disks: %w", err)
+		}
+
+		commonCandidates, err = findDiskDesynchronizationCandidates(
+			ctx,
+			idsByType[diskConsistencyDiskTypeCommon],
+			dmCommonIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	desynchronizationCandidates := append(baseCandidates, commonCandidates...)
@@ -166,51 +224,6 @@ func collectDiskIDs(
 	}
 
 	return idsByType, ctx.Err()
-}
-
-func findDiskDesynchronizationCandidates(
-	ctx context.Context,
-	ids []string,
-	readExistingIDs func(context.Context, []string) ([]string, error),
-) ([]string, error) {
-	var desynchronizationCandidates []string
-	for start := 0; start < len(ids); start += diskConsistencyComparisonBatchSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		batchIDs := ids[start:min(start+diskConsistencyComparisonBatchSize, len(ids))]
-		var dmIDs []string
-		missingDiskIDs := make(map[string]struct{}, len(batchIDs))
-		for _, id := range batchIDs {
-			// DM stores the disk under its ID without the physical -copy suffix.
-			dmID := strings.TrimSuffix(id, "-copy")
-			if _, seen := missingDiskIDs[dmID]; !seen {
-				dmIDs = append(dmIDs, dmID)
-				missingDiskIDs[dmID] = struct{}{}
-			}
-		}
-
-		existingIDs, err := readExistingIDs(ctx, dmIDs)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		for _, id := range existingIDs {
-			delete(missingDiskIDs, id)
-		}
-
-		for _, id := range batchIDs {
-			if _, missing := missingDiskIDs[strings.TrimSuffix(id, "-copy")]; missing {
-				desynchronizationCandidates = append(desynchronizationCandidates, id)
-			}
-		}
-	}
-
-	return desynchronizationCandidates, ctx.Err()
 }
 
 func confirmDiskDesynchronization(

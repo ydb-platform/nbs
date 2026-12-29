@@ -57,11 +57,17 @@ func requireDisksAreEqual(t *testing.T, expected DiskMeta, actual DiskMeta) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestDisksGetExistingDiskIDs(t *testing.T) {
-	const matchingDiskCount = 1001
+func TestDisksListExistingDiskIDs(t *testing.T) {
+	const bulkDiskCount = 1001
 
 	ctx, db, storage := setupTest(t)
 	defer db.Close(ctx)
+
+	t.Run("empty storage", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	})
 
 	disks := []struct {
 		id     string
@@ -71,63 +77,69 @@ func TestDisksGetExistingDiskIDs(t *testing.T) {
 		{id: "ready", status: diskStatusReady},
 		{id: "deleting", status: diskStatusDeleting},
 		{id: "deleted", status: diskStatusDeleted},
-		{id: "not-requested", status: diskStatusReady},
 	}
 	var values []persistence.Value
 
 	for _, disk := range disks {
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(disk.id)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(disk.status))),
-		))
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue(
+					"id",
+					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(disk.status)),
+				),
+			),
+		)
 	}
 
-	var bulkIDs []string
-	for i := 0; i < matchingDiskCount; i++ {
+	expectedIDs := []string{"creating", "ready", "deleting"}
+	for i := 0; i < bulkDiskCount; i++ {
 		id := fmt.Sprintf("bulk-%d", i)
-		bulkIDs = append(bulkIDs, id)
-		values = append(values, persistence.StructValue(
-			persistence.StructFieldValue("id", persistence.UTF8Value(id)),
-			persistence.StructFieldValue("status", persistence.Int64Value(int64(diskStatusReady))),
-		))
+		expectedIDs = append(expectedIDs, id)
+		values = append(
+			values,
+			persistence.StructValue(
+				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
+				persistence.StructFieldValue(
+					"status",
+					persistence.Int64Value(int64(diskStatusReady)),
+				),
+			),
+		)
 	}
 
-	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
-		--!syntax_v1
-		pragma TablePathPrefix = "%v";
-		declare $disks as List<Struct<id: Utf8, status: Int64>>;
+	res, err := db.ExecuteRW(
+		ctx,
+		fmt.Sprintf(
+			`--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $disks as List<Struct<id: Utf8, status: Int64>>;
 
-		upsert into disks
-		select * from AS_TABLE($disks)
-	`, storage.(*storageYDB).disksPath),
+			upsert into disks
+			select * from AS_TABLE($disks)
+			`,
+			storage.(*storageYDB).disksPath,
+		),
 		persistence.ValueParam("$disks", persistence.ListValue(values...)),
 	)
 	require.NoError(t, err)
 	require.NoError(t, res.Close())
 
-	t.Run("requested live IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingDiskIDs(ctx, []string{"creating", "ready", "deleting", "deleted", "missing"})
+	t.Run("all live IDs beyond result limit", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx)
 		require.NoError(t, err)
-		require.ElementsMatch(t, []string{"creating", "ready", "deleting"}, ids)
-	})
-
-	t.Run("more than 1000 matching IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingDiskIDs(ctx, bulkIDs)
-		require.NoError(t, err)
-		require.ElementsMatch(t, bulkIDs, ids)
-	})
-
-	t.Run("missing IDs", func(t *testing.T) {
-		ids, err := storage.GetExistingDiskIDs(ctx, []string{"missing"})
-		require.NoError(t, err)
-		require.Empty(t, ids)
+		require.ElementsMatch(t, expectedIDs, ids)
 	})
 
 	t.Run("cancelled read", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		ids, err := storage.GetExistingDiskIDs(cancelledCtx, bulkIDs)
+		ids, err := storage.ListExistingDiskIDs(cancelledCtx)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, ids)
 	})

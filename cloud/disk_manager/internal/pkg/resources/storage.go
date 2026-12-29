@@ -185,9 +185,8 @@ type Storage interface {
 
 	GetDiskMeta(ctx context.Context, diskID string) (*DiskMeta, error)
 
-	// Returns IDs of requested disks whose status is not deleted.
-	// IDs are expected to be unique.
-	GetExistingDiskIDs(ctx context.Context, ids []string) ([]string, error)
+	// Returns IDs of all disks whose status is not deleted.
+	ListExistingDiskIDs(ctx context.Context) ([]string, error)
 
 	// Returns disk if action has been accepted by storage and nil otherwise.
 	DeleteDisk(

@@ -431,21 +431,16 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
-func (s *storageYDB) GetExistingBaseDiskIDs(
+func (s *storageYDB) ListExistingBaseDiskIDs(
 	ctx context.Context,
-	ids []string,
 ) ([]string, error) {
-
-	if len(ids) == 0 {
-		return nil, nil
-	}
 
 	var existingIDs []string
 	err := s.db.Execute(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			existingIDs, err = s.getExistingBaseDiskIDs(ctx, session, ids)
+			existingIDs, err = s.listExistingBaseDiskIDs(ctx, session)
 			return err
 		},
 	)
