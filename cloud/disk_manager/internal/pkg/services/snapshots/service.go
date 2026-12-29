@@ -52,7 +52,8 @@ func (s *service) CreateSnapshot(
 
 	receivedAt := time.Now()
 
-	if len(req.Src.ZoneId) == 0 ||
+	if req.Src == nil ||
+		len(req.Src.ZoneId) == 0 ||
 		len(req.Src.DiskId) == 0 ||
 		len(req.SnapshotId) == 0 {
 

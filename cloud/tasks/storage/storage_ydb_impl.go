@@ -1027,6 +1027,12 @@ func (s *storageYDB) promoteDelayedTasks(
 
 	// Limit the queue scan before looking up full task states. Every retry
 	// selects and validates its own batch in the same transaction as the writes.
+	//
+	// Versions of disk-manager-admin predating delayed scheduling can mark
+	// a task Finished via "tasks force-finish" without removing its delayed
+	// queue entry. Remove keys that would block later batches only if the
+	// task is missing or no longer delayed. A generation or deadline mismatch
+	// alone does not justify deletion.
 	res, err := tx.Execute(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
@@ -1042,13 +1048,24 @@ func (s *storageYDB) promoteDelayedTasks(
 			limit $limit
 		);
 
-		select t.*
-		from $due as d
-		join tasks as t on t.id = d.id
-		where t.status = $delayed
-			and t.generation_id = d.generation_id
-			and t.available_at = d.available_at
-			and t.available_at <= $now
+		$batch = (
+			select t.*, d.id as queue_id, d.available_at as queue_available_at,
+				d.generation_id as queue_generation_id
+			from $due as d
+			left join tasks as t on t.id = d.id
+		);
+
+		select * without queue_id, queue_available_at, queue_generation_id
+		from $batch
+		where status = $delayed
+			and generation_id = queue_generation_id
+			and available_at = queue_available_at
+			and available_at <= $now;
+
+		delete from ready_to_run_delayed on
+		select queue_available_at as available_at, queue_id as id
+		from $batch
+		where id is null or status != $delayed
 	`, s.tablesPath),
 		persistence.ValueParam("$now", persistence.TimestampValue(now)),
 		persistence.ValueParam("$limit", persistence.Uint64Value(limit)),
@@ -1070,6 +1087,7 @@ func (s *storageYDB) promoteDelayedTasks(
 		return nil, err
 	}
 	if len(states) == 0 {
+		// The batch may have contained only obsolete keys.
 		return nil, tx.Commit(ctx)
 	}
 

@@ -14,7 +14,9 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
@@ -169,6 +171,29 @@ func TestCreateSnapshotPassesDurability(t *testing.T) {
 			})
 			require.NoError(t, err)
 			scheduler.AssertExpectations(t)
+		})
+	}
+}
+
+func TestCreateSnapshotRejectsMissingSrc(t *testing.T) {
+	for _, window := range []string{"0s", "5m"} {
+		t.Run(window, func(t *testing.T) {
+			ctx := headers.SetIncomingIdempotencyKey(context.Background(), "request")
+			scheduler := tasks_mocks.NewSchedulerMock()
+			service, err := NewService(scheduler, &config.SnapshotsConfig{
+				CreateSnapshotStaggeringWindow: proto.String(window),
+			})
+			require.NoError(t, err)
+
+			id, err := service.CreateSnapshot(ctx, &api.CreateSnapshotRequest{
+				SnapshotId: "snapshot",
+				FolderId:   "folder",
+			})
+			require.Empty(t, id)
+			var detailed *errors.DetailedError
+			require.ErrorAs(t, err, &detailed)
+			require.Equal(t, int64(codes.InvalidArgument), detailed.Details.Code)
+			require.Empty(t, scheduler.Calls)
 		})
 	}
 }

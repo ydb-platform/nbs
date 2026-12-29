@@ -665,7 +665,89 @@ func TestStorageYDBPromotionDuringPauseOrCancellation(t *testing.T) {
 	}
 }
 
-func TestStorageYDBPromotionSkipsStaleGeneration(t *testing.T) {
+func TestStorageYDBPromotionCleansObsoleteEntries(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	config := &tasks_config.TasksConfig{}
+	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+	require.NoError(t, err)
+
+	// The first two keys fill a whole batch ahead of the live task.
+	const batchLimit = 2
+	now := time.Now().UTC().Truncate(time.Second)
+	liveAt := now.Add(-time.Second)
+	orphanAt := liveAt.Add(-time.Second)
+	finishedAt := orphanAt.Add(-time.Second)
+	finished := createOverdueTask(t, ctx, s, "finished", finishedAt)
+	require.NoError(t, s.ForceFinishTask(ctx, finished))
+	before, err := s.GetTask(ctx, finished)
+	require.NoError(t, err)
+	live := createOverdueTask(t, ctx, s, "live", liveAt)
+
+	// Match the finished task's generation and deadline so only its status
+	// prevents promotion. The second key keeps the original generation (0)
+	// and is already due, but falls outside the first batch.
+	const orphan = "missing-task"
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $finished as Utf8;
+		declare $generation as Uint64;
+		declare $orphan as Utf8;
+		declare $finished_at as Timestamp;
+		declare $orphan_at as Timestamp;
+		declare $now as Timestamp;
+
+		upsert into ready_to_run_delayed (available_at, id, generation_id) values
+			($finished_at, $finished, $generation),
+			($orphan_at, $orphan, 0ul),
+			($now, $finished, 0ul)
+	`, db.AbsolutePath(config.GetStorageFolder())),
+		persistence.ValueParam("$finished", persistence.UTF8Value(finished)),
+		persistence.ValueParam("$generation", persistence.Uint64Value(before.GenerationID)),
+		persistence.ValueParam("$orphan", persistence.UTF8Value(orphan)),
+		persistence.ValueParam("$finished_at", persistence.TimestampValue(finishedAt)),
+		persistence.ValueParam("$orphan_at", persistence.TimestampValue(orphanAt)),
+		persistence.ValueParam("$now", persistence.TimestampValue(now)),
+	)
+	require.NoError(t, err)
+	res.Close()
+
+	const queue = "select id from ready_to_run_delayed"
+	batch, err := s.PromoteDelayedTasks(ctx, finishedAt.Add(-time.Second), batchLimit)
+	require.NoError(t, err)
+	require.Empty(t, batch)
+	requireStoredIDs(t, ctx, db, config, queue, finished, orphan, live, finished)
+
+	// Cleanup must commit even when there are no promotions to report.
+	batch, err = s.PromoteDelayedTasks(ctx, now, batchLimit)
+	require.NoError(t, err)
+	require.Empty(t, batch)
+	requireStoredIDs(t, ctx, db, config, queue, live, finished)
+	requireStoredIDs(t, ctx, db, config,
+		fmt.Sprintf(`%s where available_at = Timestamp("%s")`, queue, now.Format(time.RFC3339)), finished)
+
+	batch, err = s.PromoteDelayedTasks(ctx, now, batchLimit)
+	require.NoError(t, err)
+	require.Len(t, batch, 1)
+	require.Equal(t, "live", batch[0].TaskType)
+	requireStoredIDs(t, ctx, db, config, queue)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", live)
+	requireStoredIDs(t, ctx, db, config, "select id from ended", finished)
+	requireStoredIDs(t, ctx, db, config, "select id from tasks", finished, live)
+	state, err := s.GetTask(ctx, finished)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusFinished, state.Status)
+	require.Equal(t, before.GenerationID, state.GenerationID)
+	state, err = s.GetTask(ctx, live)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusReadyToRun, state.Status)
+	require.EqualValues(t, 1, state.GenerationID)
+}
+
+func TestStorageYDBPromotionSkipsMismatchedEntries(t *testing.T) {
 	ctx := newContext()
 	db, err := newYDB(ctx)
 	require.NoError(t, err)
@@ -674,26 +756,37 @@ func TestStorageYDBPromotionSkipsStaleGeneration(t *testing.T) {
 	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
 	require.NoError(t, err)
 	due := time.Now().UTC().Truncate(time.Microsecond)
-	stale := createOverdueTask(t, ctx, s, "stale", due)
+	generation := createOverdueTask(t, ctx, s, "generation", due)
+	deadline := createOverdueTask(t, ctx, s, "deadline", due)
 	valid := createOverdueTask(t, ctx, s, "valid", due)
-	// Simulate an index entry left behind by a previous task generation.
+	// Change one field per task. Both deadlines are due, so only the
+	// equality check can prevent promotion of the mismatched deadline.
 	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
-		declare $id as Utf8;
-		update tasks set generation_id = 1ul where id = $id
+		declare $generation as Utf8;
+		declare $deadline as Utf8;
+		declare $earlier as Timestamp;
+		update tasks set generation_id = generation_id + 1ul where id = $generation;
+		update tasks set available_at = $earlier where id = $deadline
 	`, db.AbsolutePath(config.GetStorageFolder())),
-		persistence.ValueParam("$id", persistence.UTF8Value(stale)))
+		persistence.ValueParam("$generation", persistence.UTF8Value(generation)),
+		persistence.ValueParam("$deadline", persistence.UTF8Value(deadline)),
+		persistence.ValueParam("$earlier", persistence.TimestampValue(due.Add(-time.Second))),
+	)
 	require.NoError(t, err)
 	res.Close()
 
-	const batchLimit = 2 // Include both rows regardless of their IDs.
+	const batchLimit = 3 // Include all rows regardless of their IDs.
 	batch, err := s.PromoteDelayedTasks(ctx, due, batchLimit)
 	require.NoError(t, err)
 	require.Len(t, batch, 1)
 	require.Equal(t, "valid", batch[0].TaskType)
 	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", valid)
-	state, err := s.GetTask(ctx, stale)
-	require.NoError(t, err)
-	require.Equal(t, TaskStatusReadyToRunDelayed, state.Status)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run_delayed", generation, deadline)
+	for _, id := range []string{generation, deadline} {
+		state, err := s.GetTask(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, TaskStatusReadyToRunDelayed, state.Status)
+	}
 }
