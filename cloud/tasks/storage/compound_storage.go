@@ -283,6 +283,30 @@ func (s *compoundStorage) ListTasksWithStatus(
 	return tasks, err
 }
 
+func (s *compoundStorage) GetDelayedTaskStats(
+	ctx context.Context,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	var stats DelayedTaskStats
+	err := s.visit(ctx, func(storage Storage) error {
+		part, err := storage.GetDelayedTaskStats(ctx, now)
+		if err != nil {
+			return err
+		}
+
+		stats.Total += part.Total
+		stats.Due += part.Due
+		stats.TotalOverdueSeconds += part.TotalOverdueSeconds
+		stats.MaxOverdueSeconds = max(stats.MaxOverdueSeconds, part.MaxOverdueSeconds)
+		return nil
+	})
+	if err != nil {
+		return DelayedTaskStats{}, err
+	}
+	return stats, nil
+}
+
 func (s *compoundStorage) ListHangingTasks(
 	ctx context.Context,
 	limit uint64,

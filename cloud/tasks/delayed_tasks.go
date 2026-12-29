@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/common"
 	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	"github.com/ydb-platform/nbs/cloud/tasks/metrics"
 	"github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
 
@@ -62,10 +63,11 @@ func startDelayedTasksPromotion(
 	ctx context.Context,
 	taskStorage storage.Storage,
 	config delayedTasksPromotionConfig,
+	registry metrics.Registry,
 ) {
 
 	for i := uint64(0); i < config.workersCount; i++ {
-		go promoteDelayedTasks(ctx, taskStorage, config)
+		go promoteDelayedTasks(ctx, taskStorage, config, registry)
 	}
 }
 
@@ -73,10 +75,17 @@ func promoteDelayedTasks(
 	ctx context.Context,
 	taskStorage storage.Storage,
 	config delayedTasksPromotionConfig,
+	registry metrics.Registry,
 ) {
 
 	for ctx.Err() == nil {
 		promotions, err := taskStorage.PromoteDelayedTasks(ctx, time.Now(), config.limit)
+		// One folder may have committed even if the other failed.
+		for _, promotion := range promotions {
+			registry.WithTags(map[string]string{"type": promotion.TaskType}).
+				DurationHistogram("promotionDelay", taskDelayBuckets).
+				RecordDuration(promotion.Delay)
+		}
 		if len(promotions) != 0 {
 			logging.Debug(ctx, "Promoted %v delayed tasks", len(promotions))
 		}

@@ -298,6 +298,23 @@ func (s *storageYDB) ListTasksWithStatus(
 	}
 }
 
+func (s *storageYDB) GetDelayedTaskStats(
+	ctx context.Context,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	var stats DelayedTaskStats
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			stats, err = s.getDelayedTaskStats(ctx, session, now)
+			return err
+		},
+	)
+	return stats, err
+}
+
 func (s *storageYDB) ListHangingTasks(
 	ctx context.Context,
 	limit uint64,

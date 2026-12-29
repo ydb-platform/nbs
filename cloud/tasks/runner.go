@@ -684,6 +684,10 @@ func lockAndExecuteTask(
 	runnerMetrics.OnExecutionStarted(execCtx)
 	logging.Info(ctx, "started execution of task %v", taskInfo)
 
+	// Use the lock result: the pinger may have already replaced execCtx.taskState.
+	if taskState.FirstRun && !taskState.ReceivedAt.IsZero() && !taskState.AvailableAt.IsZero() {
+		runnerMetrics.OnInitialRunStarted(taskState, time.Now())
+	}
 	runner.executeTask(runCtx, execCtx, task)
 
 	runnerMetrics.OnExecutionStopped()
@@ -1189,7 +1193,7 @@ func StartRunners(
 		return fmt.Errorf("could not parse heartbeat interval, reason: %w", err)
 	}
 
-	startDelayedTasksPromotion(ctx, taskStorage, promotionConfig)
+	startDelayedTasksPromotion(ctx, taskStorage, promotionConfig, runnerMetricsRegistry)
 	go startHeartbeats(
 		ctx,
 		heartbeatInterval,

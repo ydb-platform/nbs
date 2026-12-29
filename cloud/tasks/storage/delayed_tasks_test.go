@@ -96,8 +96,19 @@ func TestStorageYDBDelayedTasks(t *testing.T) {
 	require.True(t, state.AvailableAt.Equal(due))
 	require.Zero(t, state.FirstRunStartedAt)
 
-	_, err = s.LockTaskToRun(ctx, ready[0], due, "host", "runner")
+	locked, err := s.LockTaskToRun(ctx, ready[0], due, "host", "runner")
 	require.NoError(t, err)
+	require.True(t, locked.FirstRun)
+	require.True(t, locked.FirstRunStartedAt.Equal(due))
+
+	// A replacement runner after a crash must not report another first run.
+	s, err = NewStorage(config, empty.NewRegistry(), db)
+	require.NoError(t, err)
+	info := TaskInfo{ID: id, GenerationID: locked.GenerationID}
+	locked, err = s.LockTaskToRun(ctx, info, due.Add(time.Minute), "host", "other")
+	require.NoError(t, err)
+	require.False(t, locked.FirstRun)
+	require.True(t, locked.FirstRunStartedAt.Equal(due))
 	batch, err = s.PromoteDelayedTasks(ctx, task.AvailableAt, 1)
 	require.NoError(t, err)
 	require.Len(t, batch, 1)
@@ -183,9 +194,117 @@ func TestStorageYDBDelayedTaskTransitions(t *testing.T) {
 	cancelling, err := s.ListTasksReadyToCancel(ctx, 10, nil)
 	require.NoError(t, err)
 	require.Len(t, cancelling, 2)
+	locked, err := s.LockTaskToCancel(ctx, cancelling[0], cancelAt.Add(time.Minute), "host", "runner")
+	require.NoError(t, err)
+	require.False(t, locked.FirstRun)
+	require.Zero(t, locked.FirstRunStartedAt)
+	require.True(t, locked.CancelRequestedAt.Equal(cancelAt))
 	batch, err := s.PromoteDelayedTasks(ctx, due, 10)
 	require.NoError(t, err)
 	require.Empty(t, batch)
+}
+
+func TestStorageYDBDelayedTaskStats(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	legacy := "storage_ydb_test/" + t.Name() + "_legacy"
+	require.NoError(t, CreateYDBTables(ctx, &tasks_config.TasksConfig{StorageFolder: &legacy}, db, false))
+	config := &tasks_config.TasksConfig{LegacyStorageFolder: &legacy}
+	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	due := now.Add(time.Hour)
+	check := func(at time.Time, expected DelayedTaskStats) {
+		t.Helper()
+		stats, err := s.GetDelayedTaskStats(ctx, at)
+		require.NoError(t, err)
+		require.Equal(t, expected, stats)
+	}
+	create := func(folder string, at time.Time) string {
+		t.Helper()
+		id, err := s.CreateTask(ctx, TaskState{
+			IdempotencyKey: getIdempotencyKeyForTest(t),
+			TaskType:       "snapshot",
+			StorageFolder:  folder,
+			ZoneID:         "another-zone",
+			CreatedAt:      now,
+			ModifiedAt:     now,
+			AvailableAt:    at,
+		})
+		require.NoError(t, err)
+		return id
+	}
+	check(now, DelayedTaskStats{})
+	create(legacy, due.Add(-2*time.Second))
+	create(config.GetStorageFolder(), due.Add(-500*time.Millisecond))
+	create(config.GetStorageFolder(), due)
+	future := create(legacy, due.Add(time.Second))
+	check(now, DelayedTaskStats{Total: 4})
+	check(due, DelayedTaskStats{Total: 4, Due: 3, TotalOverdueSeconds: 2.5, MaxOverdueSeconds: 2})
+
+	_, err = s.PromoteDelayedTasks(ctx, due, 2)
+	require.NoError(t, err)
+	check(due, DelayedTaskStats{Total: 1})
+	_, err = s.MarkForCancellation(ctx, future, due)
+	require.NoError(t, err)
+	check(due, DelayedTaskStats{})
+}
+
+func TestStorageYDBDelayedTaskHanging(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	timeout := "1h"
+	config := &tasks_config.TasksConfig{HangingTaskTimeout: &timeout}
+	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+	require.NoError(t, err)
+
+	now := time.Now()
+	old := now.Add(-2 * time.Hour)
+	recent := now.Add(-time.Minute)
+	future := now.Add(time.Hour)
+	create := func(createdAt, availableAt time.Time) string {
+		t.Helper()
+		id, err := s.CreateTask(ctx, TaskState{
+			IdempotencyKey: getIdempotencyKeyForTest(t),
+			TaskType:       "snapshot",
+			CreatedAt:      createdAt,
+			ModifiedAt:     createdAt,
+			AvailableAt:    availableAt,
+		})
+		require.NoError(t, err)
+		return id
+	}
+	create(old, future)
+	create(old, recent)
+	create(recent, old)
+	overdue := create(old, old)
+	cancel := func(id string, at time.Time) string {
+		t.Helper()
+		_, err := s.MarkForCancellation(ctx, id, at)
+		require.NoError(t, err)
+		return id
+	}
+	ordinary := cancel(create(old, time.Time{}), recent)
+	cancel(create(old, old), recent)
+	cancel(create(old, future), recent)
+	earlyCancel := cancel(create(old, future), old)
+	afterRun := create(old, old)
+	_, err = s.LockTaskToRun(ctx, TaskInfo{ID: afterRun}, recent, "host", "runner")
+	require.NoError(t, err)
+	cancel(afterRun, now)
+
+	hanging, err := s.ListHangingTasks(ctx, 100)
+	require.NoError(t, err)
+	var ids []string
+	for _, task := range hanging {
+		ids = append(ids, task.ID)
+	}
+	require.ElementsMatch(t, []string{overdue, ordinary, earlyCancel, afterRun}, ids)
 }
 
 func TestCompoundStoragePromoteDelayedTasks(t *testing.T) {
@@ -223,6 +342,8 @@ func TestCompoundStoragePromoteDelayedTasks(t *testing.T) {
 
 	// The second folder fails after the first transaction has committed.
 	require.NoError(t, db.DropTable(ctx, config.GetStorageFolder(), "ready_to_run_delayed"))
+	_, err = s.GetDelayedTaskStats(ctx, due)
+	require.Error(t, err)
 	batch, err = s.PromoteDelayedTasks(ctx, due, 1)
 	require.Error(t, err)
 	require.Len(t, batch, 1)

@@ -13,7 +13,10 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-const totalHangingTaskCountGaugeName = "totalHangingTaskCount"
+const (
+	totalHangingTaskCountGaugeName = "totalHangingTaskCount"
+	delayedTaskStatsValidGaugeName = "delayedTaskStatsValid"
+)
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -46,6 +49,7 @@ func (c *collectListerMetricsTask) Run(
 		storage.TaskStatusToString(storage.TaskStatusReadyToCancel),
 		storage.TaskStatusToString(storage.TaskStatusCancelling),
 	}
+	c.registry.Gauge(delayedTaskStatsValidGaugeName).Set(0)
 	defer c.cleanupMetrics(taskStatuses)
 
 	ticker := time.NewTicker(c.metricsCollectionInterval)
@@ -70,6 +74,13 @@ func (c *collectListerMetricsTask) Run(
 				if err != nil {
 					return err
 				}
+			}
+
+			if err := c.collectDelayedTasksMetrics(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				logging.Warn(ctx, "Failed to collect delayed task metrics: %v", err)
 			}
 
 			err := c.collectHangingTasksMetrics(ctx)
@@ -128,6 +139,27 @@ func (c *collectListerMetricsTask) collectTasksMetrics(
 		subRegistry.Gauge(sensor).Set(float64(count))
 	}
 
+	return nil
+}
+
+func (c *collectListerMetricsTask) collectDelayedTasksMetrics(ctx context.Context) error {
+	valid := c.registry.Gauge(delayedTaskStatsValidGaugeName)
+	valid.Set(0)
+	stats, err := c.storage.GetDelayedTaskStats(ctx, time.Now())
+	if err != nil {
+		return err
+	}
+
+	var avgOverdueSeconds float64
+	if stats.Due > 0 {
+		avgOverdueSeconds = stats.TotalOverdueSeconds / float64(stats.Due)
+	}
+
+	c.registry.Gauge("delayedTasks").Set(float64(stats.Total))
+	c.registry.Gauge("delayedTasksDue").Set(float64(stats.Due))
+	c.registry.Gauge("delayedTaskMaxOverdueSeconds").Set(stats.MaxOverdueSeconds)
+	c.registry.Gauge("delayedTaskAvgOverdueSeconds").Set(avgOverdueSeconds)
+	valid.Set(1)
 	return nil
 }
 
@@ -199,6 +231,7 @@ func (c *collectListerMetricsTask) collectHangingTasksMetrics(
 }
 
 func (c *collectListerMetricsTask) cleanupMetrics(taskStatuses []string) {
+	c.registry.Gauge(delayedTaskStatsValidGaugeName).Set(0)
 	sensors := append(taskStatuses, totalHangingTaskCountGaugeName)
 
 	for _, taskType := range c.taskTypes {

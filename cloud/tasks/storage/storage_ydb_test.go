@@ -3024,6 +3024,8 @@ func TestStorageYDBLockTaskToRun(t *testing.T) {
 		GenerationID: 0,
 	}, createdAt.Add(taskDuration), "host", "runner_43")
 	require.NoError(t, err)
+	require.True(t, taskState.FirstRun)
+	require.True(t, taskState.FirstRunStartedAt.Equal(createdAt.Add(taskDuration)))
 	require.EqualValues(t, taskState.GenerationID, 1)
 	require.EqualValues(t, 0, taskState.StallingDuration)
 	metricsRegistry.AssertAllExpectations(t)

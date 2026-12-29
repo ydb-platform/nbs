@@ -174,6 +174,9 @@ type TaskState struct {
 	// (e.g., DeleteDisk, DeleteFilesystem)
 	NonCancellable bool
 
+	// Only set in the result of the first LockTaskToRun. Not persisted.
+	FirstRun bool
+
 	// Internal part of the state. Fully managed by DB and can't be overwritten
 	// by client.
 	// TODO: Should be extracted from TaskState.
@@ -217,6 +220,13 @@ type TaskInfo struct {
 type TaskPromotion struct {
 	TaskType string
 	Delay    time.Duration
+}
+
+type DelayedTaskStats struct {
+	Total               uint64
+	Due                 uint64
+	TotalOverdueSeconds float64
+	MaxOverdueSeconds   float64
 }
 
 type TaskSchedule struct {
@@ -304,6 +314,8 @@ type Storage interface {
 		ctx context.Context,
 		status string,
 	) ([]TaskInfo, error)
+
+	GetDelayedTaskStats(ctx context.Context, now time.Time) (DelayedTaskStats, error)
 
 	// Used for SRE tools.
 	ListHangingTasks(ctx context.Context, limit uint64) ([]TaskInfo, error)

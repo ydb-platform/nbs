@@ -1139,6 +1139,55 @@ func (s *storageYDB) listTasks(
 	return scanTaskInfosStream(ctx, res)
 }
 
+func (s *storageYDB) getDelayedTaskStats(
+	ctx context.Context,
+	session *persistence.Session,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $now as Timestamp;
+
+		$queue = (
+			select IF(available_at <= $now,
+				DateTime::ToMicroseconds($now - available_at) / 1000000.0
+			) as overdue_seconds
+			from ready_to_run_delayed
+		);
+
+		select
+			count(*) as total,
+			count(overdue_seconds) as due,
+			sum(overdue_seconds) as total_overdue_seconds,
+			max(overdue_seconds) as max_overdue_seconds
+		from $queue
+	`, s.tablesPath),
+		persistence.ValueParam("$now", persistence.TimestampValue(now)),
+	)
+	if err != nil {
+		return DelayedTaskStats{}, err
+	}
+	defer res.Close()
+
+	if !res.NextResultSet(ctx) || !res.NextRow() {
+		if err := res.Err(); err != nil {
+			return DelayedTaskStats{}, err
+		}
+		return DelayedTaskStats{}, errors.NewNonRetriableErrorf("missing delayed task stats")
+	}
+
+	var stats DelayedTaskStats
+	err = res.ScanNamed(
+		persistence.OptionalWithDefault("total", &stats.Total),
+		persistence.OptionalWithDefault("due", &stats.Due),
+		persistence.OptionalWithDefault("total_overdue_seconds", &stats.TotalOverdueSeconds),
+		persistence.OptionalWithDefault("max_overdue_seconds", &stats.MaxOverdueSeconds),
+	)
+	return stats, err
+}
+
 func (s *storageYDB) listHangingTasks(
 	ctx context.Context,
 	session *persistence.Session,
@@ -1161,6 +1210,8 @@ func (s *storageYDB) listHangingTasks(
 		declare $stalling_hanging_task_timeout as Interval;
 		declare $missed_estimates_until_task_is_hanging as Uint64;
 		declare $now as Timestamp;
+		declare $ready_to_cancel as Int64;
+		declare $cancelled as Int64;
 
 		$task_ids = (
 			select id from ready_to_run UNION ALL
@@ -1177,7 +1228,13 @@ func (s *storageYDB) listHangingTasks(
 			(tasks.id in $task_ids) and
 			(tasks.task_type not in $except_task_types) and
 			(
-				($now - tasks.created_at >= COALESCE(
+				($now - (case
+					when tasks.available_at is null then tasks.created_at
+					when tasks.status between $ready_to_cancel and $cancelled
+						and tasks.first_run_started_at is null
+					then COALESCE(tasks.cancel_requested_at, tasks.changed_state_at, tasks.created_at)
+					else MAX_OF(tasks.created_at, tasks.available_at)
+				end) >= COALESCE(
 					hanging_task_timeout_by_type.timeout,
 					$hanging_task_timeout
 				)) or
@@ -1217,6 +1274,11 @@ func (s *storageYDB) listHangingTasks(
 			"$missed_estimates_until_task_is_hanging",
 			persistence.Uint64Value(s.missedEstimatesUntilTaskIsHanging),
 		),
+		persistence.ValueParam(
+			"$ready_to_cancel",
+			persistence.Int64Value(int64(TaskStatusReadyToCancel)),
+		),
+		persistence.ValueParam("$cancelled", persistence.Int64Value(int64(TaskStatusCancelled))),
 		persistence.ValueParam("$now", persistence.TimestampValue(now)),
 	)
 	if err != nil {
@@ -1455,6 +1517,10 @@ func (s *storageYDB) lockTaskToExecute(
 	}
 
 	state.Status = newStatus
+	if newStatus == TaskStatusRunning && state.FirstRunStartedAt.IsZero() {
+		state.FirstRunStartedAt = at
+		state.FirstRun = true
+	}
 	state.GenerationID++
 	state.LastHost = hostname
 	state.LastRunner = runner
@@ -1867,6 +1933,7 @@ func (s *storageYDB) updateTaskTx(
 
 	state.ReceivedAt = lastState.ReceivedAt
 	state.AvailableAt = lastState.AvailableAt
+	state.FirstRun = false
 	state.FirstRunStartedAt = lastState.FirstRunStartedAt
 	state.CancelRequestedAt = lastState.CancelRequestedAt
 	state.ChangedStateAt = lastState.ChangedStateAt

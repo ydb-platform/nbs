@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	metrics_mocks "github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 	"github.com/ydb-platform/nbs/cloud/tasks/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks/storage/mocks"
@@ -43,6 +44,10 @@ type mockRunnerMetrics struct {
 
 func (m *mockRunnerMetrics) OnExecutionStarted(execCtx ExecutionContext) {
 	m.Called(execCtx)
+}
+
+func (m *mockRunnerMetrics) OnInitialRunStarted(state storage.TaskState, startedAt time.Time) {
+	m.Called(state, startedAt)
 }
 
 func (m *mockRunnerMetrics) OnExecutionStopped() {
@@ -561,6 +566,43 @@ func TestExecutionContextIsHanging(t *testing.T) {
 			require.Equal(t, testCase.isHanging, execCtx.IsHanging())
 		})
 	}
+}
+
+func TestExecutionContextDelayedTaskHanging(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour) // Exceeds the test context's 24h timeout.
+	recent := now.Add(-time.Hour)
+	state := storage.TaskState{CreatedAt: old, AvailableAt: old}
+	check := func(expected bool) {
+		t.Helper()
+		execCtx := newTestExecutionContext(NewTaskMock(), mocks.NewStorageMock(), state)
+		require.Equal(t, expected, execCtx.IsHanging())
+	}
+
+	state.Status = storage.TaskStatusReadyToRunDelayed
+	check(false)
+	state.Status = storage.TaskStatusReadyToRun
+	check(true)
+	state.AvailableAt = recent
+	check(false)
+	state.CreatedAt, state.AvailableAt = recent, old
+	check(false)
+
+	state.CreatedAt = old
+	state.Status = storage.TaskStatusCancelling
+	check(true) // Both cancellation timestamps are missing.
+	state.ChangedStateAt = recent
+	check(false)
+	state.CancelRequestedAt = old
+	check(true)
+	state.CancelRequestedAt = recent
+	state.ChangedStateAt = old
+	check(false)
+	state.FirstRunStartedAt = recent
+	check(true) // Cancellation after a run keeps the time spent waiting for a runner.
+	state.FirstRunStartedAt = time.Time{}
+	state.AvailableAt = time.Time{}
+	check(true) // Ordinary tasks always use CreatedAt.
 }
 
 func TestExecutionContextFinish(t *testing.T) {
@@ -1600,6 +1642,92 @@ func TestTaskPingerAccumulatesInflightDuration(t *testing.T) {
 	// since code provided in On().Run() argument is executed in the order On() functions were called.
 	// https://github.com/stretchr/testify/blob/a53be35c3b0cfcd5189cffcfd75df60ea581104c/mock/mock.go#L531
 	mock.AssertExpectationsForObjects(t, task, taskStorage, onError)
+}
+
+func TestInitialRunDelayMetrics(t *testing.T) {
+	registry := metrics_mocks.NewRegistryMock()
+	tags := map[string]string{"type": "snapshot"}
+	received := time.Now()
+	const planned = time.Minute
+	const queued = 5 * time.Second
+	for name, delay := range map[string]time.Duration{
+		"initialRun/plannedDelay": planned,
+		"initialRun/queueDelay":   queued,
+		"initialRun/actualDelay":  planned + queued,
+	} {
+		registry.GetDurationHistogram(name, tags, taskDelayBuckets).
+			On("RecordDuration", delay).Once()
+	}
+	metrics := newRunnerMetrics(newContext(), registry, nil)
+	metrics.OnInitialRunStarted(storage.TaskState{
+		TaskType:    "snapshot",
+		ReceivedAt:  received,
+		AvailableAt: received.Add(planned),
+	}, received.Add(planned+queued))
+	registry.AssertAllExpectations(t)
+}
+
+func TestInitialRunMetricsAfterPing(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name        string
+		firstRun    bool
+		receivedAt  time.Time
+		availableAt time.Time
+		report      bool
+	}{
+		{"initial", true, now.Add(-time.Minute), now, true},
+		{"retry", false, now.Add(-time.Minute), now, false},
+		{"ordinary", true, time.Time{}, time.Time{}, false},
+		{"missing receipt", true, time.Time{}, now, false},
+		{"missing deadline", true, now, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(newContext(), 5*time.Second)
+			defer cancel()
+			taskStorage := mocks.NewStorageMock()
+			registry := NewRegistry()
+			runner := &mockRunner{}
+			metrics := &mockRunnerMetrics{}
+			task := NewTaskMock()
+			require.NoError(t, registry.RegisterForExecution("snapshot", func() Task { return task }))
+			info := storage.TaskInfo{ID: taskID, TaskType: "snapshot"}
+			state := storage.TaskState{
+				ID: taskID, TaskType: info.TaskType, Status: storage.TaskStatusRunning,
+				CreatedAt: now, ModifiedAt: now, FirstRunStartedAt: now,
+				FirstRun: tc.firstRun, ReceivedAt: tc.receivedAt, AvailableAt: tc.availableAt,
+			}
+			runner.On("lockTask", ctx, info).Return(state, nil)
+			task.On("Load", state.Request, state.State).Return(nil)
+
+			pinged := make(chan struct{})
+			updated := state
+			updated.FirstRun = false
+			taskStorage.On("UpdateTask", mock.Anything, mock.Anything).
+				Run(func(mock.Arguments) { close(pinged) }).Return(updated, nil).Once()
+			metrics.On("OnExecutionStarted", mock.Anything).Run(func(args mock.Arguments) {
+				select {
+				case <-pinged:
+					// Acquire the same mutex to wait for the pinger to install updated.
+					require.Equal(t, taskID, args.Get(0).(ExecutionContext).GetTaskID())
+				case <-ctx.Done():
+					t.Fatal("first ping did not complete")
+				}
+			})
+			if tc.report {
+				metrics.On("OnInitialRunStarted", state, mock.Anything).Once()
+			}
+			runner.On("executeTask", mock.Anything, mock.Anything, task)
+			metrics.On("OnExecutionStopped")
+
+			err := lockAndExecuteTask(
+				ctx, taskStorage, registry, metrics, time.Hour, time.Minute,
+				runner, info, time.Hour, time.Hour, time.Hour, 1, nil, nil, 0,
+			)
+			require.NoError(t, err)
+			mock.AssertExpectationsForObjects(t, taskStorage, runner, metrics, task)
+		})
+	}
 }
 
 func TestTryExecutingTask(t *testing.T) {
