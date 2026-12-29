@@ -112,7 +112,6 @@ public:
 private:
     void LockTablet(const TActorContext& ctx);
     void UnlockTablet(const TActorContext& ctx);
-    void SendUnlockTabletRequest(const TActorContext& ctx);
 
     void DescribeVolume(const TActorContext& ctx);
 
@@ -420,7 +419,9 @@ void TStartVolumeActor::UnlockTablet(const TActorContext& ctx)
 {
     Y_ABORT_UNLESS(VolumeTabletLocked);
 
-    if (PendingRequest == EPendingRequest::UNLOCK) {
+    if (PendingRequest == EPendingRequest::UNLOCK ||
+        GentleReleaseState != EGentleReleaseState::None)
+    {
         LOG_TRACE(
             ctx,
             TBlockStoreComponents::SERVICE,
@@ -428,17 +429,18 @@ void TStartVolumeActor::UnlockTablet(const TActorContext& ctx)
             LogTitle.GetWithTime().c_str());
         return;
     }
-    PendingRequest = EPendingRequest::UNLOCK;
-    SendUnlockTabletRequest(ctx);
-}
 
-void TStartVolumeActor::SendUnlockTabletRequest(const TActorContext& ctx)
-{
     LOG_INFO(
         ctx,
         TBlockStoreComponents::SERVICE,
         "%s Releasing tablet lock",
         LogTitle.GetWithTime().c_str());
+
+    if (Stopping) {
+        PendingRequest = EPendingRequest::UNLOCK;
+    } else {
+        GentleReleaseState = EGentleReleaseState::InProgress;
+    }
 
     NCloud::Send<TEvHiveProxy::TEvUnlockTabletRequest>(
         ctx,
@@ -471,11 +473,15 @@ void TStartVolumeActor::HandleUnlockTabletResponse(
         }
         GentleReleaseState = EGentleReleaseState::Released;
     }
+
     VolumeTabletLocked = false;
 
     if (Stopping) {
         ContinueShutdown(ctx);
-    } else if (!VolumeSysActor) {
+    } else if (
+        !VolumeSysActor && GentleReleaseState == EGentleReleaseState::Released)
+    {
+        // Start shutdown process if tablet was dead during gentle release
         StartShutdown(ctx);
     }
 }
@@ -885,17 +891,16 @@ void TStartVolumeActor::HandleReleaseVolumeToHiveRequest(
     const TEvServicePrivate::TEvReleaseVolumeToHiveRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ev);
-    if (Stopping || GentleReleaseState != EGentleReleaseState::None) {
-        LOG_TRACE(
-            ctx,
-            TBlockStoreComponents::SERVICE,
-            "%s Tablet is already releasing or stopping",
-            LogTitle.GetWithTime().c_str());
+    if (Stopping || GentleReleaseState != EGentleReleaseState::None ||
+        !VolumeTabletLocked)
+    {
+        auto error = MakeError(E_ARGUMENT, "Unlock without a matching Lock");
+        auto response =
+            std::make_unique<TEvHiveProxy::TEvUnlockTabletResponse>(error);
+        NCloud::Reply(ctx, *ev, std::move(response));
         return;
     }
-    GentleReleaseState = EGentleReleaseState::InProgress;
-    SendUnlockTabletRequest(ctx);
+    UnlockTablet(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -934,11 +939,6 @@ void TStartVolumeActor::ContinueShutdown(const TActorContext& ctx)
     // perform steps to shutdown
     if (VolumeSysActor) {
         StopTablet(ctx);
-        return;
-    }
-
-    if (GentleReleaseState == EGentleReleaseState::InProgress) {
-        // wait releasing to hive, then stop tablet properly
         return;
     }
 

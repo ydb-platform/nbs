@@ -16,7 +16,6 @@
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 
-#include <contrib/ydb/core/testlib/actors/block_events.h>
 #include <contrib/ydb/core/mind/local.h>
 #include <contrib/ydb/core/testlib/actors/block_events.h>
 
