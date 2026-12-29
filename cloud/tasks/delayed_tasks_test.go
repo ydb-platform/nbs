@@ -106,32 +106,52 @@ func TestDelayedTaskMetricsRecovery(t *testing.T) {
 	stats := storage.DelayedTaskStats{
 		Total: 4, Due: 3, TotalOverdueSeconds: 6, MaxOverdueSeconds: 5,
 	}
-	taskStorage.On("ListTasksWithStatus", ctx, mock.Anything).Return(nil, nil).Times(3 * 4)
-	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).Return(stats, nil).Once()
-	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).
-		Return(storage.DelayedTaskStats{}, errors.New("read failed")).Once()
-	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).
-		Return(storage.DelayedTaskStats{}, nil).Once()
-	taskStorage.On("ListHangingTasks", ctx, ^uint64(0)).Return(nil, nil).Twice()
-	stop := errors.New("stop collector")
-	taskStorage.On("ListHangingTasks", ctx, ^uint64(0)).Return(nil, stop).Once()
-
-	var validity []float64
-	registry.GetGauge("delayedTaskStatsValid", nil).On("Set", mock.Anything).
-		Run(func(args mock.Arguments) { validity = append(validity, args.Get(0).(float64)) })
-	for name, value := range map[string]float64{
-		"delayedTasks":                 4,
-		"delayedTasksDue":              3,
-		"delayedTaskMaxOverdueSeconds": 5,
-		"delayedTaskAvgOverdueSeconds": 2,
-	} {
-		gauge := registry.GetGauge(name, nil)
-		gauge.On("Set", value).Once()
-		gauge.On("Set", 0.0).Once()
+	type gauges struct {
+		total, due, maxAge, avgAge, valid float64
 	}
+	// Simulate a previous collector leaving a valid reading behind.
+	current := gauges{valid: 1}
+	for name, value := range map[string]*float64{
+		"delayedTasks":                 &current.total,
+		"delayedTasksDue":              &current.due,
+		"delayedTaskMaxOverdueSeconds": &current.maxAge,
+		"delayedTaskAvgOverdueSeconds": &current.avgAge,
+		"delayedTaskStatsValid":        &current.valid,
+	} {
+		target := value
+		registry.GetGauge(name, nil).On("Set", mock.Anything).
+			Run(func(args mock.Arguments) { *target = args.Get(0).(float64) })
+	}
+	var readings []gauges
+	taskStorage.On("ListTasksWithStatus", ctx, mock.Anything).Run(func(mock.Arguments) {
+		if len(readings) == 0 {
+			require.Zero(t, current.valid, "collector must clear validity at startup")
+		}
+	}).Return(nil, nil).Times(3 * 4)
+	checkInvalid := func(mock.Arguments) {
+		require.Zero(t, current.valid, "validity must be cleared before querying YDB")
+	}
+	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).Run(checkInvalid).
+		Return(stats, nil).Once()
+	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).Run(checkInvalid).
+		Return(storage.DelayedTaskStats{}, errors.New("read failed")).Once()
+	taskStorage.On("GetDelayedTaskStats", ctx, mock.Anything).Run(checkInvalid).
+		Return(storage.DelayedTaskStats{}, nil).Once()
+
+	// Observe the gauges at the end of each poll, before the next one
+	// can overwrite a bad reading. An unsuccessful read only clears validity.
+	record := func(mock.Arguments) { readings = append(readings, current) }
+	taskStorage.On("ListHangingTasks", ctx, ^uint64(0)).Run(record).Return(nil, nil).Twice()
+	stop := errors.New("stop collector")
+	taskStorage.On("ListHangingTasks", ctx, ^uint64(0)).Run(record).Return(nil, stop).Once()
+
 	require.ErrorIs(t, collector.Run(ctx, nil), stop)
-	// Startup, successful poll, failed poll, successful poll, cleanup.
-	require.Equal(t, []float64{0, 0, 1, 0, 0, 1, 0}, validity)
+	// Six seconds of overdue time divided among three due tasks.
+	populated := gauges{total: 4, due: 3, maxAge: 5, avgAge: 2, valid: 1}
+	failed := populated
+	failed.valid = 0
+	require.Equal(t, []gauges{populated, failed, {valid: 1}}, readings)
+	require.Zero(t, current.valid)
 	taskStorage.AssertExpectations(t)
 	registry.AssertAllExpectations(t)
 }

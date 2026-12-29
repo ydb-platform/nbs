@@ -209,7 +209,9 @@ func TestSchedulerScheduleTaskAt(t *testing.T) {
 
 	// ReceivedAt keeps its sub-microsecond precision. Rounding NotBefore
 	// up to YDB's microsecond precision can cross a second boundary.
-	receivedAt := time.Unix(1, 123)
+	base := time.Now().Truncate(time.Second)
+	receivedAt := base.Add(time.Nanosecond)
+	deadline := base.Add(time.Hour)
 	for _, fraction := range []time.Duration{
 		0,
 		time.Nanosecond,
@@ -219,10 +221,11 @@ func TestSchedulerScheduleTaskAt(t *testing.T) {
 	} {
 		timing := TaskScheduleTiming{
 			ReceivedAt: receivedAt,
-			NotBefore:  time.Unix(2, 0).Add(fraction),
+			NotBefore:  deadline.Add(fraction),
 		}
 		storage.On("CreateTask", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 			state := args.Get(1).(tasks_storage.TaskState)
+			require.Equal(t, "task", state.TaskType)
 			require.Equal(t, "key", state.IdempotencyKey)
 			require.Equal(t, data, state.Request)
 			require.Equal(t, tasks_storage.TaskStatusReadyToRun, state.Status)

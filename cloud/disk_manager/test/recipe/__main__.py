@@ -384,6 +384,7 @@ def start(argv):
     disk_managers = []
 
     controlplane_disk_manager_count = 2 if args.multiple_disk_managers else 1
+    controlplane_ports = []
     controlplane_mon_ports = []
     for _ in range(0, controlplane_disk_manager_count):
         idx = len(disk_managers)
@@ -425,8 +426,13 @@ def start(argv):
         append_recipe_err_files(
             ERR_LOG_FILE_NAMES_FILE, disk_manager.disk_manager.stderr_file_name
         )
+        controlplane_ports.append(disk_manager.port)
         controlplane_mon_ports.append(disk_manager.monitoring_port)
 
+    set_env(
+        "DISK_MANAGER_RECIPE_DISK_MANAGER_PORTS",
+        ",".join(map(str, controlplane_ports)),
+    )
     set_env(
         "DISK_MANAGER_RECIPE_DISK_MANAGER_MON_PORT",
         ",".join(map(str, controlplane_mon_ports)),

@@ -30,7 +30,7 @@ func testCreateSnapshotFromDiskWithZoneID(
 	diskBlockSize uint32,
 	diskSize uint64,
 	zoneID string,
-) {
+) string {
 
 	ctx := testcommon.NewContext()
 
@@ -79,6 +79,7 @@ func testCreateSnapshotFromDiskWithZoneID(
 	require.NoError(t, err)
 	require.NotEmpty(t, operation)
 
+	snapshotTaskID := operation.Id
 	response := disk_manager.CreateSnapshotResponse{}
 	err = internal_client.WaitResponse(ctx, client, operation.Id, &response)
 	require.NoError(t, err)
@@ -108,16 +109,25 @@ func testCreateSnapshotFromDiskWithZoneID(
 	require.NoError(t, err)
 
 	testcommon.CheckConsistency(t, ctx)
+	return snapshotTaskID
 }
 
 func TestSnapshotServiceCreateSnapshotFromDisk(t *testing.T) {
-	testCreateSnapshotFromDiskWithZoneID(
+	taskID := testCreateSnapshotFromDiskWithZoneID(
 		t,
 		disk_manager.DiskKind_DISK_KIND_SSD,
 		4096,         // diskBlockSize
 		32*1024*4096, // diskSize
 		defaultZoneID,
 	)
+
+	// The existing recipe explicitly disables staggering. Completion alone
+	// would also pass if the task had been delayed for a short time.
+	ctx := testcommon.NewContext()
+	state, err := testcommon.NewTaskStorage(t, ctx).GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.Zero(t, state.ReceivedAt)
+	require.Zero(t, state.AvailableAt)
 }
 
 func TestSnapshotServiceCreateSnapshotFromDiskInZoneWithCells(t *testing.T) {

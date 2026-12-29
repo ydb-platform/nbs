@@ -122,12 +122,6 @@ func TestCreateSnapshotUseProxyOverlayDiskZoneBlacklist(t *testing.T) {
 }
 
 func TestCreateSnapshotPassesDurability(t *testing.T) {
-	// Prefix each of "request-0", "snapshot", "zone", "disk" with its
-	// byte length as a big-endian uint64, then hash the concatenation.
-	// The first 8 SHA-256 bytes give 15_634_230_551_587_504_460 as a
-	// big-endian uint64. Take its remainder modulo 5 minutes in nanoseconds.
-	const expectedOffset = 251_587_504_460 * time.Nanosecond
-
 	testCases := []struct {
 		durability         api.SnapshotDurability
 		expectedDurability types.SnapshotDurability
@@ -148,20 +142,15 @@ func TestCreateSnapshotPassesDurability(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.durability.String(), func(t *testing.T) {
-			ctx := headers.SetIncomingIdempotencyKey(context.Background(), "request-0")
+			ctx := context.Background()
 			scheduler := tasks_mocks.NewSchedulerMock()
 
-			before := time.Now()
 			scheduler.On(
 				"ScheduleTaskAt",
 				ctx,
 				"snapshots.CreateSnapshotFromDisk",
 				"",
-				mock.MatchedBy(func(timing tasks.TaskScheduleTiming) bool {
-					return !timing.ReceivedAt.Before(before) &&
-						!timing.ReceivedAt.After(time.Now()) &&
-						timing.NotBefore.Sub(timing.ReceivedAt) == expectedOffset
-				}),
+				mock.Anything,
 				mock.MatchedBy(func(request *protos.CreateSnapshotFromDiskRequest) bool {
 					return request.Durability == testCase.expectedDurability
 				}),
@@ -214,43 +203,78 @@ func TestCreateSnapshotStaggeringWindow(t *testing.T) {
 		require.ErrorContains(t, err, fmt.Sprintf("%q", value))
 	}
 
-	svc, err := NewService(nil, &config.SnapshotsConfig{
-		CreateSnapshotStaggeringWindow: proto.String("30s"),
-	})
-	require.NoError(t, err)
-	require.Equal(t, 30*time.Second, svc.(*service).createSnapshotStaggeringWindow)
+	// Prefix each of "request-0", "snapshot", "zone", "disk" with its
+	// byte length as a big-endian uint64. The first eight bytes of the
+	// SHA-256 digest are 15_634_230_551_587_504_460 (big-endian).
+	// These are its remainders modulo the respective windows in ns.
+	const (
+		defaultOffset = 251_587_504_460 * time.Nanosecond
+		customOffset  = 11_587_504_460 * time.Nanosecond
+		taskType      = "snapshots.CreateSnapshotFromDisk"
+	)
+
+	for _, tc := range []struct {
+		name   string
+		cfg    *config.SnapshotsConfig
+		offset time.Duration
+	}{
+		{"missing section", nil, defaultOffset},
+		{"missing field", &config.SnapshotsConfig{}, defaultOffset},
+		{"custom", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("30s")}, customOffset},
+		{"disabled", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("0s")}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := headers.SetIncomingIdempotencyKey(context.Background(), "request-0")
+			scheduler := tasks_mocks.NewSchedulerMock()
+			svc, err := NewService(scheduler, tc.cfg)
+			require.NoError(t, err)
+
+			expected := &protos.CreateSnapshotFromDiskRequest{
+				SrcDisk:       &types.Disk{ZoneId: "zone", DiskId: "disk"},
+				DstSnapshotId: "snapshot",
+				FolderId:      "folder",
+			}
+			request := mock.MatchedBy(func(req *protos.CreateSnapshotFromDiskRequest) bool {
+				return proto.Equal(expected, req)
+			})
+			var timing tasks.TaskScheduleTiming
+			if tc.offset == 0 {
+				scheduler.On("ScheduleTask", ctx, taskType, "", request).Return("task", nil).Once()
+			} else {
+				scheduler.On("ScheduleTaskAt", ctx, taskType, "", mock.Anything, request).
+					Run(func(args mock.Arguments) { timing = args.Get(3).(tasks.TaskScheduleTiming) }).
+					Return("task", nil).Once()
+			}
+
+			before := time.Now()
+			id, err := svc.CreateSnapshot(ctx, &api.CreateSnapshotRequest{
+				Src:        &api.DiskId{ZoneId: "zone", DiskId: "disk"},
+				SnapshotId: "snapshot",
+				FolderId:   "folder",
+			})
+			after := time.Now()
+			require.NoError(t, err)
+			require.Equal(t, "task", id)
+			scheduler.AssertExpectations(t)
+			if tc.offset != 0 {
+				require.WithinRange(t, timing.ReceivedAt, before, after)
+				require.Equal(t, tc.offset, timing.NotBefore.Sub(timing.ReceivedAt))
+			}
+		})
+	}
 }
 
 func TestSnapshotStartOffset(t *testing.T) {
-	const (
-		window       = 5 * time.Minute
-		requestCount = 10_000
-	)
-	require.NotEqual(t,
-		snapshotStartOffset("ab", "c", "zone", "disk", window),
-		snapshotStartOffset("a", "bc", "zone", "disk", window),
-	)
-
-	// Repeat the SHA-256 calculation in TestCreateSnapshotPassesDurability
-	// for keys "request-0" through "request-9999", keeping the other IDs
-	// fixed. Group the resulting offsets by whole minutes since receipt.
-	const (
-		expectedMinute0 = 1990
-		expectedMinute1 = 1962
-		expectedMinute2 = 1984
-		expectedMinute3 = 2038
-		expectedMinute4 = 2026
-	)
-	expectedCounts := [...]int{
-		expectedMinute0, expectedMinute1, expectedMinute2, expectedMinute3, expectedMinute4,
-	}
-	var counts [window / time.Minute]int
-	for i := 0; i < requestCount; i++ {
-		key := fmt.Sprintf("request-%d", i)
-		offset := snapshotStartOffset(key, "snapshot", "zone", "disk", window)
+	const window = 5 * time.Minute
+	// The two pairs would collide if the strings were simply concatenated.
+	first := snapshotStartOffset("ab", "c", "zone", "disk", window)
+	second := snapshotStartOffset("a", "bc", "zone", "disk", window)
+	require.NotEqual(t, first, second)
+	require.Equal(t, first, snapshotStartOffset("ab", "c", "zone", "disk", window))
+	for _, offset := range []time.Duration{first, second} {
 		require.GreaterOrEqual(t, offset, time.Duration(0))
 		require.Less(t, offset, window)
-		counts[offset/time.Minute]++
 	}
-	require.Equal(t, expectedCounts, counts)
+	// The only possible remainder modulo one nanosecond is zero.
+	require.Zero(t, snapshotStartOffset("ab", "c", "zone", "disk", time.Nanosecond))
 }

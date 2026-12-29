@@ -9,8 +9,61 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/tasks/common"
 	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/metrics/empty"
+	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
+	grpc_codes "google.golang.org/grpc/codes"
 )
+
+func requireStoredIDs(
+	t *testing.T,
+	ctx context.Context,
+	db *persistence.YDBClient,
+	config *tasks_config.TasksConfig,
+	query string,
+	ids ...string,
+) {
+	t.Helper()
+	res, err := db.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		%v
+	`, db.AbsolutePath(config.GetStorageFolder()), query))
+	require.NoError(t, err)
+	defer res.Close()
+	actual, err := scanTaskIDsStream(ctx, res)
+	require.NoError(t, err)
+	require.ElementsMatch(t, ids, actual)
+}
+
+func TestTaskStatus(t *testing.T) {
+	// The numeric codes are part of the persisted YDB format.
+	for _, tc := range []struct {
+		status                                                TaskStatus
+		code                                                  uint32
+		name                                                  string
+		result, ended, cancelRequested, cancellingOrCancelled bool
+	}{
+		{TaskStatusReadyToRun, 0, "ready_to_run", false, false, false, false},
+		{TaskStatusWaitingToRun, 1, "waiting_to_run", false, false, false, false},
+		{TaskStatusRunning, 2, "running", false, false, false, false},
+		{TaskStatusFinished, 3, "finished", true, true, false, false},
+		{TaskStatusReadyToCancel, 4, "ready_to_cancel", true, false, true, true},
+		{TaskStatusWaitingToCancel, 5, "waiting_to_cancel", true, false, true, true},
+		{TaskStatusCancelling, 6, "cancelling", true, false, true, true},
+		{TaskStatusCancelled, 7, "cancelled", true, true, false, true},
+		{TaskStatusReadyToRunDelayed, 8, "ready_to_run_delayed", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.code, uint32(tc.status))
+			require.Equal(t, tc.name, TaskStatusToString(tc.status))
+			require.Equal(t, tc.result, HasResult(tc.status))
+			require.Equal(t, tc.ended, IsEnded(tc.status))
+			require.Equal(t, tc.cancelRequested, IsCancellationRequested(tc.status))
+			require.Equal(t, tc.cancellingOrCancelled, IsCancellingOrCancelled(tc.status))
+		})
+	}
+}
 
 func TestReadyToRunStatus(t *testing.T) {
 	now := time.Now()
@@ -68,8 +121,16 @@ func TestStorageYDBDelayedTasks(t *testing.T) {
 	require.Zero(t, state.FirstRunStartedAt)
 	require.Zero(t, state.CancelRequestedAt)
 
-	_, err = s.LockTaskToRun(ctx, TaskInfo{ID: id}, due, "host", "runner")
-	require.Error(t, err)
+	requireStoredIDs(t, ctx, db, config, `
+		select d.id as id from ready_to_run_delayed as d
+		join tasks as t on t.id = d.id where d.available_at = t.available_at
+	`, id)
+
+	// Even at the deadline a runner must wait for promotion.
+	delayed := TaskInfo{ID: id, GenerationID: state.GenerationID}
+	_, err = s.LockTaskToRun(ctx, delayed, due, "host", "runner")
+	require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
+	require.ErrorContains(t, err, fmt.Sprintf("invalid status %v", TaskStatusReadyToRunDelayed))
 	batch, err := s.PromoteDelayedTasks(ctx, due.Add(-time.Microsecond), 10)
 	require.NoError(t, err)
 	require.Empty(t, batch)
@@ -96,10 +157,20 @@ func TestStorageYDBDelayedTasks(t *testing.T) {
 	require.True(t, state.AvailableAt.Equal(due))
 	require.Zero(t, state.FirstRunStartedAt)
 
-	locked, err := s.LockTaskToRun(ctx, ready[0], due, "host", "runner")
+	firstLock := due.Add(time.Second)
+	locked, err := s.LockTaskToRun(ctx, ready[0], firstLock, "host", "runner")
 	require.NoError(t, err)
 	require.True(t, locked.FirstRun)
-	require.True(t, locked.FirstRunStartedAt.Equal(due))
+	require.True(t, locked.FirstRunStartedAt.Equal(firstLock))
+
+	// An update from a runner with missing or stale fields cannot move the deadline.
+	locked.ReceivedAt = time.Time{}
+	locked.AvailableAt = task.AvailableAt
+	locked.FirstRunStartedAt = time.Time{}
+	locked.CancelRequestedAt = firstLock
+	locked, err = s.UpdateTask(ctx, locked)
+	require.NoError(t, err)
+	require.False(t, locked.FirstRun)
 
 	// A replacement runner after a crash must not report another first run.
 	s, err = NewStorage(config, empty.NewRegistry(), db)
@@ -108,7 +179,21 @@ func TestStorageYDBDelayedTasks(t *testing.T) {
 	locked, err = s.LockTaskToRun(ctx, info, due.Add(time.Minute), "host", "other")
 	require.NoError(t, err)
 	require.False(t, locked.FirstRun)
-	require.True(t, locked.FirstRunStartedAt.Equal(due))
+	require.True(t, locked.FirstRunStartedAt.Equal(firstLock))
+	require.True(t, locked.ReceivedAt.Equal(receivedAt))
+	require.True(t, locked.AvailableAt.Equal(due))
+	require.Zero(t, locked.CancelRequestedAt)
+
+	// Promotion and locking used a simulated future clock. Resume uses wall
+	// time, so only FirstRunStartedAt prevents a second delay here.
+	require.NoError(t, s.PauseTask(ctx, id))
+	require.NoError(t, s.ResumeTask(ctx, id))
+	state, err = s.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusReadyToRun, state.Status)
+	require.True(t, state.AvailableAt.Equal(due))
+	require.True(t, state.FirstRunStartedAt.Equal(firstLock))
+
 	batch, err = s.PromoteDelayedTasks(ctx, task.AvailableAt, 1)
 	require.NoError(t, err)
 	require.Len(t, batch, 1)
@@ -137,13 +222,13 @@ func TestStorageYDBDelayedTaskTransitions(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(time.Hour)
-	create := func(dependencies ...string) string {
+	create := func(at time.Time, dependencies ...string) string {
 		id, err := s.CreateTask(ctx, TaskState{
 			IdempotencyKey: getIdempotencyKeyForTest(t),
 			TaskType:       "snapshot",
 			CreatedAt:      now,
 			ModifiedAt:     now,
-			AvailableAt:    due,
+			AvailableAt:    at,
 			Dependencies:   common.NewStringSet(dependencies...),
 		})
 		require.NoError(t, err)
@@ -151,26 +236,30 @@ func TestStorageYDBDelayedTaskTransitions(t *testing.T) {
 	}
 	checkQueue := func(ids ...string) {
 		t.Helper()
-		res, err := db.ExecuteRO(ctx, fmt.Sprintf(`
-			--!syntax_v1
-			pragma TablePathPrefix = "%v";
-			select id from ready_to_run_delayed
-		`, db.AbsolutePath(config.GetStorageFolder())))
-		require.NoError(t, err)
-		defer res.Close()
-		actual, err := scanTaskIDsStream(ctx, res)
-		require.NoError(t, err)
-		require.ElementsMatch(t, ids, actual)
+		requireStoredIDs(t, ctx, db, config, "select id from ready_to_run_delayed", ids...)
 	}
 
-	dependency := create()
-	id := create(dependency)
-	other := create()
+	dependency := create(due)
+	id := create(due, dependency)
+	alreadyDue := create(now, dependency)
+	other := create(due)
 	checkQueue(dependency, other)
 	state, err := s.GetTask(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, TaskStatusWaitingToRun, state.Status)
+	require.ElementsMatch(t, []string{dependency}, state.Dependencies.List())
+	state, err = s.GetTask(ctx, dependency)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{id, alreadyDue}, state.dependants.List())
 	require.NoError(t, s.ForceFinishTask(ctx, dependency))
+	state, err = s.GetTask(ctx, dependency)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusFinished, state.Status)
+	requireStoredIDs(t, ctx, db, config, "select id from ended", dependency)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", alreadyDue)
+	require.NoError(t, s.PauseTask(ctx, alreadyDue))
+	require.NoError(t, s.ResumeTask(ctx, alreadyDue))
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", alreadyDue)
 	checkQueue(id, other)
 	require.NoError(t, s.PauseTask(ctx, id))
 	checkQueue(other)
@@ -202,6 +291,30 @@ func TestStorageYDBDelayedTaskTransitions(t *testing.T) {
 	batch, err := s.PromoteDelayedTasks(ctx, due, 10)
 	require.NoError(t, err)
 	require.Empty(t, batch)
+
+	// A permanent execution error requests cancellation via UpdateTask.
+	ready, err := s.ListTasksReadyToRun(ctx, 1, nil)
+	require.NoError(t, err)
+	require.Len(t, ready, 1)
+	running, err := s.LockTaskToRun(ctx, ready[0], now, "host", "runner")
+	require.NoError(t, err)
+	running.Status = TaskStatusReadyToCancel
+	running.ErrorCode = grpc_codes.Internal
+	running.ModifiedAt = cancelAt
+	_, err = s.UpdateTask(ctx, running)
+	require.NoError(t, err)
+	state, err = s.GetTask(ctx, alreadyDue)
+	require.NoError(t, err)
+	require.True(t, state.CancelRequestedAt.Equal(cancelAt))
+	info := TaskInfo{ID: alreadyDue, GenerationID: state.GenerationID}
+	cleanup, err := s.LockTaskToCancel(ctx, info, cancelAt.Add(time.Second), "host", "runner")
+	require.NoError(t, err)
+	cleanup.CancelRequestedAt = time.Time{}
+	_, err = s.UpdateTask(ctx, cleanup)
+	require.NoError(t, err)
+	state, err = s.GetTask(ctx, alreadyDue)
+	require.NoError(t, err)
+	require.True(t, state.CancelRequestedAt.Equal(cancelAt))
 }
 
 func TestStorageYDBDelayedTaskStats(t *testing.T) {
@@ -263,11 +376,11 @@ func TestStorageYDBDelayedTaskHanging(t *testing.T) {
 	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
 	require.NoError(t, err)
 
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	old := now.Add(-2 * time.Hour)
 	recent := now.Add(-time.Minute)
 	future := now.Add(time.Hour)
-	create := func(createdAt, availableAt time.Time) string {
+	create := func(createdAt, availableAt time.Time, dependencies ...string) string {
 		t.Helper()
 		id, err := s.CreateTask(ctx, TaskState{
 			IdempotencyKey: getIdempotencyKeyForTest(t),
@@ -275,6 +388,7 @@ func TestStorageYDBDelayedTaskHanging(t *testing.T) {
 			CreatedAt:      createdAt,
 			ModifiedAt:     createdAt,
 			AvailableAt:    availableAt,
+			Dependencies:   common.NewStringSet(dependencies...),
 		})
 		require.NoError(t, err)
 		return id
@@ -298,13 +412,41 @@ func TestStorageYDBDelayedTaskHanging(t *testing.T) {
 	require.NoError(t, err)
 	cancel(afterRun, now)
 
+	// Use a backlog older than the timeout. Neither a recent promotion
+	// nor waking up on a dependency should reset the age of a waiting task.
+	late := createOverdueTask(t, ctx, s, "late", old)
+	_, err = s.PromoteDelayedTasks(ctx, now, 1)
+	require.NoError(t, err)
+	dependency := create(now, future)
+	awakened := create(old, old, dependency)
+
+	// A cancellation can be picked up again and then wait for cleanup.
+	// Keep both locks recent so stalling time alone cannot trigger the alarm.
+	lockCancellation := func(at time.Time) TaskState {
+		t.Helper()
+		state, err := s.GetTask(ctx, earlyCancel)
+		require.NoError(t, err)
+		info := TaskInfo{ID: earlyCancel, GenerationID: state.GenerationID}
+		locked, err := s.LockTaskToCancel(ctx, info, at, "host", "runner")
+		require.NoError(t, err)
+		require.True(t, locked.CancelRequestedAt.Equal(old))
+		return locked
+	}
+	lockCancellation(recent)
+	locked := lockCancellation(recent.Add(time.Second))
+	locked.Dependencies.Add(dependency)
+	_, err = s.UpdateTask(ctx, locked)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.NoError(t, s.ForceFinishTask(ctx, dependency))
+	lockCancellation(time.Now())
+
 	hanging, err := s.ListHangingTasks(ctx, 100)
 	require.NoError(t, err)
 	var ids []string
 	for _, task := range hanging {
 		ids = append(ids, task.ID)
 	}
-	require.ElementsMatch(t, []string{overdue, ordinary, earlyCancel, afterRun}, ids)
+	require.ElementsMatch(t, []string{overdue, ordinary, earlyCancel, afterRun, late, awakened}, ids)
 }
 
 func TestCompoundStoragePromoteDelayedTasks(t *testing.T) {
@@ -350,13 +492,32 @@ func TestCompoundStoragePromoteDelayedTasks(t *testing.T) {
 	require.Equal(t, legacy, batch[0].TaskType)
 }
 
+// Seed a backlog left by an offline worker. Normal creation would put an
+// already due task directly in ready_to_run.
+func createOverdueTask(t *testing.T, ctx context.Context, s Storage, taskType string, due time.Time) string {
+	t.Helper()
+	created := due.Add(-time.Minute)
+	id, err := s.CreateTask(ctx, TaskState{
+		IdempotencyKey: getIdempotencyKeyForTest(t),
+		TaskType:       taskType,
+		CreatedAt:      created,
+		ModifiedAt:     created,
+		AvailableAt:    due,
+		Status:         TaskStatusReadyToRunDelayed,
+	})
+	require.NoError(t, err)
+	return id
+}
+
+// Allow for YDB retries on slow builds, but bound each concurrent scenario.
+const concurrentPromotionTimeout = 5 * time.Minute
+
 func TestStorageYDBConcurrentPromotion(t *testing.T) {
 	// Leave one task for the second batch so both workers must contribute.
 	const batchLimit = 2
 	const taskCount = batchLimit + 1
 
-	ctx, cancel := context.WithCancel(newContext())
-	defer cancel()
+	ctx := newContext()
 	db, err := newYDB(ctx)
 	require.NoError(t, err)
 	defer db.Close(ctx)
@@ -366,43 +527,173 @@ func TestStorageYDBConcurrentPromotion(t *testing.T) {
 	second, err := NewStorage(config, empty.NewRegistry(), db)
 	require.NoError(t, err)
 
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	due := now.Add(time.Hour)
+	// Use a poll time distinct from wall time to catch delays measured
+	// from the poll instead of the confirmed transaction.
+	poll := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	deadlines := make(map[string]time.Time)
+	var types, ids []string
 	for i := 0; i < taskCount; i++ {
-		_, err := first.CreateTask(ctx, TaskState{
-			IdempotencyKey: getIdempotencyKeyForTest(t),
-			TaskType:       "snapshot",
-			CreatedAt:      now,
-			ModifiedAt:     now,
-			AvailableAt:    due,
-		})
-		require.NoError(t, err)
+		taskType := fmt.Sprintf("snapshot-%d", i)
+		due := poll.Add(-time.Duration(taskCount-i) * time.Second)
+		deadlines[taskType] = due
+		types = append(types, taskType)
+		ids = append(ids, createOverdueTask(t, ctx, first, taskType, due))
 	}
 
 	type result struct {
-		batch []TaskPromotion
-		err   error
+		started, finished time.Time
+		batch             []TaskPromotion
+		err               error
 	}
 	storages := []Storage{first, second}
+	promotionCtx, cancel := context.WithTimeout(ctx, concurrentPromotionTimeout)
+	defer cancel()
+	start := make(chan struct{})
 	results := make(chan result, len(storages))
 	for _, s := range storages {
 		go func(s Storage) {
-			batch, err := s.PromoteDelayedTasks(ctx, due, batchLimit)
-			results <- result{batch, err}
+			<-start
+			started := time.Now()
+			batch, err := s.PromoteDelayedTasks(promotionCtx, poll, batchLimit)
+			results <- result{started, time.Now(), batch, err}
 		}(s)
 	}
-	total := 0
+	close(start)
+	var promoted []string
 	for range storages {
-		r := <-results
+		var r result
+		select {
+		case r = <-results:
+		case <-promotionCtx.Done():
+			t.Fatal("timed out waiting for concurrent promotion")
+		}
 		require.NoError(t, r.err)
+		require.NotEmpty(t, r.batch)
 		require.LessOrEqual(t, len(r.batch), batchLimit)
-		total += len(r.batch)
+		var batchTypes []string
+		var confirmedAt time.Time
+		for _, promotion := range r.batch {
+			batchTypes = append(batchTypes, promotion.TaskType)
+			at := deadlines[promotion.TaskType].Add(promotion.Delay)
+			require.WithinRange(t, at, r.started, r.finished)
+			if confirmedAt.IsZero() {
+				confirmedAt = at
+			}
+			require.True(t, at.Equal(confirmedAt))
+		}
+		// The join can reorder rows, but the full batch must contain the earliest deadlines.
+		if len(r.batch) == batchLimit {
+			require.ElementsMatch(t, types[:batchLimit], batchTypes)
+		}
+		promoted = append(promoted, batchTypes...)
 	}
-	require.Equal(t, taskCount, total)
-	ready, err := first.ListTasksReadyToRun(ctx, 10, nil)
+	require.ElementsMatch(t, types, promoted)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run_delayed")
+	ready, err := first.ListTasksReadyToRun(ctx, taskCount, nil)
 	require.NoError(t, err)
-	require.Len(t, ready, taskCount)
+	var readyIDs []string
 	for _, info := range ready {
 		require.EqualValues(t, 1, info.GenerationID)
+		readyIDs = append(readyIDs, info.ID)
 	}
+	require.ElementsMatch(t, ids, readyIDs)
+
+	locked, err := first.LockTaskToRun(ctx, ready[0], time.Now(), "host", "runner")
+	require.NoError(t, err)
+	batch, err := second.PromoteDelayedTasks(ctx, time.Now(), batchLimit)
+	require.NoError(t, err)
+	require.Empty(t, batch)
+	state, err := second.GetTask(ctx, locked.ID)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusRunning, state.Status)
+	require.Equal(t, locked.GenerationID, state.GenerationID)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", readyIDs[1:]...)
+}
+
+func TestStorageYDBPromotionDuringPauseOrCancellation(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	for _, tc := range []struct {
+		name string
+		want TaskStatus
+	}{
+		{"pause", TaskStatusWaitingToRun},
+		{"cancel", TaskStatusReadyToCancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &tasks_config.TasksConfig{}
+			s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+			require.NoError(t, err)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			id := createOverdueTask(t, ctx, s, "snapshot", now)
+
+			promotionCtx, cancel := context.WithTimeout(ctx, concurrentPromotionTimeout)
+			defer cancel()
+			start := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				<-start
+				_, err := s.PromoteDelayedTasks(promotionCtx, now, 1)
+				done <- err
+			}()
+			close(start)
+			if tc.want == TaskStatusWaitingToRun {
+				err = s.PauseTask(promotionCtx, id)
+			} else {
+				_, err = s.MarkForCancellation(promotionCtx, id, now)
+			}
+			select {
+			case promotionErr := <-done:
+				require.NoError(t, promotionErr)
+			case <-promotionCtx.Done():
+				t.Fatalf("timed out waiting for promotion during %s", tc.name)
+			}
+			require.NoError(t, err)
+			// Either commit order must leave the task out of both run queues.
+			state, err := s.GetTask(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, state.Status)
+			requireStoredIDs(t, ctx, db, config, "select id from ready_to_run_delayed")
+			requireStoredIDs(t, ctx, db, config, "select id from ready_to_run")
+			if tc.want == TaskStatusReadyToCancel {
+				requireStoredIDs(t, ctx, db, config, "select id from ready_to_cancel", id)
+			}
+		})
+	}
+}
+
+func TestStorageYDBPromotionSkipsStaleGeneration(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	config := &tasks_config.TasksConfig{}
+	s, err := newStorage(t, ctx, db, config, empty.NewRegistry())
+	require.NoError(t, err)
+	due := time.Now().UTC().Truncate(time.Microsecond)
+	stale := createOverdueTask(t, ctx, s, "stale", due)
+	valid := createOverdueTask(t, ctx, s, "valid", due)
+	// Simulate an index entry left behind by a previous task generation.
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+		update tasks set generation_id = 1ul where id = $id
+	`, db.AbsolutePath(config.GetStorageFolder())),
+		persistence.ValueParam("$id", persistence.UTF8Value(stale)))
+	require.NoError(t, err)
+	res.Close()
+
+	const batchLimit = 2 // Include both rows regardless of their IDs.
+	batch, err := s.PromoteDelayedTasks(ctx, due, batchLimit)
+	require.NoError(t, err)
+	require.Len(t, batch, 1)
+	require.Equal(t, "valid", batch[0].TaskType)
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", valid)
+	state, err := s.GetTask(ctx, stale)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusReadyToRunDelayed, state.Status)
 }

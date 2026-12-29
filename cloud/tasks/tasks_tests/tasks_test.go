@@ -2473,6 +2473,15 @@ func TestTasksShouldNotScheduleTaskWithDisabledScheduling(t *testing.T) {
 	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
 	require.True(t, errors.CanRetry(err))
 
+	now := time.Now()
+	_, err = s.scheduler.ScheduleTaskAt(
+		getRequestContext(t, ctx), "doubler", "Delayed doubler",
+		tasks.TaskScheduleTiming{ReceivedAt: now, NotBefore: now.Add(time.Hour)},
+		&wrappers.UInt64Value{Value: 1},
+	)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.True(t, errors.CanRetry(err))
+
 	reqCtx = getRequestContext(t, ctx)
 	unstableID, err := scheduleUnstableTask(
 		reqCtx,
