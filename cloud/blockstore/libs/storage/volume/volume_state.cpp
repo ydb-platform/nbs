@@ -708,10 +708,12 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     referenceTimestamp,
                     info.GetMountSeqNumber()))
             {
-                auto& owner = ClientInfosByClientId.at(ReadWriteAccessClientId);
-                owner.OnMountConflict(referenceTimestamp);
+                auto* owner =
+                    ClientInfosByClientId.FindPtr(ReadWriteAccessClientId);
+                Y_ABORT_UNLESS(owner);
+                owner->OnMountConflict(referenceTimestamp);
                 res.Error = MakeMountConflictError(
-                    owner.GetTimeSinceFirstMountConflict(referenceTimestamp),
+                    owner->GetTimeSinceFirstMountConflict(referenceTimestamp),
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with read-write access: "
@@ -742,10 +744,11 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
             if (isRWAccessMode && IsVolumeClientMigrationInProgress()) {
                 mountMode = NProto::VOLUME_MOUNT_REMOTE;
             } else {
-                auto& owner = ClientInfosByClientId.at(LocalMountClientId);
-                owner.OnMountConflict(referenceTimestamp);
+                auto* owner = ClientInfosByClientId.FindPtr(LocalMountClientId);
+                Y_ABORT_UNLESS(owner);
+                owner->OnMountConflict(referenceTimestamp);
                 res.Error = MakeMountConflictError(
-                    owner.GetTimeSinceFirstMountConflict(referenceTimestamp),
+                    owner->GetTimeSinceFirstMountConflict(referenceTimestamp),
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with local mount: "
