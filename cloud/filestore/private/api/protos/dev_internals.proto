@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package NCloud.NFileStore.NProtoPrivate;
+
+option go_package = "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Contents of the dev-internals file in the control namespace directory.
+// The file contains this message serialized to JSON.
+message TDevInternals
+{
+    string VhostVersion = 1 [json_name = "vhost-version"];
+}

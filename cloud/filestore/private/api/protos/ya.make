@@ -12,6 +12,7 @@ PEERDIR(
 
 SRCS(
     actions.proto
+    dev_internals.proto
     fastshard.proto
     tablet.proto
 )
