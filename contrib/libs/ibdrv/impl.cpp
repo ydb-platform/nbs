@@ -1,10 +1,22 @@
 #include "symbols.h"
 
+#include <util/generic/scope.h>
 #include <util/generic/yexception.h>
+
+#if defined(_msan_enabled_)
+#include <sanitizer/msan_interface.h>
+#endif
 
 template <typename Method, typename... Args>
 static auto Call(Method* m, Args&&... args) {
     Y_ENSURE(m);
+#if defined(_msan_enabled_)
+    // System RDMA libraries are not MSan-instrumented.
+    __msan_scoped_disable_interceptor_checks();
+    Y_DEFER {
+        __msan_scoped_enable_interceptor_checks();
+    };
+#endif
     return m(std::forward<Args>(args)...);
 }
 

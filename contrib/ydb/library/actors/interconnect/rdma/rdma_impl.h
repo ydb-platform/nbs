@@ -808,9 +808,9 @@ public:
     }
 
     void Loop() noexcept {
+        const constexpr size_t wcBatchSize = 16;
+        std::array<ibv_wc, wcBatchSize> wcs{};
         while (Cont.load(std::memory_order_relaxed)) {
-            const constexpr size_t wcBatchSize = 16;
-            std::array<ibv_wc, wcBatchSize> wcs;
             if (TerminalError.load(std::memory_order_relaxed)) {
                 HandleErr();
                 Cont.store(false, std::memory_order_relaxed);

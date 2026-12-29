@@ -295,8 +295,8 @@ void TQueuePair::Output(IOutputStream& os) const noexcept {
 
 TQueuePair::TQpState TQueuePair::GetState(bool forseUpdate) const noexcept {
     static_assert(sizeof(ibv_qp_state) <= sizeof(int));
-    struct ibv_qp_attr attr;
-    struct ibv_qp_init_attr init_attr;
+    struct ibv_qp_attr attr{};
+    struct ibv_qp_init_attr init_attr{};
 
     if (LastState != UnknownQpState && !forseUpdate) {
         return TQpS { .State = LastState };
@@ -538,7 +538,7 @@ template<>
 void Out<NInterconnect::NRdma::THandshakeData>(IOutputStream& os, const NInterconnect::NRdma::THandshakeData& hd) {
     ibv_gid gid;
     gid.global.subnet_prefix = hd.SubnetPrefix;
-    gid.global.interface_id = hd.InterfaceId; 
+    gid.global.interface_id = hd.InterfaceId;
     os << "[" << hd.QpNum << ", " << gid << ", " << hd.MtuIndex << "]";
 }
 

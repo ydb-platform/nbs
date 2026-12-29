@@ -5,6 +5,8 @@
 #include <contrib/ydb/library/actors/core/probes.h>
 #include <contrib/ydb/library/actors/util/datetime.h>
 
+#include <util/system/sanitizers.h>
+
 #include <variant>
 
 namespace NActors {
@@ -124,12 +126,15 @@ namespace NActors {
 
                 // We need to capture qp to guarantee it will be alive until we have rdma reads inflight
                 // QP is part of TRdmaReadContext which is captured here
-                auto cb = [readCtx = pendingEvent.RdmaReadContext, size=credCopy.GetSize(), reply, curMemReg](NActors::TActorSystem* as, TEvRdmaIoDone* ioDone) {
+                auto cb = [readCtx = pendingEvent.RdmaReadContext, size=credCopy.GetSize(), reply, curMemReg, mrOffset](NActors::TActorSystem* as, TEvRdmaIoDone* ioDone) {
                     if (!ioDone->IsSuccess()) {
                         reply(as, ioDone);
                         return;
                     }
 
+                    NSan::Unpoison(
+                        reinterpret_cast<char*>(curMemReg.GetAddr()) + mrOffset,
+                        size);
                     size_t before = readCtx->SizeLeft.fetch_sub(size, std::memory_order_relaxed);
                     Y_ABORT_UNLESS(before >= size);
                     if (before == size) {
