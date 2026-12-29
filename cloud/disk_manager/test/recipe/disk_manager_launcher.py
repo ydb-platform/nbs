@@ -264,6 +264,7 @@ ImagesConfig: <
     {image_backup_schedule}
 >
 SnapshotsConfig: <
+    CreateSnapshotStaggeringWindow: "{snapshot_staggering_window}"
     DeletedSnapshotExpirationTimeout: "1s"
     ClearDeletedSnapshotsTaskScheduleInterval: "2s"
     UseS3Percentage: {use_s3_percentage}
@@ -619,6 +620,7 @@ class DiskManagerLauncher:
         # Appended to the server config before the database is initialized.
         extra_config="",
         filestore_control_requests_timeout="",
+        snapshot_staggering_window="0s",
     ):
         self.__idx = idx
         timeout_config = (
@@ -715,6 +717,7 @@ class DiskManagerLauncher:
 
             with open(self.config_file, "w") as f:
                 self.__server_config = CONTROLPLANE_CONFIG_TEMPLATE.format(
+                    snapshot_staggering_window=snapshot_staggering_window,
                     port=self.__port,
                     hostname=hostname,
                     cert_file=cert_file,

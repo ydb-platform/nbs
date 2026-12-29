@@ -143,6 +143,21 @@ func (s *compoundStorage) GetTaskByIdempotencyKey(
 	return state, err
 }
 
+func (s *compoundStorage) PromoteDelayedTasks(
+	ctx context.Context,
+	now time.Time,
+	limit uint64,
+) ([]TaskPromotion, error) {
+
+	var promotions []TaskPromotion
+	err := s.visit(ctx, func(storage Storage) error {
+		batch, err := storage.PromoteDelayedTasks(ctx, now, limit)
+		promotions = append(promotions, batch...)
+		return err
+	})
+	return promotions, err
+}
+
 func (s *compoundStorage) ListTasksReadyToRun(
 	ctx context.Context,
 	limit uint64,

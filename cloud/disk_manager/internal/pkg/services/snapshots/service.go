@@ -12,6 +12,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -38,15 +39,18 @@ func prepareSnapshotDurability(
 ////////////////////////////////////////////////////////////////////////////////
 
 type service struct {
-	taskScheduler tasks.Scheduler
-	config        *config.SnapshotsConfig
-	exportConfig  *server_config.ExportConfig
+	taskScheduler                  tasks.Scheduler
+	config                         *config.SnapshotsConfig
+	exportConfig                   *server_config.ExportConfig
+	createSnapshotStaggeringWindow time.Duration
 }
 
 func (s *service) CreateSnapshot(
 	ctx context.Context,
 	req *disk_manager.CreateSnapshotRequest,
 ) (string, error) {
+
+	receivedAt := time.Now()
 
 	if len(req.Src.ZoneId) == 0 ||
 		len(req.Src.DiskId) == 0 ||
@@ -63,7 +67,7 @@ func (s *service) CreateSnapshot(
 		return "", err
 	}
 
-	rand.Seed(time.Now().UnixNano())
+	rand.Seed(receivedAt.UnixNano())
 	useS3 := common.Find(s.config.GetUseS3ForFolder(), req.FolderId) ||
 		rand.Uint32()%100 < s.config.GetUseS3Percentage()
 
@@ -71,23 +75,36 @@ func (s *service) CreateSnapshot(
 	useProxyOverlayDisk := s.config.GetUseProxyOverlayDisk() &&
 		!common.Find(proxyOverlayDiskZoneBlacklist, req.Src.ZoneId)
 
-	return s.taskScheduler.ScheduleTask(
-		ctx,
-		"snapshots.CreateSnapshotFromDisk",
-		"",
-		&protos.CreateSnapshotFromDiskRequest{
-			SrcDisk: &types.Disk{
-				ZoneId: req.Src.ZoneId,
-				DiskId: req.Src.DiskId,
-			},
-			DstSnapshotId:                    req.SnapshotId,
-			FolderId:                         req.FolderId,
-			UseS3:                            useS3,
-			UseProxyOverlayDisk:              useProxyOverlayDisk,
-			RetryBrokenDRBasedDiskCheckpoint: s.config.GetRetryBrokenDRBasedDiskCheckpoint(),
-			Durability:                       durability,
+	const taskType = "snapshots.CreateSnapshotFromDisk"
+	request := &protos.CreateSnapshotFromDiskRequest{
+		SrcDisk: &types.Disk{
+			ZoneId: req.Src.ZoneId,
+			DiskId: req.Src.DiskId,
 		},
+		DstSnapshotId:                    req.SnapshotId,
+		FolderId:                         req.FolderId,
+		UseS3:                            useS3,
+		UseProxyOverlayDisk:              useProxyOverlayDisk,
+		RetryBrokenDRBasedDiskCheckpoint: s.config.GetRetryBrokenDRBasedDiskCheckpoint(),
+		Durability:                       durability,
+	}
+
+	if s.createSnapshotStaggeringWindow == 0 {
+		return s.taskScheduler.ScheduleTask(ctx, taskType, "", request)
+	}
+
+	offset := snapshotStartOffset(
+		headers.GetIdempotencyKey(ctx),
+		req.SnapshotId,
+		req.Src.ZoneId,
+		req.Src.DiskId,
+		s.createSnapshotStaggeringWindow,
 	)
+	timing := tasks.TaskScheduleTiming{
+		ReceivedAt: receivedAt,
+		NotBefore:  receivedAt.Add(offset),
+	}
+	return s.taskScheduler.ScheduleTaskAt(ctx, taskType, "", timing, request)
 }
 
 func (s *service) DeleteSnapshot(
@@ -119,7 +136,14 @@ func NewService(
 	taskScheduler tasks.Scheduler,
 	config *config.SnapshotsConfig,
 	exportConfigs ...*server_config.ExportConfig,
-) Service {
+) (Service, error) {
+
+	window, err := parseCreateSnapshotStaggeringWindow(
+		config.GetCreateSnapshotStaggeringWindow(),
+	)
+	if err != nil {
+		return nil, err
+	}
 
 	var exportConfig *server_config.ExportConfig
 	if len(exportConfigs) != 0 {
@@ -127,8 +151,9 @@ func NewService(
 	}
 
 	return &service{
-		taskScheduler: taskScheduler,
-		config:        config,
-		exportConfig:  exportConfig,
-	}
+		taskScheduler:                  taskScheduler,
+		config:                         config,
+		exportConfig:                   exportConfig,
+		createSnapshotStaggeringWindow: window,
+	}, nil
 }

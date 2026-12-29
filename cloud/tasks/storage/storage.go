@@ -214,6 +214,11 @@ type TaskInfo struct {
 	TaskType     string
 }
 
+type TaskPromotion struct {
+	TaskType string
+	Delay    time.Duration
+}
+
 type TaskSchedule struct {
 	ScheduleInterval time.Duration
 	MaxTasksInflight int
@@ -248,6 +253,14 @@ type Storage interface {
 		idempotencyKey string,
 		accountID string,
 	) (TaskState, error)
+
+	// Promote up to limit due tasks per storage folder. A later folder may
+	// fail after an earlier one committed, so always return committed results.
+	PromoteDelayedTasks(
+		ctx context.Context,
+		now time.Time,
+		limit uint64,
+	) ([]TaskPromotion, error)
 
 	// Used in task execution workflow.
 	ListTasksReadyToRun(

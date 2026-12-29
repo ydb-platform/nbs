@@ -976,6 +976,11 @@ func StartRunners(
 	host string,
 ) error {
 
+	promotionConfig, err := parseDelayedTasksPromotionConfig(config)
+	if err != nil {
+		return err
+	}
+
 	pollForTasksPeriodMin, err := time.ParseDuration(config.GetPollForTasksPeriodMin())
 	if err != nil {
 		return err
@@ -1184,6 +1189,7 @@ func StartRunners(
 		return fmt.Errorf("could not parse heartbeat interval, reason: %w", err)
 	}
 
+	startDelayedTasksPromotion(ctx, taskStorage, promotionConfig)
 	go startHeartbeats(
 		ctx,
 		heartbeatInterval,

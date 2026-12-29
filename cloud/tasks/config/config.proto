@@ -90,4 +90,11 @@ message TasksConfig {
     // such a type fails with InterruptExecutionError.
     // Tasks that are already scheduled and regular tasks are not affected.
     repeated string TaskTypesWithDisabledScheduling = 42;
+
+    // Promotion workers run independently of task execution slots.
+    optional uint64 DelayedTasksPromotionWorkersCount = 43 [default = 1];
+    // Maximum due tasks per worker, storage folder and iteration.
+    optional uint64 DelayedTasksPromotionLimit = 44 [default = 100];
+    optional string DelayedTasksPromotionPeriodMin = 45 [default = "1s"];
+    optional string DelayedTasksPromotionPeriodMax = 46 [default = "10s"];
 }

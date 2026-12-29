@@ -5,6 +5,7 @@ SRCS(
     clear_ended_tasks_task.go
     collect_lister_metrics_task.go
     controller.go
+    delayed_tasks.go
     execution_context.go
     lister.go
     registry.go
@@ -17,6 +18,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    delayed_tasks_test.go
     runner_test.go
     scheduler_test.go
     task_test.go

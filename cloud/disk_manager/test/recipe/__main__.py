@@ -65,6 +65,7 @@ def parse_args(args):
     )
     parser.add_argument("--filestore-control-requests-timeout", default="")
     parser.add_argument("--multiple-disk-managers", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--snapshot-staggering-window", default="0s")
     parser.add_argument(
         "--disk-manager-binary-path",
         type=str,
@@ -398,6 +399,7 @@ def start(argv):
             root_certs_file=root_certs_file,
             idx=idx,
             is_dataplane=False,
+            snapshot_staggering_window=args.snapshot_staggering_window,
             disk_manager_binary_path=disk_manager_binary_path,
             with_nemesis=args.nemesis,
             nfs_port=nfs.secure_port,
