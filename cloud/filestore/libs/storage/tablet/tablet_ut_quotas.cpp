@@ -770,6 +770,33 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
                 .AssertSetNodeAttrFailed(TSetNodeAttrArgs(dirId).SetQuotaId(2))
                 ->GetStatus());
     }
+
+    Y_UNIT_TEST(ShouldReportQuotasHashInStorageStats)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        auto getHash = [&]()
+        {
+            return tablet.GetStorageStats()->Record.GetStats().GetQuotasHash();
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(0u, getHash());
+
+        tablet.CreateQuota("quota", 1_GB, 100);
+        const ui64 hash = getHash();
+        UNIT_ASSERT_VALUES_UNEQUAL(0u, hash);
+
+        tablet.UpdateQuota("quota", 2_GB, 100);
+        UNIT_ASSERT_VALUES_UNEQUAL(hash, getHash());
+
+        tablet.DeleteQuota("quota");
+        UNIT_ASSERT_VALUES_EQUAL(0u, getHash());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

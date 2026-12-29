@@ -1491,6 +1491,7 @@ void TIndexTabletActor::RenderHttpInfo_QuotasTab(IOutputStream& out)
     HTML(out) {
         const auto quotas = GetQuotas();
         TAG(TH3) { out << "Quotas"; }
+        DIV() { out << "QuotasHash: " << CalculateQuotasHash(); }
         if (quotas.size()) {
             TABLE_SORTABLE_CLASS("table table-bordered") {
                 TABLEHEAD() {

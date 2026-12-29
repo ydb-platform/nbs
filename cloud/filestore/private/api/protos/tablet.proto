@@ -146,6 +146,10 @@ message TStorageStats
 
     // per-quota usage
     map<uint32, TQuotaUsageValue> QuotaUsages = 9001;
+
+    // Hash of the quota ids and limits known to the tablet that filled these
+    // stats, 0 if there are no quotas. Not aggregated across the shards.
+    uint64 QuotasHash = 9002;
 }
 
 message TQuotaUsageValue

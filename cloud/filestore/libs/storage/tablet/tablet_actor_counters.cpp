@@ -845,6 +845,7 @@ void TIndexTabletActor::FillSelfStorageStats(
         proto.SetUsedBytes(usage.UsedBytes);
         proto.SetUsedNodes(usage.UsedNodes);
     }
+    stats->SetQuotasHash(CalculateQuotasHash());
 }
 
 void TIndexTabletActor::HandleGetStorageStats(

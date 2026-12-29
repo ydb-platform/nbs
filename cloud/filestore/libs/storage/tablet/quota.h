@@ -32,6 +32,8 @@ public:
     [[nodiscard]] TVector<NProto::TQuota> GetQuotas() const;
     [[nodiscard]] ui32 GetQuotaCount() const;
 
+    [[nodiscard]] ui64 CalculateHash() const;
+
     void LoadUsage(const TQuotaUsage& usage);
 
     // Returns the updated usage, or nullptr for quotaId == 0 (a no-op).
