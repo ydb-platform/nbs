@@ -28,6 +28,7 @@
 
 #include <contrib/ydb/core/base/blobstorage.h>
 #include <contrib/ydb/library/actors/core/actorid.h>
+#include <contrib/ydb/library/actors/core/scheduler_cookie.h>
 
 #include <library/cpp/containers/stack_vector/stack_vec.h>
 #include <library/cpp/lwtrace/shuttle.h>
@@ -901,6 +902,15 @@ struct TEvPartitionPrivate
     {
     };
 
+    struct TRetryPostponedRequests
+    {
+        NActors::TSchedulerCookieHolder Cookie;
+
+        explicit TRetryPostponedRequests(NActors::ISchedulerCookie* cookie)
+            : Cookie(cookie)
+        {}
+    };
+
     //
     // Events declaration
     //
@@ -933,6 +943,7 @@ struct TEvPartitionPrivate
         EvLoadMixedBlocksFilterChunkRequest,
         EvUpdateResourceMetrics,
         EvResumeFlush,
+        EvRetryPostponedRequests,
 
         EvEnd
     };
@@ -966,6 +977,8 @@ struct TEvPartitionPrivate
         TResponseEvent<TUpdateResourceMetrics, EvUpdateResourceMetrics>;
 
     using TEvResumeFlush = TResponseEvent<TResumeFlush, EvResumeFlush>;
+    using TEvRetryPostponedRequests =
+        TRequestEvent<TRetryPostponedRequests, EvRetryPostponedRequests>;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

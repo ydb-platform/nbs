@@ -419,6 +419,7 @@ bool TPartitionActor::OnRenderAppHtmlPage(
 void TPartitionActor::OnActivateExecutor(const TActorContext& ctx)
 {
     LogTitle.SetGeneration(Executor()->Generation());
+    ExecutorOverload.emplace(*Config, LogTitle, *Executor());
 
     LOG_INFO(
         ctx,
@@ -435,6 +436,13 @@ void TPartitionActor::OnActivateExecutor(const TActorContext& ctx)
 
     if (!Executor()->GetStats().IsFollower()) {
         ExecuteTx(ctx, CreateTx<TInitSchema>(PartitionConfig.GetBlocksCount()));
+    }
+}
+
+void TPartitionActor::OnRejectProbabilityRelaxed()
+{
+    if (ExecutorOverload) {
+        ExecutorOverload->ReleaseRequests(ActorContext());
     }
 }
 
@@ -463,6 +471,9 @@ void TPartitionActor::BeforeDie(const TActorContext& ctx)
     KillActors(ctx);
     ClearWriteQueue(ctx);
     CancelPendingRequests(ctx, PendingRequests);
+    if (ExecutorOverload) {
+        ExecutorOverload->CancelRequests(ctx);
+    }
 
     for (const auto& poisonPill: PendingPoisonPills) {
         NCloud::Reply(
@@ -1294,6 +1305,9 @@ STFUNC(TPartitionActor::StateWork)
         HFunc(TEvPartitionPrivate::TEvUpdateYellowState, HandleUpdateYellowState);
         HFunc(TEvPartitionPrivate::TEvSendBackpressureReport, HandleSendBackpressureReport);
         HFunc(TEvPartitionPrivate::TEvProcessWriteQueue, HandleProcessWriteQueue);
+        HFunc(
+            TEvPartitionPrivate::TEvRetryPostponedRequests,
+            ExecutorOverload->HandleRetry);
 
         HFunc(
             TEvPartitionCommonPrivate::TEvReadBlobCompleted,
@@ -1396,6 +1410,7 @@ STFUNC(TPartitionActor::StateZombie)
         IgnoreFunc(TEvPartitionPrivate::TEvUpdateYellowState);
         IgnoreFunc(TEvPartitionPrivate::TEvSendBackpressureReport);
         IgnoreFunc(TEvPartitionPrivate::TEvProcessWriteQueue);
+        IgnoreFunc(TEvPartitionPrivate::TEvRetryPostponedRequests);
         HFunc(
             TEvPartitionCommonPrivate::TEvGetPartCountersRequest,
             RejectGetPartCountersRequest);

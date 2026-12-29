@@ -1,6 +1,7 @@
 LIBRARY()
 
 SRCS(
+    executor_overload_handler.cpp
     fresh_blocks_companion_client.cpp
     io_companion_client.cpp
     part.cpp

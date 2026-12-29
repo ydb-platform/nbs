@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include "executor_overload_handler.h"
 #include "part_counters.h"
 #include "part_events_private.h"
 #include "part_state.h"
@@ -50,6 +51,8 @@
 #include <util/generic/deque.h>
 #include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
+
+#include <optional>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -149,6 +152,7 @@ private:
 
     // Pending requests
     TDeque<TPendingRequest> PendingRequests;
+    std::optional<TExecutorOverloadHandler> ExecutorOverload;
 
     // Requests in-progress
     TRunningActors Actors;
@@ -225,6 +229,7 @@ private:
     void UpdateCounters(const NActors::TActorContext& ctx);
 
     void OnActivateExecutor(const NActors::TActorContext& ctx) override;
+    void OnRejectProbabilityRelaxed() override;
 
     bool OnRenderAppHtmlPage(
         NActors::NMon::TEvRemoteHttpInfo::TPtr ev,
