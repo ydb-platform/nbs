@@ -771,10 +771,6 @@ void TStartVolumeActor::HandleTabletDead(
         return;
     }
 
-    if (GentleReleaseState == EGentleReleaseState::Released) {
-        StartShutdown(ctx);
-        return;
-    }
     SendVolumeTabletDeadErrorAndScheduleReboot(ctx);
 }
 
@@ -898,15 +894,8 @@ void TStartVolumeActor::HandleReleaseVolumeToHiveRequest(
             LogTitle.GetWithTime().c_str());
         return;
     }
-
-    if (VolumeTabletLocked) {
-        GentleReleaseState = EGentleReleaseState::InProgress;
-        SendUnlockTabletRequest(ctx);
-    } else if (VolumeSysActor) {
-        GentleReleaseState = EGentleReleaseState::Released;
-    } else {
-        StartShutdown(ctx);
-    }
+    GentleReleaseState = EGentleReleaseState::InProgress;
+    SendUnlockTabletRequest(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -945,11 +934,6 @@ void TStartVolumeActor::ContinueShutdown(const TActorContext& ctx)
     // perform steps to shutdown
     if (VolumeSysActor) {
         StopTablet(ctx);
-        return;
-    }
-
-    if (GentleReleaseState == EGentleReleaseState::InProgress) {
-        // wait releasing to hive, then stop tablet properly
         return;
     }
 
@@ -1000,6 +984,11 @@ void TStartVolumeActor::SendVolumeTabletDeadErrorAndScheduleReboot(
         SessionActorId,
         0,  // cookie
         error);
+
+    if (GentleReleaseState == EGentleReleaseState::Released) {
+        StartShutdown(ctx);
+        return;
+    }
 
     bool delay = true;
     switch (VolumeTabletDeadReason) {
