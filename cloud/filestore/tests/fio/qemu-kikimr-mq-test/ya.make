@@ -4,6 +4,7 @@ IF (SANITIZER_TYPE OR WITH_VALGRIND)
     INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/large.inc)
 ELSE()
     INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/fio-qemu-medium.inc)
+    SPLIT_FACTOR(2)
 ENDIF()
 
 DEPENDS(

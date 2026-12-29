@@ -2,6 +2,10 @@ PY3TEST()
 
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/medium.inc)
 
+IF (NOT SANITIZER_TYPE)
+    SPLIT_FACTOR(1)
+ENDIF()
+
 PEERDIR(
     cloud/filestore/tests/python/lib
 )

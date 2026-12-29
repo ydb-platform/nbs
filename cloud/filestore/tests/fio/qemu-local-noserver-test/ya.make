@@ -8,6 +8,7 @@ PY3TEST()
 IF (SANITIZER_TYPE != "memory" AND SANITIZER_TYPE != "address" AND SANITIZER_TYPE != "thread")
 
 INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/medium.inc)
+SPLIT_FACTOR(3)
 
 DEPENDS(
     cloud/storage/core/tools/testing/fio/bin
