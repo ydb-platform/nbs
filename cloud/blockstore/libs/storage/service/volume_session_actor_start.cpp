@@ -937,6 +937,11 @@ void TStartVolumeActor::ContinueShutdown(const TActorContext& ctx)
         return;
     }
 
+    if (GentleReleaseState == EGentleReleaseState::InProgress) {
+        // wait releasing to hive, then stop tablet properly
+        return;
+    }
+
     if (VolumeTabletLocked) {
         UnlockTablet(ctx);
         return;
