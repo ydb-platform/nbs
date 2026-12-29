@@ -5,6 +5,7 @@ GO_TEST_SRCS(
     delete_filesystem_disabled_zones_test.go
     delete_filesystem_task_test.go
     quota_task_test.go
+    service_quota_test.go
     service_zone_test.go
 )
 
