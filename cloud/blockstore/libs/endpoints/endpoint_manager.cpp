@@ -1559,11 +1559,13 @@ void TEndpointManager::DoProcessException(
 
     if (hasDevice) {
         STORAGE_INFO(prefix << " start device");
+        // skip geometry change during recovery. active resize will still apply
+        // the size on success, and failure will be retried by the client
         auto device = NbdDeviceFactory->Create(
             TNetworkAddress(TUnixSocketPath(socketPath)),
             endpoint->Request->GetNbdDeviceFile(),
-            endpoint->Volume.GetBlocksCount(),
-            endpoint->Volume.GetBlockSize());
+            0,  // blockCount
+            0); // blockSize
         auto startDeviceFuture = device->Start();
         error = Executor->WaitFor(startDeviceFuture);
         if (HasError(error)) {
