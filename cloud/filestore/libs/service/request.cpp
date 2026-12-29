@@ -213,9 +213,10 @@ static const TString RequestNames[] = {
     "FuseFsync",
     "FuseFsyncDir",
     "AsyncDestroyHandle",
-    "SetQuota",
+    "CreateQuota",
     "DeleteQuota",
     "ListQuotas",
+    "UpdateQuota",
 };
 
 static_assert(

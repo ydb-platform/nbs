@@ -202,9 +202,16 @@ service TFileStoreService
     // Quota management.
     //
 
-    rpc SetQuota(TSetQuotaRequest) returns (TSetQuotaResponse) {
+    rpc CreateQuota(TCreateQuotaRequest) returns (TCreateQuotaResponse) {
         option (google.api.http) = {
-            post: "/set_quota"
+            post: "/create_quota"
+            body: "*"
+        };
+    }
+
+    rpc UpdateQuota(TUpdateQuotaRequest) returns (TUpdateQuotaResponse) {
+        option (google.api.http) = {
+            post: "/update_quota"
             body: "*"
         };
     }

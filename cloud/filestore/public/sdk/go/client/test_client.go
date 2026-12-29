@@ -213,12 +213,20 @@ func (client *testClient) SetNodeAttr(
 	return &protos.TSetNodeAttrResponse{}, nil
 }
 
-func (client *testClient) SetQuota(
+func (client *testClient) CreateQuota(
 	ctx context.Context,
-	req *protos.TSetQuotaRequest,
-) (*protos.TSetQuotaResponse, error) {
+	req *protos.TCreateQuotaRequest,
+) (*protos.TCreateQuotaResponse, error) {
 
-	return &protos.TSetQuotaResponse{}, nil
+	return &protos.TCreateQuotaResponse{}, nil
+}
+
+func (client *testClient) UpdateQuota(
+	ctx context.Context,
+	req *protos.TUpdateQuotaRequest,
+) (*protos.TUpdateQuotaResponse, error) {
+
+	return &protos.TUpdateQuotaResponse{}, nil
 }
 
 func (client *testClient) DeleteQuota(

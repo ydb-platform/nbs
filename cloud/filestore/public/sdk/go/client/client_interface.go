@@ -128,7 +128,15 @@ type ClientInterface interface {
 		quotaID uint32,
 	) error
 
-	SetQuota(
+	CreateQuota(
+		ctx context.Context,
+		fileSystemID string,
+		name string,
+		maxBytes uint64,
+		maxNodes uint64,
+	) (*protos.TQuota, error)
+
+	UpdateQuota(
 		ctx context.Context,
 		fileSystemID string,
 		name string,

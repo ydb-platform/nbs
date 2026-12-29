@@ -330,9 +330,21 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
-    def set_quota(self, fs, name, max_bytes, max_nodes):
+    def create_quota(self, fs, name, max_bytes, max_nodes):
         cmd = [
-            self.__binary_path, "setquota",
+            self.__binary_path, "createquota",
+            "--filesystem", fs,
+            "--name", name,
+            "--max-bytes", str(max_bytes),
+            "--max-nodes", str(max_nodes),
+            "--json",
+        ] + self.__cmd_opts()
+
+        return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
+
+    def update_quota(self, fs, name, max_bytes, max_nodes):
+        cmd = [
+            self.__binary_path, "updatequota",
             "--filesystem", fs,
             "--name", name,
             "--max-bytes", str(max_bytes),

@@ -107,7 +107,8 @@ namespace NCloud::NFileStore::NStorage {
     xxx(CreateCheckpoint,                   __VA_ARGS__)                       \
     xxx(DeleteCheckpoint,                   __VA_ARGS__)                       \
                                                                                \
-    xxx(SetQuota,                           __VA_ARGS__)                       \
+    xxx(CreateQuota,                        __VA_ARGS__)                       \
+    xxx(UpdateQuota,                        __VA_ARGS__)                       \
     xxx(DeleteQuota,                        __VA_ARGS__)                       \
                                                                                \
     xxx(CreateNode,                         __VA_ARGS__)                       \
@@ -743,10 +744,10 @@ struct TTxIndexTablet
     };
 
     //
-    // SetQuota
+    // CreateQuota
     //
 
-    struct TSetQuota
+    struct TCreateQuota
         : TTxIndexTabletBase
         , TErrorAware
     {
@@ -759,7 +760,45 @@ struct TTxIndexTablet
 
         NProto::TQuota Quota;
 
-        TSetQuota(
+        TCreateQuota(
+                TRequestInfoPtr requestInfo,
+                ui32 quotaId,
+                TString name,
+                ui64 maxBytes,
+                ui64 maxNodes)
+            : RequestInfo(std::move(requestInfo))
+            , QuotaId(quotaId)
+            , Name(std::move(name))
+            , MaxBytes(maxBytes)
+            , MaxNodes(maxNodes)
+        {}
+
+        void Clear() override
+        {
+            TErrorAware::Clear();
+
+            Quota.Clear();
+        }
+    };
+
+    //
+    // UpdateQuota
+    //
+
+    struct TUpdateQuota
+        : TTxIndexTabletBase
+        , TErrorAware
+    {
+        const TRequestInfoPtr RequestInfo;
+        // 0 in the main tablet: resolved by Name in ExecuteTx
+        const ui32 QuotaId;
+        const TString Name;
+        const ui64 MaxBytes;
+        const ui64 MaxNodes;
+
+        NProto::TQuota Quota;
+
+        TUpdateQuota(
                 TRequestInfoPtr requestInfo,
                 ui32 quotaId,
                 TString name,

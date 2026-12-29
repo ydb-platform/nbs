@@ -141,7 +141,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto headers = service.InitSession(fsId, "client");
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsId, "quota", 1_GB, 100)
+            service.CreateQuota(headers, fsId, "quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -211,7 +211,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto headers = service.InitSession(fsId, "client");
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsId, "quota", 1_GB, 100)
+            service.CreateQuota(headers, fsId, "quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -254,7 +254,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         // the dir's own attach point already counts as 1 node, so only 1
         // more node fits under this limit
         const ui32 quotaId =
-            service.SetQuota(headers, fsId, "quota", 1_GB, 2)
+            service.CreateQuota(headers, fsId, "quota", 1_GB, 2)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -289,7 +289,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto headers = service.InitSession(fsId, "client");
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsId, "quota", 100, 100)
+            service.CreateQuota(headers, fsId, "quota", 100, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -330,7 +330,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
 
         // MaxBytes == 0 means unlimited
         const ui32 quotaId =
-            service.SetQuota(headers, fsId, "quota", 0, 100)
+            service.CreateQuota(headers, fsId, "quota", 0, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -362,12 +362,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
 
         auto headers = service.InitSession(fsId, "client");
 
-        const ui32 quota1 = service.SetQuota(headers, fsId, "quota1", 1_GB, 100)
-                                ->Record.GetQuota()
-                                .GetQuotaId();
-        const ui32 quota2 = service.SetQuota(headers, fsId, "quota2", 1_GB, 100)
-                                ->Record.GetQuota()
-                                .GetQuotaId();
+        const ui32 quota1 =
+            service.CreateQuota(headers, fsId, "quota1", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
+        const ui32 quota2 =
+            service.CreateQuota(headers, fsId, "quota2", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         auto createDir = [&] (const TString& name, ui32 quotaId) {
             const auto dirId =
@@ -491,8 +493,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
 
         auto headers = service.InitSession(fsId, "client");
 
-        auto setQuota = [&] (const TString& name) {
-            return service.SetQuota(headers, fsId, name, 1_GB, 100)
+        auto createQuota = [&] (const TString& name) {
+            return service.CreateQuota(headers, fsId, name, 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
         };
@@ -511,8 +513,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
             return dirId;
         };
 
-        const ui32 quota1 = setQuota("quota1");
-        const ui32 quota2 = setQuota("quota2");
+        const ui32 quota1 = createQuota("quota1");
+        const ui32 quota2 = createQuota("quota2");
 
         const auto dirAId = createDir("dirA", quota1);
         const auto dirBId = createDir("dirB", quota2);
@@ -568,7 +570,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
                 .GetCode());
 
         // an empty directory of a deleted quota can be attached to a new one
-        const ui32 quota3 = setQuota("quota3");
+        const ui32 quota3 = createQuota("quota3");
         service.SetNodeAttr(
             headers,
             fsId,
@@ -581,13 +583,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
                 .GetQuotaId());
     }
 
-    SERVICE_TEST(ShouldRejectSetQuotaWithEmptyName)
+    SERVICE_TEST(ShouldRejectCreateQuotaWithEmptyName)
     {
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
         auto response =
-            service.AssertSetQuotaFailed(THeaders{}, fsId, "", 1_GB, 100);
+            service.AssertCreateQuotaFailed(THeaders{}, fsId, "", 1_GB, 100);
         UNIT_ASSERT_VALUES_EQUAL(
             (ui32)E_ARGUMENT,
             response->GetError().GetCode());
@@ -599,7 +601,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         const auto& fsId = fixture.FsId;
 
         const auto quota =
-            service.SetQuota(THeaders{}, fsId, "quota", 1_GB, 100)
+            service.CreateQuota(THeaders{}, fsId, "quota", 1_GB, 100)
                 ->Record.GetQuota();
 
         {
@@ -624,7 +626,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
     {
         auto& service = *fixture.Service;
 
-        auto response = service.AssertSetQuotaFailed(
+        auto response = service.AssertCreateQuotaFailed(
             THeaders{},
             "nonexistent",
             "quota",

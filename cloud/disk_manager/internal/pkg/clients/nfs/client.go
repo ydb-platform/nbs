@@ -792,7 +792,7 @@ func (c *client) ConfigureShards(
 	return checkActionError(response.Error)
 }
 
-func (c *client) SetQuota(
+func (c *client) CreateQuota(
 	ctx context.Context,
 	filesystemID string,
 	name string,
@@ -800,9 +800,9 @@ func (c *client) SetQuota(
 	maxNodes uint64,
 ) (err error) {
 
-	defer c.metrics.StatRequest("SetQuota")(&err)
+	defer c.metrics.StatRequest("CreateQuota")(&err)
 
-	_, err = c.nfs.SetQuota(ctx, filesystemID, name, maxBytes, maxNodes)
+	_, err = c.nfs.CreateQuota(ctx, filesystemID, name, maxBytes, maxNodes)
 	return wrapError(err)
 }
 

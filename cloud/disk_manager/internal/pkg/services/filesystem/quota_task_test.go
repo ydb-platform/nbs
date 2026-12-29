@@ -95,7 +95,7 @@ func TestCreateQuotaTaskRun(t *testing.T) {
 
 	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
 	nfsClient.On(
-		"SetQuota",
+		"CreateQuota",
 		ctx,
 		"filesystem",
 		"quota",

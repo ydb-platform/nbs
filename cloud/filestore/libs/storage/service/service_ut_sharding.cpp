@@ -715,7 +715,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         };
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+            service.CreateQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -732,10 +732,16 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             UNIT_ASSERT_VALUES_EQUAL_C(100u, quotas[0].GetMaxNodes(), id);
         }
 
-        // same name: the last received limits win, under the same id
+        // a repeated create is sent to the shards again and changes nothing
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_ALREADY,
+            service.CreateQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->GetStatus());
+
+        // the limits are replaced in all tablets, under the same id
         UNIT_ASSERT_VALUES_EQUAL(
             quotaId,
-            service.SetQuota(headers, fsConfig.FsId, "quota", 2_GB, 200)
+            service.UpdateQuota(headers, fsConfig.FsId, "quota", 2_GB, 200)
                 ->Record.GetQuota()
                 .GetQuotaId());
 
@@ -765,7 +771,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+            service.CreateQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -804,7 +810,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // a second, distinct quota that only ever lands on one shard (a
         // single file)
         const ui32 otherQuotaId =
-            service.SetQuota(headers, fsConfig.FsId, "other_quota", 1_GB, 100)
+            service
+                .CreateQuota(headers, fsConfig.FsId, "other_quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -870,7 +877,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
         const ui32 quotaId =
-            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+            service.CreateQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 
@@ -4065,11 +4072,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
         const ui32 quota1Id =
-            service.SetQuota(headers, fsConfig.FsId, "quota1", 1_GB, 100)
+            service.CreateQuota(headers, fsConfig.FsId, "quota1", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
         const ui32 quota2Id =
-            service.SetQuota(headers, fsConfig.FsId, "quota2", 1_GB, 100)
+            service.CreateQuota(headers, fsConfig.FsId, "quota2", 1_GB, 100)
                 ->Record.GetQuota()
                 .GetQuotaId();
 

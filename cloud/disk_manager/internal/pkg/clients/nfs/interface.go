@@ -243,7 +243,7 @@ type Client interface {
 		params ConfigureShardsParams,
 	) error
 
-	SetQuota(
+	CreateQuota(
 		ctx context.Context,
 		filesystemID string,
 		name string,

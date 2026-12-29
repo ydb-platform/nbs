@@ -30,9 +30,9 @@ message TQuota
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// SetQuota request/response
+// CreateQuota request/response
 
-message TSetQuotaRequest
+message TCreateQuotaRequest
 {
     // Optional request headers.
     THeaders Headers = 1;
@@ -42,10 +42,10 @@ message TSetQuotaRequest
 
     oneof QuotaKey
     {
-        // Quota name, unique within the filesystem. Creates the quota if
-        // there is no quota with this name, otherwise replaces both its
-        // limits. The id is assigned by the filesystem and returned in the
-        // response.
+        // Quota name, unique within the filesystem. The id is assigned by the
+        // filesystem and returned in the response. If there is a quota with
+        // this name already: S_ALREADY if its limits are the same, E_ARGUMENT
+        // otherwise.
         string Name = 6;
 
         // Internal: set only by the main tablet when propagating the quota
@@ -58,7 +58,46 @@ message TSetQuotaRequest
     uint64 MaxNodes = 5;
 }
 
-message TSetQuotaResponse
+message TCreateQuotaResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // Resulting quota.
+    TQuota Quota = 2;
+
+    // Optional response headers.
+    TResponseHeaders Headers = 1000;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// UpdateQuota request/response
+
+message TUpdateQuotaRequest
+{
+    // Optional request headers.
+    THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    oneof QuotaKey
+    {
+        // Quota name. Replaces both limits of the quota, E_NOT_FOUND if there
+        // is no quota with this name.
+        string Name = 6;
+
+        // Internal: set only by the main tablet when propagating the quota
+        // to the shards.
+        uint32 QuotaId = 3;
+    }
+
+    // Byte and node limits, 0 means unlimited.
+    uint64 MaxBytes = 4;
+    uint64 MaxNodes = 5;
+}
+
+message TUpdateQuotaResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;

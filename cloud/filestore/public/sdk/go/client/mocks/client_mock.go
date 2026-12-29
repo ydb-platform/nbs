@@ -214,7 +214,20 @@ func (m *ClientInterfaceMock) SetNodeQuotaID(
 	return args.Error(0)
 }
 
-func (m *ClientInterfaceMock) SetQuota(
+func (m *ClientInterfaceMock) CreateQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (*protos.TQuota, error) {
+
+	args := m.Called(ctx, fileSystemID, name, maxBytes, maxNodes)
+	res, _ := args.Get(0).(*protos.TQuota)
+	return res, args.Error(1)
+}
+
+func (m *ClientInterfaceMock) UpdateQuota(
 	ctx context.Context,
 	fileSystemID string,
 	name string,

@@ -38,7 +38,8 @@ namespace NCloud::NFileStore::NStorage {
 // unlike FILESTORE_SERVICE_REQUESTS_FWD, these don't need a mounted client,
 // so they skip GetAndValidateSession (see ForwardRequestWithoutSession).
 #define FILESTORE_SERVICE_REQUESTS_FWD_NO_SESSION(xxx, ...)                    \
-    xxx(SetQuota,                           __VA_ARGS__)                       \
+    xxx(CreateQuota,                        __VA_ARGS__)                       \
+    xxx(UpdateQuota,                        __VA_ARGS__)                       \
     xxx(DeleteQuota,                        __VA_ARGS__)                       \
     xxx(ListQuotas,                         __VA_ARGS__)                       \
 // FILESTORE_SERVICE_REQUESTS_FWD_NO_SESSION
@@ -331,8 +332,8 @@ struct TEvService
         EvToggleServiceStateRequest = EvBegin + 97,
         EvToggleServiceStateResponse,
 
-        EvSetQuotaRequest = EvBegin + 99,
-        EvSetQuotaResponse,
+        EvCreateQuotaRequest = EvBegin + 99,
+        EvCreateQuotaResponse,
 
         EvDeleteQuotaRequest = EvBegin + 101,
         EvDeleteQuotaResponse,
@@ -341,6 +342,9 @@ struct TEvService
         EvListQuotasResponse,
 
         EvUpdateRdmaConnection = EvBegin + 105,
+
+        EvUpdateQuotaRequest = EvBegin + 106,
+        EvUpdateQuotaResponse,
 
         EvEnd
     };

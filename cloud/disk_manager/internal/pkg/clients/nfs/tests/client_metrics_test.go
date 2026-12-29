@@ -2200,14 +2200,14 @@ func TestSessionGetNodeAttrNonRetriableError(t *testing.T) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestClientSetQuotaSuccess(t *testing.T) {
+func TestClientCreateQuotaSuccess(t *testing.T) {
 	ctx := context.Background()
 	registryMock := metrics_mocks.NewRegistryMock()
-	setupRequestMocks(registryMock, "SetQuota", true)
+	setupRequestMocks(registryMock, "CreateQuota", true)
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On(
-		"SetQuota",
+		"CreateQuota",
 		mock.Anything,
 		"fs-1",
 		"quota",
@@ -2222,21 +2222,21 @@ func TestClientSetQuotaSuccess(t *testing.T) {
 
 	c := newTestClient(nfsMock, registryMock)
 
-	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	err := c.CreateQuota(ctx, "fs-1", "quota", 1024, 10)
 	require.NoError(t, err)
 
 	nfsMock.AssertExpectations(t)
 	registryMock.AssertAllExpectations(t)
 }
 
-func TestClientSetQuotaError(t *testing.T) {
+func TestClientCreateQuotaError(t *testing.T) {
 	ctx := context.Background()
 	registryMock := metrics_mocks.NewRegistryMock()
-	setupRequestMocks(registryMock, "SetQuota", false)
+	setupRequestMocks(registryMock, "CreateQuota", false)
 
 	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
 	nfsMock.On(
-		"SetQuota",
+		"CreateQuota",
 		mock.Anything,
 		"fs-1",
 		"quota",
@@ -2246,7 +2246,7 @@ func TestClientSetQuotaError(t *testing.T) {
 
 	c := newTestClient(nfsMock, registryMock)
 
-	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	err := c.CreateQuota(ctx, "fs-1", "quota", 1024, 10)
 	require.Error(t, err)
 	require.ErrorIs(t, err, testError)
 

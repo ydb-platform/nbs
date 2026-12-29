@@ -104,12 +104,24 @@ NProto::TDestroyCheckpointResponse TLocalFileSystem::DestroyCheckpoint(
     return {};
 }
 
-NProto::TSetQuotaResponse TLocalFileSystem::SetQuota(
-    const NProto::TSetQuotaRequest& request)
+NProto::TCreateQuotaResponse TLocalFileSystem::CreateQuota(
+    const NProto::TCreateQuotaRequest& request)
 {
-    STORAGE_TRACE("SetQuota " << ProtoMessagePrinter.ToString(request));
+    STORAGE_TRACE("CreateQuota " << ProtoMessagePrinter.ToString(request));
 
-    NProto::TSetQuotaResponse response;
+    NProto::TCreateQuotaResponse response;
+    *response.MutableError() = MakeError(
+        E_NOT_IMPLEMENTED,
+        "quotas are not supported by the local service");
+    return response;
+}
+
+NProto::TUpdateQuotaResponse TLocalFileSystem::UpdateQuota(
+    const NProto::TUpdateQuotaRequest& request)
+{
+    STORAGE_TRACE("UpdateQuota " << ProtoMessagePrinter.ToString(request));
+
+    NProto::TUpdateQuotaResponse response;
     *response.MutableError() = MakeError(
         E_NOT_IMPLEMENTED,
         "quotas are not supported by the local service");

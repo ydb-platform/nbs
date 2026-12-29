@@ -517,10 +517,10 @@ func (client *grpcClient) SetNodeAttr(
 	return resp.(*protos.TSetNodeAttrResponse), err
 }
 
-func (client *grpcClient) SetQuota(
+func (client *grpcClient) CreateQuota(
 	ctx context.Context,
-	req *protos.TSetQuotaRequest,
-) (*protos.TSetQuotaResponse, error) {
+	req *protos.TCreateQuotaRequest,
+) (*protos.TCreateQuotaResponse, error) {
 
 	if req.Headers == nil {
 		req.Headers = &protos.THeaders{}
@@ -529,10 +529,28 @@ func (client *grpcClient) SetQuota(
 		ctx,
 		req,
 		func(ctx context.Context) (response, error) {
-			return client.impl.SetQuota(ctx, req)
+			return client.impl.CreateQuota(ctx, req)
 		})
 
-	return resp.(*protos.TSetQuotaResponse), err
+	return resp.(*protos.TCreateQuotaResponse), err
+}
+
+func (client *grpcClient) UpdateQuota(
+	ctx context.Context,
+	req *protos.TUpdateQuotaRequest,
+) (*protos.TUpdateQuotaResponse, error) {
+
+	if req.Headers == nil {
+		req.Headers = &protos.THeaders{}
+	}
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.UpdateQuota(ctx, req)
+		})
+
+	return resp.(*protos.TUpdateQuotaResponse), err
 }
 
 func (client *grpcClient) DeleteQuota(
