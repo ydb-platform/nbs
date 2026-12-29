@@ -70,6 +70,7 @@ private:
     NProto::TVolumeClientInfo VolumeClientInfo;
     TPipes Pipes;
     TPipeInfo* ActivePipe = nullptr;
+    std::optional<TInstant> FirstMountConflictTs;
 
 public:
     TVolumeClientState() = default;
@@ -114,6 +115,12 @@ public:
     }
 
     bool IsPreempted(ui64 hostNodeId) const;
+
+    // Called when another client is denied a mount owned by this client.
+    void OnMountConflict(TInstant now);
+
+    // Max if there were no mount conflicts.
+    TDuration GetTimeSinceFirstMountConflict(TInstant now) const;
 
 private:
     bool IsLocalPipeActive() const;

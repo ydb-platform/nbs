@@ -734,6 +734,7 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         NProto::TStorageServiceConfig storageServiceConfig;
         storageServiceConfig.SetInactiveClientsTimeout(
             mountVolumeTimeout.MilliSeconds());
+        storageServiceConfig.SetMountConflictSilenceDurationSeconds(60);
 
         TTestEnv env;
         ui32 nodeIdx = SetupTestEnv(env, std::move(storageServiceConfig));
@@ -749,6 +750,10 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         service2.SendMountVolumeRequest(DefaultDiskId, "foo", "bar");
         auto response = service2.RecvMountVolumeResponse();
         UNIT_ASSERT(response->GetStatus() == E_BS_MOUNT_CONFLICT);
+        // The conflict has just started, so it is reported as a silent error.
+        UNIT_ASSERT(HasProtoFlag(
+            response->Record.GetError().GetFlags(),
+            NProto::EF_SILENT));
     }
 
     Y_UNIT_TEST(ShouldProcessMountAndUnmountRequestsSequentially)

@@ -708,8 +708,9 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     referenceTimestamp,
                     info.GetMountSeqNumber()))
             {
-                res.Error = MakeError(
-                    E_BS_MOUNT_CONFLICT,
+                res.Error = HandleMountConflict(
+                    ReadWriteAccessClientId,
+                    referenceTimestamp,
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with read-write access: "
@@ -740,8 +741,9 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
             if (isRWAccessMode && IsVolumeClientMigrationInProgress()) {
                 mountMode = NProto::VOLUME_MOUNT_REMOTE;
             } else {
-                res.Error = MakeError(
-                    E_BS_MOUNT_CONFLICT,
+                res.Error = HandleMountConflict(
+                    LocalMountClientId,
+                    referenceTimestamp,
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with local mount: "
@@ -1442,6 +1444,27 @@ bool TVolumeState::CanPreemptClient(
     return
         IsClientStale(oldClientId, referenceTimestamp) ||
             newClientMountSeqNumber > MountSeqNumber;
+}
+
+NProto::TError TVolumeState::HandleMountConflict(
+    const TString& ownerClientId,
+    TInstant now,
+    TString message)
+{
+    // A recent conflict is likely transient: e.g. the client has restarted on
+    // another host and its previous mount is about to be released or expire.
+    const auto silenceDuration = TDuration::Seconds(
+        StorageConfig->GetMountConflictSilenceDurationSeconds());
+
+    ui32 flags = 0;
+    if (auto* owner = ClientInfosByClientId.FindPtr(ownerClientId)) {
+        owner->OnMountConflict(now);
+        if (owner->GetTimeSinceFirstMountConflict(now) < silenceDuration) {
+            SetProtoFlag(flags, NProto::EF_SILENT);
+        }
+    }
+
+    return MakeError(E_BS_MOUNT_CONFLICT, std::move(message), flags);
 }
 
 bool TVolumeState::CanAcceptClient(

@@ -947,6 +947,14 @@ private:
         TInstant referenceTimestamp,
         ui64 clientMountSeqNumber) const;
 
+    // Notifies the owner of the contested mount and returns the error for the
+    // rejected client. The error is silent while the conflict is shorter than
+    // MountConflictSilenceDurationSeconds.
+    NProto::TError HandleMountConflict(
+        const TString& ownerClientId,
+        TInstant now,
+        TString message);
+
     bool CanAcceptClient(
         ui64 newFillSeqNumber,
         ui64 proposedFillGeneration) const;

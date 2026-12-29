@@ -802,6 +802,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(AttachDetachPathRequestTimeout,       TDuration,   Seconds(5)         )\
     xxx(ResourceMetricsUpdateInterval,        TDuration,   Seconds(1)         )\
     xxx(SendErrorOnAddClientConflict,         bool,        false              )\
+    xxx(MountConflictSilenceDurationSeconds,  ui32,        0                  )\
                                                                                \
     xxx(MaxInflightAttachDetachPathRequestsProcessing, ui64,  1000            )\
     xxx(MaxInFlightCmsRequests,               ui32,        0                  )\
