@@ -27,6 +27,10 @@ struct ITabletThrottler
 
     virtual ui64 GetPostponedRequestsCount() const = 0;
 
+    // At handler entry, tells whether the throttler is redispatching a
+    // queued request during a flush or shutdown.
+    virtual bool IsProcessingPostponedRequest() const = 0;
+
     virtual void ResetPolicy(ITabletThrottlerPolicy& policy) = 0;
 
     virtual void OnShutDown(const NActors::TActorContext& ctx) = 0;

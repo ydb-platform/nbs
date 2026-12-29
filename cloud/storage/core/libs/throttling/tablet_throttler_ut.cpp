@@ -25,8 +25,11 @@ using namespace NActors;
 class TSampleActorWithThrottler final: public TActor<TSampleActorWithThrottler>
 {
 public:
-    TSampleActorWithThrottler()
+    explicit TSampleActorWithThrottler(
+        TCallContextBasePtr callContext = MakeIntrusive<TCallContextBase>(
+            static_cast<ui64>(0)))
         : TActor(&TThis::StateWork)
+        , CallContext(std::move(callContext))
     {}
 
     void ResetThrottler(ITabletThrottlerPtr throttler)
@@ -48,13 +51,11 @@ public:
         if (RequestsCount++ == 0) {
             // The first request should be postponed
 
-            auto callContext =
-                MakeIntrusive<TCallContextBase>(static_cast<ui64>(0));
             auto requestInfo = TThrottlingRequestInfo{};
 
             Throttler->Throttle(
                 ctx,
-                callContext,
+                CallContext,
                 requestInfo,
                 [ev]() -> NActors::IEventHandlePtr
                 { return NActors::IEventHandlePtr(ev.Release()); },
@@ -83,6 +84,8 @@ public:
     }
 
 private:
+    const TCallContextBasePtr CallContext;
+
     ITabletThrottlerPtr Throttler;
 
     ui64 RequestsCount = 0;
@@ -194,6 +197,56 @@ Y_UNIT_TEST_SUITE(TTabletThrottlerTest)
                 actorId,
                 senderId,
                 new NActors::TEvents::TEvFlushLog())));
+    }
+
+    /**
+     * The call context can be reused by a retry as soon as the request rejected
+     * on shutdown is replied to. The time spent in the queue before the
+     * shutdown should not count towards the delay limit of the retry.
+     */
+    Y_UNIT_TEST(ShouldResetPostponeTsBeforeReplyOnShutdown)
+    {
+        TTabletThrottlerLoggerStub logger;
+        TTabletThrottlerPolicyAlwaysPostpone policy;
+
+        auto callContext =
+            MakeIntrusive<TCallContextBase>(static_cast<ui64>(0));
+        TMaybe<TInstant> postponeTsOnReply;
+
+        auto actor = std::make_unique<TSampleActorWithThrottler>(callContext);
+        actor->ResetThrottler(CreateTabletThrottler(*actor, logger, policy));
+
+        TTestActorRuntimeBase runtime;
+        runtime.Initialize();
+        // The runtime clock starts from zero, which is indistinguishable from
+        // the reset PostponeTs.
+        runtime.AdvanceCurrentTime(TDuration::Seconds(1));
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() == TEvents::TEvActorDied::EventType)
+                {
+                    postponeTsOnReply = callContext->GetPostponeTs();
+                }
+                return false;
+            });
+
+        const auto senderId = runtime.AllocateEdgeActor();
+        const auto actorId = runtime.Register(actor.release());
+
+        // The first request is postponed
+        runtime.Send(TAutoPtr<IEventHandle>(
+            new IEventHandle(actorId, senderId, new TEvents::TEvWakeup())));
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            TInstant::Zero(),
+            callContext->GetPostponeTs());
+        UNIT_ASSERT(!postponeTsOnReply);
+
+        // The second request initiates the shutdown, the first one is rejected
+        runtime.Send(TAutoPtr<IEventHandle>(
+            new IEventHandle(actorId, senderId, new TEvents::TEvWakeup())));
+        UNIT_ASSERT(postponeTsOnReply);
+        UNIT_ASSERT_VALUES_EQUAL(TInstant::Zero(), *postponeTsOnReply);
     }
 }
 
