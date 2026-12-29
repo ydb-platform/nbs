@@ -987,7 +987,7 @@ void TIndexTabletState::DeleteMixedBlocks(
     AddGarbageBlob(db, blobId);
 }
 
-TDeleteMixedBlocksResult TIndexTabletState::DeleteMixedBlocks(
+void TIndexTabletState::DeleteMixedBlocks(
     IIndexTabletDatabase& db,
     ui32 rangeId,
     const TPartialBlobId& blobId,
@@ -1009,8 +1009,6 @@ TDeleteMixedBlocksResult TIndexTabletState::DeleteMixedBlocks(
 
     DecrementMixedBlobsCount(db);
     DecrementMixedBlocksCount(db, blocks.size());
-
-    return {.GarbageBlocksCount = stats.GarbageBlocksCount};
 }
 
 TRebaseResult TIndexTabletState::RebaseMixedBlocks(TVector<TBlock>& blocks) const
@@ -1119,8 +1117,6 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         Impl->MixedBlocks.ApplyDeletionMarkersAndGetMetas(rangeId);
 
     ui64 removedBlobs = 0;
-    ui32 deletedGarbageBlocksCount = 0;
-    ui32 newGarbageBlocksCount = 0;
     TVector<TMixedBlobMeta> updatedBlobs;
     for (auto& blob: affectedBlobs) {
         const bool affected =
@@ -1131,7 +1127,7 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
             continue;
         }
 
-        auto deleteBlocksResult = DeleteMixedBlocks(
+        DeleteMixedBlocks(
             db,
             rangeId,
             blob.BlobMeta.BlobId,
@@ -1143,9 +1139,6 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
             blob.BlobMeta.BlobId,
             blob.BlobMeta.Blocks,
             blob.BlobMeta.CompressionInfo.get());
-
-        deletedGarbageBlocksCount += deleteBlocksResult.GarbageBlocksCount;
-        newGarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
 
         if (!writeBlocksResult.NewBlob) {
             ++removedBlobs;
@@ -1204,17 +1197,12 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
     // FIXME: return SafeDecrement after NBS-4475
     if (stats.BlobsCount > removedBlobs) {
         stats.BlobsCount = stats.BlobsCount - removedBlobs;
-        if (stats.GarbageBlocksCount > deletedGarbageBlocksCount) {
-            stats.GarbageBlocksCount -= deletedGarbageBlocksCount;
-            stats.GarbageBlocksCount += newGarbageBlocksCount;
-        } else {
-            stats.GarbageBlocksCount = newGarbageBlocksCount;
-        }
     } else {
         stats.BlobsCount = 0;
-        stats.GarbageBlocksCount = 0;
     }
     stats.DeletionsCount = 0;
+    stats.GarbageBlocksCount =
+        CalculateMixedIndexRangeGarbageBlockCount(rangeId);
 
     db.WriteCompactionMap(
         rangeId,
