@@ -69,7 +69,7 @@ bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
     return !IsLocal && PreemptionSource == NProto::SOURCE_BALANCER;
 }
 
-bool TVolumeBalancerState::TVolumeInfo::IsWaitingForPull() const
+bool TVolumeBalancerState::TVolumeInfo::IsDelayedLocalMount() const
 {
     return !IsLocal && PreemptionSource == NProto::SOURCE_DELAYED_LOCAL_MOUNT;
 }
@@ -513,15 +513,15 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
     const TVolumeInfo& volume,
     TInstant now) const
 {
-    const bool pushedByBalancer =
-        IsPreemptionEnabled(diskId, volume) && volume.IsPreemptedByBalancer();
-
-    const bool waitingPull = StorageConfig->GetDelayLocalMountOnStartup() &&
-                             volume.IsWaitingForPull() &&
-                             VolumeBalancerSwitch->IsBalancerEnabled();
-
-    return (pushedByBalancer || waitingPull) && volume.NextPullAttempt <= now &&
-           !VolumesInProgress.contains(diskId);
+    if (volume.NextPullAttempt > now || VolumesInProgress.contains(diskId)) {
+        return false;
+    }
+    if (volume.IsDelayedLocalMount()) {
+        return StorageConfig->GetDelayLocalMountOnStartup() &&
+               VolumeBalancerSwitch->IsBalancerEnabled();
+    }
+    return volume.IsPreemptedByBalancer() &&
+           IsPreemptionEnabled(diskId, volume);
 }
 
 std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(

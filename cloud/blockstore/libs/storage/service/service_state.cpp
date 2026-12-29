@@ -302,16 +302,13 @@ void TVolumeInfo::OnMountFinished(
     TSharedServiceCounters& sharedCounters,
     NProto::EPreemptionSource preemptionSource,
     NProto::EVolumeBinding bindingType,
-    const NProto::TError& error,
-    bool localMountDelayed)
+    const NProto::TError& error)
 {
     if (SUCCEEDED(error.GetCode())) {
         auto oldSource = PreemptionSource;
-        BindingType = localMountDelayed ? NProto::BINDING_REMOTE : bindingType;
-        if (BindingType == NProto::BINDING_LOCAL) {
+        BindingType = bindingType;
+        if (bindingType == NProto::BINDING_LOCAL) {
             PreemptionSource = NProto::SOURCE_NONE;
-        } else if (localMountDelayed) {
-            UpdatePreemptionSource(NProto::SOURCE_DELAYED_LOCAL_MOUNT);
         } else if (preemptionSource != NProto::SOURCE_NONE) {
             UpdatePreemptionSource(preemptionSource);
         }
@@ -327,6 +324,12 @@ void TVolumeInfo::OnMountFinished(
         SharedCountersLockAcquired = false;
         BindingType = NProto::BINDING_REMOTE;
     }
+}
+
+void TVolumeInfo::OnLocalMountDelayed()
+{
+    BindingType = NProto::BINDING_REMOTE;
+    UpdatePreemptionSource(NProto::SOURCE_DELAYED_LOCAL_MOUNT);
 }
 
 void TVolumeInfo::OnClientRemoved(

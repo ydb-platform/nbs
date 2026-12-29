@@ -179,8 +179,9 @@ struct TVolumeInfo
         TSharedServiceCounters& sharedCounters,
         NProto::EPreemptionSource preemptionSource,
         NProto::EVolumeBinding bindingType,
-        const NProto::TError& error,
-        bool localMountDelayed = false);
+        const NProto::TError& error);
+
+    void OnLocalMountDelayed();
 
     void OnClientRemoved(TSharedServiceCounters& sharedCounters);
 

@@ -1599,8 +1599,7 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
             *SharedCounters,
             msg->PreemptionSource,
             msg->BindingType,
-            msg->GetError(),
-            msg->LocalMountDelayed);
+            msg->GetError());
 
         if (VolumeInfo->ShouldSyncManuallyPreemptedVolumes()) {
             SendUpdateManuallyPreemptedVolumes(
@@ -1657,8 +1656,11 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
         *SharedCounters,
         msg->PreemptionSource,
         msg->BindingType,
-        msg->GetError(),
-        msg->LocalMountDelayed);
+        msg->GetError());
+
+    if (msg->LocalMountDelayed) {
+        VolumeInfo->OnLocalMountDelayed();
+    }
 
     LOG_INFO(
         ctx,

@@ -77,7 +77,7 @@ private:
         bool IsPreempted() const;
         bool IsPreemptedByBalancer() const;
 
-        bool IsWaitingForPull() const;
+        bool IsDelayedLocalMount() const;
     };
 
 public:
