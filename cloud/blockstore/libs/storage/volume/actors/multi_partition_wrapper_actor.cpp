@@ -3,10 +3,14 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
+#include <cloud/blockstore/libs/storage/core/compaction_options.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>
 
 #include <contrib/ydb/library/actors/core/log.h>
+
+#include <util/generic/algorithm.h>
+#include <util/generic/guid.h>
 
 using namespace NActors;
 
@@ -134,7 +138,13 @@ void TMultiPartitionWrapperActor::HandleRequest(
     const typename TMethod::TRequest::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
+    auto* msg = ev->Get();
+
+    if constexpr (std::is_same_v<TMethod, TEvVolume::TCompactRangeMethod>) {
+        if (!msg->Record.GetOperationId()) {
+            msg->Record.SetOperationId(CreateGuidAsString());
+        }
+    }
 
     TVector<TPartitionRequest<TMethod>> partitionRequests;
     TBlockRange64 blockRange;
@@ -159,6 +169,43 @@ void TMultiPartitionWrapperActor::HandleRequest(
         auto response = std::make_unique<typename TMethod::TResponse>(error);
         NCloud::Reply(ctx, *ev, std::move(response));
         return;
+    }
+
+    // A status request has no block range. Keep the actual targets for partial
+    // operations so E_NOT_FOUND from a participating tablet is never ignored.
+    if constexpr (std::is_same_v<TMethod, TEvVolume::TCompactRangeMethod>) {
+        const auto& operationId = msg->Record.GetOperationId();
+        const auto cutoff = ctx.Now() - ForcedCompactionHistoryDuration;
+        EraseNodesIf(
+            PartialCompactions,
+            [cutoff](const auto& entry)
+            { return entry.second.LastAccess < cutoff; });
+        if (partitionRequests.size() < Partitions.size()) {
+            TPartialCompaction targets{
+                .PartitionIds = {},
+                .LastAccess = ctx.Now()};
+            for (const auto& request: partitionRequests) {
+                targets.PartitionIds.insert(request.PartitionId);
+            }
+            PartialCompactions.insert_or_assign(
+                operationId,
+                std::move(targets));
+        } else {
+            PartialCompactions.erase(operationId);
+        }
+    } else if constexpr (
+        std::is_same_v<TMethod, TEvVolume::TGetCompactionStatusMethod>)
+    {
+        if (auto* targets =
+                PartialCompactions.FindPtr(msg->Record.GetOperationId()))
+        {
+            targets->LastAccess = ctx.Now();
+            EraseIf(
+                partitionRequests,
+                [targets](const auto& request) {
+                    return !targets->PartitionIds.contains(request.PartitionId);
+                });
+        }
     }
 
     const bool isCrossPartitionRequest =

@@ -26,10 +26,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr TDuration CompactOpHistoryDuration = TDuration::Days(1);
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TForcedCompactionActor final
     : public TActorBootstrapped<TForcedCompactionActor>
 {
@@ -53,9 +49,7 @@ public:
 private:
     void SendCompactionRequest(const TActorContext& ctx);
 
-    void ReplyAndDie(
-        const TActorContext& ctx,
-        const NProto::TError& error = {});
+    void ReplyAndDie(const TActorContext& ctx, const NProto::TError& error);
 
 private:
     STFUNC(StateWork);
@@ -107,6 +101,8 @@ void TForcedCompactionActor::SendCompactionRequest(const TActorContext& ctx)
             set(ToBit(ECompactionOption::Forced)).
             set(ToBit(ECompactionOption::Full)));
 
+    // Only the preceding batches have been acknowledged, even on a retry.
+    request->ForcedCompactionProgress = CurrentRangeIndex;
     NCloud::Send(ctx, Tablet, std::move(request));
 }
 
@@ -114,11 +110,11 @@ void TForcedCompactionActor::ReplyAndDie(
     const TActorContext& ctx,
     const NProto::TError& error)
 {
-    {
-        auto response = std::make_unique<TEvPartitionPrivate::TEvForcedCompactionCompleted>(error);
-        NCloud::Send(ctx, Tablet, std::move(response));
-    }
-
+    auto response =
+        std::make_unique<TEvPartitionPrivate::TEvForcedCompactionCompleted>(
+            error,
+            CurrentRangeIndex);
+    NCloud::Send(ctx, Tablet, std::move(response));
     Die(ctx);
 }
 
@@ -166,11 +162,12 @@ void TForcedCompactionActor::HandleCompactionResponse(
         return;
     }
 
-    CurrentRangeIndex += RangeCountPerRun;
+    CurrentRangeIndex =
+        Min(CurrentRangeIndex + RangeCountPerRun, RangesToCompact.size());
     if (CurrentRangeIndex < RangesToCompact.size()) {
         SendCompactionRequest(ctx);
     } else {
-        ReplyAndDie(ctx);
+        ReplyAndDie(ctx, {});
     }
 }
 
@@ -193,32 +190,33 @@ void TPartitionActor::HandleGetCompactionStatus(
     const TEvVolume::TEvGetCompactionStatusRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
-    ui32 progress = 0;
-    ui32 total = 0;
-    bool isCompleted = false;
+    auto response =
+        std::make_unique<TEvVolume::TEvGetCompactionStatusResponse>();
+    auto& record = response->Record;
+    const auto& operationId = ev->Get()->Record.GetOperationId();
+    const auto& running = State->GetForcedCompactionState();
 
-    NProto::TError result;
-
-    const auto& operationId = msg->Record.GetOperationId();
-    const auto& stateRunning = State->GetForcedCompactionState();
-
-    if (operationId == stateRunning.OperationId) {
-        progress = stateRunning.Progress;
-        total = stateRunning.RangesCount;
-    }  else if (GetCompletedForcedCompactionRanges(operationId, ctx.Now(), total)) {
-        progress = total;
-        isCompleted = true;
-    } else if (IsCompactRangePending(operationId, total)) {
-        isCompleted = false;
+    if (running.IsRunning && operationId == running.OperationId) {
+        record.SetProgress(running.Progress);
+        record.SetTotal(running.RangesCount);
+    } else if (
+        const auto* completed =
+            FindForcedCompactionResult(operationId, ctx.Now()))
+    {
+        record.SetProgress(completed->Progress);
+        record.SetTotal(completed->Total);
+        if (HasError(completed->Error)) {
+            *record.MutableCompactionError() = completed->Error;
+        } else {
+            record.SetIsCompleted(true);
+        }
+    } else if (const auto* pending = FindPendingForcedCompaction(operationId)) {
+        record.SetTotal(pending->RangesToCompact.size());
     } else {
-        result = MakeError(E_NOT_FOUND, "Compact operation not found");
+        *record.MutableError() =
+            MakeError(E_NOT_FOUND, "Compact operation not found");
     }
 
-    auto response = std::make_unique<TEvVolume::TEvGetCompactionStatusResponse>(result);
-    response->Record.SetProgress(progress);
-    response->Record.SetTotal(total);
-    response->Record.SetIsCompleted(isCompleted);
     NCloud::Send(ctx, ev->Sender, std::move(response), ev->Cookie);
 }
 
@@ -226,16 +224,49 @@ void TPartitionActor::HandleForcedCompactionCompleted(
     const TEvPartitionPrivate::TEvForcedCompactionCompleted::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ev);
-    Y_UNUSED(ctx);
-
+    const auto* msg = ev->Get();
     const auto& state = State->GetForcedCompactionState();
-    CompletedForcedCompactionRequests.emplace(
+    if (HasError(msg->GetError())) {
+        LOG_ERROR_S(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            LogTitle.GetWithTime() << " Forced compaction " << state.OperationId
+                                   << " failed after " << msg->Progress
+                                   << " of " << state.RangesCount << " ranges: "
+                                   << FormatError(msg->GetError()));
+    }
+
+    CompletedForcedCompactionRequests.insert_or_assign(
         state.OperationId,
-        TForcedCompactionResult(state.RangesCount, ctx.Now()));
+        TForcedCompactionResult{
+            .Progress = msg->Progress,
+            .Total = state.RangesCount,
+            .Error = msg->GetError(),
+            .CompleteTs = ctx.Now(),
+        });
     State->ResetForcedCompaction();
     Actors.Erase(ev->Sender);
     EnqueueForcedCompaction(ctx);
+}
+
+TVector<ui32> TPartitionActor::GetRangesToCompact(
+    ui64 startIndex,
+    ui32 blocksCount) const
+{
+    const auto& map = State->GetCompactionMap();
+    if (!startIndex && !blocksCount) {
+        return map.GetNonEmptyRanges();
+    }
+
+    if (!blocksCount || startIndex >= State->GetBlocksCount()) {
+        return {};
+    }
+
+    // Keep the exclusive end in 64 bits, including for the last range.
+    return ::xrange<ui64>(
+        map.GetRangeStart(startIndex),
+        Min(startIndex + blocksCount, State->GetBlocksCount()),
+        map.GetRangeSize());
 }
 
 void TPartitionActor::HandleCompactRange(
@@ -260,29 +291,18 @@ void TPartitionActor::HandleCompactRange(
         NCloud::Reply(ctx, requestInfo, std::move(response));
     };
 
-    auto& compactionMap = State->GetCompactionMap();
-
-    TVector<ui32> rangesToCompact;
-    if (msg->Record.GetStartIndex() || msg->Record.GetBlocksCount()) {
-        ui64 startIndex = Min(
-            State->GetBlocksCount(),
-            msg->Record.GetStartIndex());
-
-        ui64 endIndex = Min(
-            State->GetBlocksCount(),
-            msg->Record.GetStartIndex() + msg->Record.GetBlocksCount());
-
-        rangesToCompact = TVector<ui32>(
-            ::xrange(
-                compactionMap.GetRangeStart(startIndex),
-                compactionMap.GetRangeStart(endIndex) + compactionMap.GetRangeSize(),
-                compactionMap.GetRangeSize())
-        );
-    } else {
-        rangesToCompact = compactionMap.GetNonEmptyRanges();
-    }
-
+    auto rangesToCompact = GetRangesToCompact(
+        msg->Record.GetStartIndex(),
+        msg->Record.GetBlocksCount());
     if (!rangesToCompact) {
+        if (msg->Record.GetStartIndex() || msg->Record.GetBlocksCount()) {
+            replyError(
+                ctx,
+                *requestInfo,
+                E_ARGUMENT,
+                "Invalid compaction range");
+            return;
+        }
         replyError(ctx, *requestInfo, S_FALSE, "nothing to compact");
         return;
     }
@@ -314,7 +334,9 @@ void TPartitionActor::AddForcedCompaction(
         i != CompletedForcedCompactionRequests.end();)
     {
         auto prev = i++;
-        if (prev->second.CompleteTs < ctx.Now() - CompactOpHistoryDuration) {
+        if (prev->second.CompleteTs <
+            ctx.Now() - ForcedCompactionHistoryDuration)
+        {
             CompletedForcedCompactionRequests.erase(prev);
         }
     }
@@ -365,37 +387,33 @@ void TPartitionActor::EnqueueForcedCompaction(const TActorContext& ctx)
     Actors.Insert(actorId);
 }
 
-bool TPartitionActor::GetCompletedForcedCompactionRanges(
+const TPartitionActor::TForcedCompactionResult*
+TPartitionActor::FindForcedCompactionResult(
     const TString& operationId,
-    TInstant now,
-    ui32& ranges)
+    TInstant now)
 {
     auto it = CompletedForcedCompactionRequests.find(operationId);
     if (it == CompletedForcedCompactionRequests.end()) {
-        return false;
+        return nullptr;
     }
 
-    if (it->second.CompleteTs < now - CompactOpHistoryDuration) {
+    if (it->second.CompleteTs < now - ForcedCompactionHistoryDuration) {
         CompletedForcedCompactionRequests.erase(it);
-        return false;
+        return nullptr;
     }
 
-    ranges = it->second.NumRanges;
-
-    return true;
+    return &it->second;
 }
 
-bool TPartitionActor::IsCompactRangePending(
-        const TString& operationId,
-        ui32& ranges) const
+const TPartitionActor::TForcedCompactionInfo*
+TPartitionActor::FindPendingForcedCompaction(const TString& operationId) const
 {
     for (const auto& r : PendingForcedCompactionRequests) {
         if (r.OperationId == operationId) {
-            ranges = r.RangesToCompact.size();
-            return true;
+            return &r;
         }
     }
-    return false;
+    return nullptr;
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

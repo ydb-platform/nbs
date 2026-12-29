@@ -176,9 +176,18 @@ private:
     {
         Y_UNUSED(requestNo);
 
+        MergeCommonFields(src, dst);
+        if (src.GetCompactionError().GetCode() >
+            dst.GetCompactionError().GetCode())
+        {
+            *dst.MutableCompactionError() =
+                std::move(*src.MutableCompactionError());
+        }
         dst.SetProgress(src.GetProgress() + dst.GetProgress());
         dst.SetTotal(src.GetTotal() + dst.GetTotal());
-        dst.SetIsCompleted(src.GetIsCompleted() && dst.GetIsCompleted());
+        dst.SetIsCompleted(
+            dst.GetIsCompleted() && src.GetIsCompleted() &&
+            !HasError(dst.GetError()) && !HasError(dst.GetCompactionError()));
     }
 
     void Merge(
@@ -461,8 +470,11 @@ void TMultiPartitionRequestActor<TMethod>::ProcessPartitionResponse(
     typename TMethod::TResponse::ProtoRecordType& response,
     const NActors::TActorContext& ctx)
 {
-    // CheckRange collects results from every partition, including failures.
-    constexpr bool waitsForAllPartitions = IsCheckRangeMethod<TMethod>;
+    // Collect partial results from every participating partition, including
+    // failures.
+    constexpr bool waitsForAllPartitions =
+        IsCheckRangeMethod<TMethod> ||
+        std::is_same_v<TMethod, TEvVolume::TGetCompactionStatusMethod>;
     const bool repliesWithThisFailure =
         !waitsForAllPartitions && HasError(response.GetError());
 

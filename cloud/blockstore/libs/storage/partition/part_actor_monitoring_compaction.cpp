@@ -56,12 +56,11 @@ void TPartitionActor::HandleHttpInfo_ForceCompaction(
         ui64 startIndex = Min(State->GetBlocksCount(), blockIndex);
         ui64 endIndex = Min(State->GetBlocksCount(), blockIndex + blocksCount);
 
-        rangesToCompact = TVector<ui32>(
-            ::xrange(
-                compactionMap.GetRangeStart(startIndex),
-                compactionMap.GetRangeStart(endIndex) + compactionMap.GetRangeSize(),
-                compactionMap.GetRangeSize())
-        );
+        rangesToCompact = TVector<ui32>(::xrange(
+            compactionMap.GetRangeStart(startIndex),
+            compactionMap.GetRangeStart(endIndex) +
+                compactionMap.GetRangeSize(),
+            compactionMap.GetRangeSize()));
     } else {
         rangesToCompact = compactionMap.GetNonEmptyRanges();
     }

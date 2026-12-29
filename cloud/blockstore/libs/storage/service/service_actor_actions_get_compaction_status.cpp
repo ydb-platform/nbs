@@ -148,7 +148,12 @@ void TGetCompactionStatusActionActor::HandleGetCompactionStatusResponse(
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
-    msg->Record.MutableHeaders()->ClearTrace();
+    if (HasError(msg->GetError())) {
+        HandleError(ctx, msg->GetError());
+        return;
+    }
+
+    msg->Record.ClearHeaders();
 
     TString response;
     google::protobuf::util::MessageToJsonString(msg->Record, &response);

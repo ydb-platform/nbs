@@ -142,8 +142,10 @@ def compact_disk(nbs_client_binary_path, nbs_port):
         ])
         compaction_status_json = json.loads(compaction_status)
         logging.info(f"compaction_status: {compaction_status}")
-        is_completed = False if "IsCompleted" not in compaction_status_json \
-            else compaction_status_json["IsCompleted"]
+        error = compaction_status_json.get("Error") or compaction_status_json.get("CompactionError")
+        if error:
+            raise AssertionError(f"Compaction {operation_id} failed: {error}")
+        is_completed = compaction_status_json.get("IsCompleted", False)
         if not is_completed:
             time.sleep(1)
 

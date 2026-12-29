@@ -362,6 +362,7 @@ struct TEvPartitionPrivate
         ECompactionMode Mode = RangeCompaction;
         TVector<ui32> RangeBlockIndices;
         TCompactionOptions CompactionOptions;
+        std::optional<ui32> ForcedCompactionProgress;
 
         TCompactionRequest() = default;
 
@@ -784,6 +785,7 @@ struct TEvPartitionPrivate
 
     struct TForcedCompactionCompleted
     {
+        ui32 Progress;
     };
 
 
