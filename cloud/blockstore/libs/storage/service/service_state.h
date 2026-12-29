@@ -28,6 +28,7 @@ struct TClientInfo
 {
     TString ClientId;
     TString DiskId;
+    TString InstanceId;
     NProto::EVolumeAccessMode VolumeAccessMode = NProto::VOLUME_ACCESS_READ_WRITE;
     NProto::EVolumeMountMode VolumeMountMode = NProto::VOLUME_MOUNT_LOCAL;
     bool ForceRemoteBinding = false;
@@ -180,6 +181,8 @@ struct TVolumeInfo
         NProto::EVolumeBinding bindingType,
         const NProto::TError& error);
 
+    void OnLocalMountDelayed();
+
     void OnClientRemoved(TSharedServiceCounters& sharedCounters);
 
     NProto::EVolumeBinding CalcVolumeBinding(
@@ -193,6 +196,10 @@ struct TVolumeInfo
     {
         return SyncManuallyPreemptedVolumesRequired;
     }
+
+    bool CanDelayLocalMountOnStartup(
+        NProto::EVolumeBinding requestedBinding,
+        NProto::EPreemptionSource requestedSource) const;
 
 private:
     void UpdateSyncManuallyPreemptedVolumes(NProto::EPreemptionSource oldSource)

@@ -1924,4 +1924,9 @@ message TStorageServiceConfig
     // current owner, e.g. when a client restarts on another host before its
     // previous mount is released. Zero (the default) disables silencing.
     optional uint32 MountConflictSilenceDurationSeconds = 584 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Defer local startup of Hive-managed volumes to the volume balancer.
+    // Read-only clients and existing writers can keep remote binding if no
+    // tablet restart is required. New writers normally trigger a local restart.
+    optional bool DelayLocalMountOnStartup = 585 [(NMarkers.AllowRuntimeUpdate) = true];
 }

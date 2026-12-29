@@ -66,8 +66,12 @@ bool TVolumeBalancerState::TVolumeInfo::IsPreempted() const
 
 bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
 {
-    return !IsLocal &&
-           PreemptionSource == NProto::EPreemptionSource::SOURCE_BALANCER;
+    return !IsLocal && PreemptionSource == NProto::SOURCE_BALANCER;
+}
+
+bool TVolumeBalancerState::TVolumeInfo::IsDelayedLocalMount() const
+{
+    return !IsLocal && PreemptionSource == NProto::SOURCE_DELAYED_LOCAL_MOUNT;
 }
 
 TVolumeBalancerState::TVolumeBalancerState(
@@ -222,7 +226,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
         }
     }
 
-    // Reset suffer statistics for local or manually preempted tablets
+    // Reset suffer statistics for all tablets except preempted
     if (!info.IsPreemptedByBalancer()) {
         info.SufferStatistics.Reset();
     }
@@ -509,9 +513,15 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
     const TVolumeInfo& volume,
     TInstant now) const
 {
-    return IsPreemptionEnabled(diskId, volume) &&
-           volume.IsPreemptedByBalancer() && volume.NextPullAttempt <= now &&
-           !VolumesInProgress.contains(diskId);
+    if (volume.NextPullAttempt > now || VolumesInProgress.contains(diskId)) {
+        return false;
+    }
+    if (volume.IsDelayedLocalMount()) {
+        return StorageConfig->GetDelayLocalMountOnStartup() &&
+               VolumeBalancerSwitch->IsBalancerEnabled();
+    }
+    return volume.IsPreemptedByBalancer() &&
+           IsPreemptionEnabled(diskId, volume);
 }
 
 std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(

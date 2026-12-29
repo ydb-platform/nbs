@@ -76,6 +76,8 @@ private:
         // (by the balancer, manually or at the initial mount).
         bool IsPreempted() const;
         bool IsPreemptedByBalancer() const;
+
+        bool IsDelayedLocalMount() const;
     };
 
 public:
