@@ -450,6 +450,32 @@ TEST_F(TDeviceMapperTest, ShouldUpdateMappingSizeOnCreate)
     ASSERT_NO_FATAL_FAILURE(CheckIO(device, DEVICE_SIZE));
 }
 
+TEST_F(TDeviceMapperTest, ShouldFinishInterruptedResizeOnCreate)
+{
+    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
+    TFile device(MappedPath, OpenExisting | RdWr);
+    ASSERT_NO_FATAL_FAILURE(CheckIO(device));
+
+    // Stop before resume, as if the server crashed after loading the new table.
+    ASSERT_TRUE(IsSuccess(Mapper->Suspend(Path, MappedPath)));
+    ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
+    ASSERT_TRUE(IsSuccess(Mapper->Resize(Path, MappedPath, 2 * DEVICE_SIZE)));
+    ASSERT_NO_FATAL_FAILURE(CheckMappingFlags(
+        DM_ACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG | DM_INACTIVE_PRESENT_FLAG,
+        DM_DEFERRED_REMOVE));
+
+    auto restored = CreateDeviceMapper(
+        Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+        ControlPath);
+    ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
+
+    ASSERT_NO_FATAL_FAILURE(CheckMappingFlags());
+    ASSERT_NO_FATAL_FAILURE(CheckTable(2 * DEVICE_SIZE));
+    ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
+    ASSERT_NO_FATAL_FAILURE(CheckData(device));
+    ASSERT_NO_FATAL_FAILURE(CheckIO(device, DEVICE_SIZE));
+}
+
 TEST_P(TNodeConflictTest, ShouldPreserveConflictingFile)
 {
     const bool existingMapping = GetParam();
