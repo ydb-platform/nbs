@@ -163,19 +163,14 @@ TRcBuf AllocateBuffer(
     const TWriteRequestContext& requestContext,
     ui32 bufferSize)
 {
-    TRcBuf putData;
     if (requestContext.EnableRdmaForWrites) {
-        IRcBufAllocator* allocator = ctx.ActorSystem()->GetRcBufAllocator();
-        if (allocator) {
-            putData = allocator->AllocRcBuf(bufferSize, 0, 0);
-        }
+        return ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
+            bufferSize,
+            0,
+            0)
     }
 
-    if (!putData) {
-        putData = TRcBuf(TString::Uninitialized(bufferSize));
-    }
-
-    return putData;
+    return TRcBuf(TString::Uninitialized(bufferSize);
 }
 
 /**
