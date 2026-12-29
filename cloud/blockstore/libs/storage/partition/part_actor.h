@@ -119,6 +119,32 @@ class TPartitionActor final
     friend TIOCompanionClient;
 
 private:
+    enum class ETidyUpState
+    {
+        Off,
+        Running,
+        Completed,
+    };
+
+    ETidyUpState TidyUpState = ETidyUpState::Off;
+
+    struct TTidyUpReadiness
+    {
+        bool Flush = false;
+        bool TrimFreshLog = false;
+        bool Compaction = false;
+        bool Cleanup = false;
+        bool CollectGarbage = false;
+
+        bool AllReady() const
+        {
+            return Flush && TrimFreshLog && Compaction && Cleanup &&
+                CollectGarbage;
+        }
+    };
+
+    TTidyUpReadiness TidyUpReadiness;
+
     const ui64 StartTime = GetCycleCount();
     const TStorageConfigPtr Config;
     const NProto::TPartitionConfig PartitionConfig;
@@ -202,7 +228,8 @@ public:
         ui32 partitionIndex,
         ui32 siblingCount,
         const NActors::TActorId& volumeActorId,
-        ui64 volumeTabletId);
+        ui64 volumeTabletId,
+    bool tidyUpPartitionMode);
     ~TPartitionActor() override;
 
     static constexpr ui32 LogComponent = TBlockStoreComponents::PARTITION;
@@ -249,6 +276,19 @@ private:
     [[nodiscard]] static TFlushThresholds BuildFlushThresholds(
         const TStorageConfig& config,
         const NProto::TPartitionConfig& partitionConfig);
+
+    [[nodiscard]] ui32 GetMaxBlobsPerRangeInTidyUpMode() const;
+    [[nodiscard]] ui32 GetCleanupThreshold() const;
+    [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
+    [[nodiscard]] bool ShouldUseTidyUpThresholds() const;
+
+    void ProcessTidyUp(const NActors::TActorContext& ctx);
+    void ReportNothingToFlush();
+    void ReportNothingToTrimFreshLog();
+    void ReportNothingToCompact();
+    void ReportNothingToCleanup();
+    void ReportNoGarbageToCollect();
+
     bool ShouldFlush(const NActors::TActorContext& ctx);
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
     void EnqueueCompactionIfNeeded(const NActors::TActorContext& ctx);

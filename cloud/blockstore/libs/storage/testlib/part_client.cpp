@@ -35,6 +35,13 @@ TPartitionClient::TPartitionClient(
         NKikimr::GetPipeConfigWithRetries());
 }
 
+ui64 TPartitionClient::GetBlobCount()
+{
+    const auto response = StatPartition();
+    const auto& stats = response->Record.GetStats();
+    return stats.GetMixedBlobsCount() + stats.GetMergedBlobsCount();
+}
+
 void TPartitionClient::RebootTablet()
 {
     TVector<ui64> tablets = {TabletId};

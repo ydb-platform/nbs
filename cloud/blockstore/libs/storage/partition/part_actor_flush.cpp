@@ -496,6 +496,7 @@ void TPartitionActor::EnqueueFlushIfNeeded(const TActorContext& ctx)
     }
 
     if (!ShouldFlush(ctx)) {
+        ReportNothingToFlush();
         return;
     }
 
@@ -893,6 +894,7 @@ void TPartitionActor::HandleFlushCompleted(
     EnqueueTrimFreshLogIfNeeded(ctx);
     EnqueueFlushIfNeeded(ctx);
     EnqueueCleanupIfNeeded(ctx);
+    ProcessTidyUp(ctx);
     ProcessCommitQueue(ctx);
 }
 
