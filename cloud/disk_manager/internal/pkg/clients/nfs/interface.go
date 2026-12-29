@@ -251,6 +251,14 @@ type Client interface {
 		maxNodes uint64,
 	) error
 
+	UpdateQuota(
+		ctx context.Context,
+		filesystemID string,
+		name string,
+		maxBytes uint64,
+		maxNodes uint64,
+	) error
+
 	DeleteQuota(ctx context.Context, filesystemID string, name string) error
 
 	ListQuotas(ctx context.Context, filesystemID string) ([]Quota, error)

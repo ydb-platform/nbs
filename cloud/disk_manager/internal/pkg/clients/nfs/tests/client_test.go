@@ -1028,6 +1028,19 @@ func TestQuotas(t *testing.T) {
 	require.Equal(t, uint64(1024*1024), quotas[0].MaxBytes)
 	require.Equal(t, uint64(10), quotas[0].MaxNodes)
 
+	err = client.UpdateQuota(ctx, filesystemID, "quota", 2*1024*1024, 20)
+	require.NoError(t, err)
+
+	quotas, err = client.ListQuotas(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Len(t, quotas, 1)
+	require.Equal(t, quotaID, quotas[0].QuotaID)
+	require.Equal(t, uint64(2*1024*1024), quotas[0].MaxBytes)
+	require.Equal(t, uint64(20), quotas[0].MaxNodes)
+
+	err = client.UpdateQuota(ctx, filesystemID, "other", 1024*1024, 10)
+	require.ErrorContains(t, err, "quota does not exist")
+
 	session, err := client.CreateSession(ctx, filesystemID, "", false)
 	require.NoError(t, err)
 	defer session.Close(ctx)

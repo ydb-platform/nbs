@@ -2254,6 +2254,60 @@ func TestClientCreateQuotaError(t *testing.T) {
 	registryMock.AssertAllExpectations(t)
 }
 
+func TestClientUpdateQuotaSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "UpdateQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"UpdateQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(&protos.TQuota{
+		QuotaId:  1,
+		Name:     "quota",
+		MaxBytes: 1024,
+		MaxNodes: 10,
+	}, nil)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.UpdateQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientUpdateQuotaError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "UpdateQuota", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"UpdateQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(nil, testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.UpdateQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
 func TestClientDeleteQuotaSuccess(t *testing.T) {
 	ctx := context.Background()
 	registryMock := metrics_mocks.NewRegistryMock()
