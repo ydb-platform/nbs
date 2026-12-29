@@ -1101,6 +1101,7 @@ void TMountRequestActor::HandleGentlePreemptionRequestProcessed(
     }
 
     if (!ShouldWaitVolumeAfterGentlePreemption) {
+        VolumeStarted = true;
         Error = error;
         NotifyAndDie(ctx);
         return;
