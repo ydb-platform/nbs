@@ -55,6 +55,13 @@ public:
         return PostponedRequests.size();
     }
 
+    bool IsProcessingPostponedRequest() const override
+    {
+        // StartFlushing() and OnShutDown() release the front event before
+        // calling Owner.Receive(), leaving its queue entry in place.
+        return !PostponedRequests.empty() && !PostponedRequests.front().Event;
+    }
+
     void ResetPolicy(ITabletThrottlerPolicy& policy) override
     {
         Policy = policy;
@@ -71,6 +78,9 @@ public:
         while (PostponedRequests.size()) {
             auto& x = PostponedRequests.front();
             x.CallContext->Advance(GetCycleCount());
+            // The call context can be reused by a retry as soon as the owner
+            // replies, so it should be reset before that.
+            x.CallContext->SetPostponeTs(TInstant::Zero());
 
             TAutoPtr<NActors::IEventHandle> ev = x.Event.release();
             Owner.Receive(ev);
@@ -136,11 +146,10 @@ public:
             rejected = true;
         } else {
             const auto nowTs = ctx.Now();
-            // Outside of a flush, PostponeTs can only be left from an earlier
-            // attempt, e.g. the one rejected by OnShutDown.
+            const auto postponeTs = callContext->GetPostponeTs();
             TDuration queueTime = TDuration::Zero();
-            if (PostponedQueueFlushInProgress) {
-                queueTime = nowTs - callContext->GetPostponeTs();
+            if (postponeTs) {
+                queueTime = nowTs - postponeTs;
             }
             const auto delay = Policy.SuggestDelay(nowTs, queueTime, requestInfo);
 

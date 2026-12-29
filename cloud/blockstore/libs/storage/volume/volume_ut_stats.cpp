@@ -518,26 +518,6 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 FormatError(response->GetError()));
         }
 
-        // Previously postponed request should not be recorded in ingestion
-        // stats.
-        {
-            auto writeRequest = volume.CreateWriteBlocksRequest(
-                TBlockRange64::WithLength(200, 100),
-                clientInfo.GetClientId(),
-                'B');
-            const auto timestamp = time - TDuration::Seconds(5);
-            writeRequest->Record.MutableHeaders()->SetTimestamp(
-                timestamp.MicroSeconds());
-            writeRequest->CallContext->SetPostponeTs(
-                timestamp + TDuration::Seconds(1));
-
-            volume.SendToPipe(std::move(writeRequest));
-            auto response = volume.RecvWriteBlocksResponse();
-            UNIT_ASSERT_C(
-                !HasError(response->GetError()),
-                FormatError(response->GetError()));
-        }
-
         {
             auto zeroRequest = volume.CreateZeroBlocksRequest(
                 TBlockRange64::WithLength(300, 100),
@@ -573,14 +553,6 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
         UNIT_ASSERT_GE(zeroIndex, 23);
         UNIT_ASSERT_VALUES_UNEQUAL(zeroIndex, NPOS);
 
-        // Previously postponed request should not be recorded in ingestion
-        // stats.
-        const size_t writeCount = Accumulate(
-            writeBuckets,
-            0UL,
-            [](size_t acc, const auto& bucket) { return acc + bucket.second; });
-        UNIT_ASSERT_VALUES_EQUAL(1, writeCount);
-
         // Make sure that retry request is not recorded in ingestion stats.
         {
             auto readRequest = volume.CreateReadBlocksRequest(
@@ -605,6 +577,62 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             return bucket.second == 1;
         });
         UNIT_ASSERT_VALUES_EQUAL(readIndex2, NPOS);
+    }
+
+    Y_UNIT_TEST(ShouldRecordIngestTimeOncePerPostponedWriteOnShutdown)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetThrottlingEnabled(true);
+        config.SetUsePullSchemeForVolumeStatistics(true);
+        auto runtime = PrepareTestActorRuntime(config);
+
+        constexpr ui32 WriteCount = 2;
+        constexpr ui32 BlocksPerWrite = 3;
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            2 * DefaultBlockSize,
+            2,
+            100,
+            WriteCount * BlocksPerWrite * DefaultBlockSize,
+            true,
+            1,
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
+        volume.WaitReady();
+
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0);
+        volume.AddClient(clientInfo);
+
+        // The second write arrives while the first is already queued.
+        for (ui32 i = 0; i < WriteCount; ++i) {
+            volume.SendWriteBlocksRequest(
+                TBlockRange64::WithLength(i * BlocksPerWrite, BlocksPerWrite),
+                clientInfo.GetClientId());
+            TEST_NO_RESPONSE(runtime, WriteBlocks);
+        }
+
+        volume.GracefulShutdown();
+        for (ui32 i = 0; i < WriteCount; ++i) {
+            TEST_RESPONSE(volume, WriteBlocks, E_REJECTED, WaitTimeout);
+        }
+
+        volume.SendToPipe(std::make_unique<
+                          TEvStatsService::TEvGetServiceStatisticsRequest>());
+        auto response = volume.RecvResponse<
+            TEvStatsService::TEvGetServiceStatisticsResponse>();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        UNIT_ASSERT(response->VolumeCounters);
+        const auto& counters = *response->VolumeCounters->VolumeSelfCounters;
+        UNIT_ASSERT_VALUES_EQUAL(
+            WriteCount,
+            counters.Cumulative.ThrottlerPostponedRequests.Value);
+        const auto ingestedWrites = Accumulate(
+            counters.IngestTimeRequestCounters.WriteBlocks.GetBuckets(),
+            0UL,
+            [](size_t acc, const auto& bucket) { return acc + bucket.second; });
+        UNIT_ASSERT_VALUES_EQUAL(WriteCount, ingestedWrites);
     }
 
     Y_UNIT_TEST(ShouldReportCpuConsumptionAndNetUtilizationForNrdPartitions)

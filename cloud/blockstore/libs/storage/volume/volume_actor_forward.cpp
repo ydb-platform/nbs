@@ -16,6 +16,7 @@
 #include <cloud/storage/core/libs/common/media.h>
 #include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
+#include <cloud/storage/core/libs/throttling/tablet_throttler.h>
 
 #include <contrib/ydb/core/base/logoblob.h>
 
@@ -100,13 +101,11 @@ void TVolumeActor::UpdateIngestTimeStats(
         return;
     }
 
-    const auto* msg = ev->Get();
-    // If the request was postponed, it has already been taken into account in
-    // the ingest time stats.
-    if (msg->CallContext->GetPostponeTs() != TInstant::Zero()) {
+    if (Throttler->IsProcessingPostponedRequest()) {
         return;
     }
 
+    const auto* msg = ev->Get();
     const auto& headers = msg->Record.GetHeaders();
     if (headers.GetRetryNumber() > 0) {
         return;
