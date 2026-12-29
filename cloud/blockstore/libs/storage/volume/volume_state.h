@@ -950,10 +950,15 @@ private:
         TInstant referenceTimestamp,
         ui64 clientMountSeqNumber) const;
 
-    // Returns the flags for the E_BS_MOUNT_CONFLICT error: the error is silent
-    // while the conflict with the owner of the mount is younger than
-    // MountConflictSilenceDurationSeconds.
-    ui32 RegisterMountConflict(const TString& ownerClientId, TInstant now);
+    // The error is silent while the conflict with the owner of the mount is
+    // younger than MountConflictSilenceDurationSeconds.
+    NProto::TError MakeMountConflictError(
+        const TString& ownerClientId,
+        TInstant now,
+        TString message);
+
+    // Returns the start time of the conflict with the owner of the mount.
+    TInstant RegisterMountConflict(const TString& ownerClientId, TInstant now);
     void UnregisterMountConflict(const TString& ownerClientId);
 
     bool CanAcceptClient(
