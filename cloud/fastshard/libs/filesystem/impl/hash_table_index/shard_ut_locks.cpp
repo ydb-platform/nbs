@@ -105,9 +105,11 @@ struct TShardFixture
         return response.GetHandle();
     }
 
-    ui32 Close(ui64 handle)
+    ui32 Close(const TString& clientId, ui64 handle)
     {
         TDestroyHandleRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(clientId);
         request.SetHandle(handle);
         auto response = Shard->DestroyHandle(request).GetValueSync();
         return response.GetError().GetCode();
@@ -232,7 +234,7 @@ TEST(HashTableIndexShardLocksTest, ReleasesLocksUponDestroyHandle)
     ASSERT_EQ(Max<ui64>(), response.GetLength());
     ASSERT_EQ(1U, fx.LockCount());
 
-    ASSERT_EQ(S_OK, fx.Close(fx.Handle1));
+    ASSERT_EQ(S_OK, fx.Close("client1", fx.Handle1));
     ASSERT_EQ(0U, fx.LockCount());
 
     ASSERT_EQ(S_OK, fx.Acquire(fx.Handle2, 0, 0, E_EXCLUSIVE, E_FLOCK));

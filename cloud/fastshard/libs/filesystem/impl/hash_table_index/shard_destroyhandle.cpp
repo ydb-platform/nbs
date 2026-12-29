@@ -25,10 +25,55 @@ THashTableIndexShardImpl::DestroyHandle(
         std::lock_guard g(Mutex);
         wcg.Init();
 
+        TSessionTableSlot session;
+        auto error = EnsureSession(
+            lc,
+            "DestroyHandle",
+            request.GetHeaders(),
+            writeContext,
+            &session);
+        if (HasError(error)) {
+            *response.MutableError() = std::move(error);
+            return response;
+        }
+
+        //
+        // Same as in the tablet: a handle which does not exist or belongs to
+        // another session is not an error, e.g. upon a retry of a request
+        // whose response was lost. The handles of the previous generations of
+        // the session are destroyed: nothing else cleans them up yet.
+        //
+
+        THandleSlot handle{};
+        error = Handles.GetForUpdate(
+            request.GetHandle(),
+            writeContext,
+            &handle);
+        const bool invalidHandle = error.GetCode() == E_FS_BADHANDLE
+            || (!HasError(error) && handle.SessionKey != session.SessionKey);
+        if (invalidHandle) {
+            SILK_DEBUG(
+                "[%s] DestroyHandle invalid handle: %s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = MakeError(S_FALSE, "Invalid handle");
+            return response;
+        }
+
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] DestroyHandle::Handles.GetForUpdate error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            return response;
+        }
+
         TNodeHandlesSlot nodeHandles{};
         i64 lockCount = 0;
 
-        auto error = Handles.Delete(
+        error = Handles.Delete(
             request.GetHandle(),
             writeContext,
             &nodeHandles);

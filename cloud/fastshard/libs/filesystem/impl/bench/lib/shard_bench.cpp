@@ -500,6 +500,7 @@ void CreateDestroyHandleBench(
             }
 
             TDestroyHandleRequest request;
+            SetSession(request);
             request.SetHandle(handles[slot]);
             return ToError(
                 shard.DestroyHandle(std::move(request)),

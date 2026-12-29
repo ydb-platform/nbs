@@ -6,6 +6,8 @@
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <silk/util/logger.h>
 
@@ -123,6 +125,35 @@ struct TShardFixture
         request.MutableHeaders()->SetClientId(clientId);
         request.MutableHeaders()->SetSessionId(sessionId);
         return Shard->DestroySessionInternal(request).GetValueSync().GetError();
+    }
+
+    TCreateHandleResponse CreateHandle(
+        const TString& clientId,
+        const TString& sessionId,
+        const TString& name)
+    {
+        TCreateHandleRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(sessionId);
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(name);
+        request.SetMode(0644);
+        request.SetFlags(
+            ProtoFlag(TCreateHandleRequest::E_CREATE) |
+            ProtoFlag(TCreateHandleRequest::E_WRITE));
+        return Shard->CreateHandle(request).GetValueSync();
+    }
+
+    NCloud::NProto::TError DestroyHandle(
+        const TString& clientId,
+        const TString& sessionId,
+        ui64 handle)
+    {
+        TDestroyHandleRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(sessionId);
+        request.SetHandle(handle);
+        return Shard->DestroyHandle(request).GetValueSync().GetError();
     }
 
     TFileSystemShardStats Stats()
@@ -507,6 +538,66 @@ TEST(HashTableIndexShardSessionsTest, IgnoresDestroyOfAnotherSessionOfClient)
 
     error = fx.Reset("client", "session");
     EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+}
+
+TEST(HashTableIndexShardSessionsTest, DestroysOnlyHandlesOfItsSession)
+{
+    TShardFixture fx;
+    auto error = fx.Start();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    for (const auto& [clientId, sessionId]: {
+        std::pair{"client1", "session1"},
+        std::pair{"client2", "session2"}})
+    {
+        auto response = fx.Create(clientId, sessionId);
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    auto response = fx.CreateHandle("client1", "session1", "file");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    ui64 handle = response.GetHandle();
+
+    //
+    // Same as in the tablet: a request without a session is rejected, a
+    // handle of another session is left intact.
+    //
+
+    error = fx.DestroyHandle("client3", "session3", handle);
+    EXPECT_EQ(E_FS_INVALID_SESSION, error.GetCode()) << FormatError(error);
+    error = fx.DestroyHandle("client2", "session2", handle);
+    EXPECT_EQ(S_FALSE, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(1U, fx.Stats().UsedHandleCount);
+
+    error = fx.DestroyHandle("client1", "session1", handle);
+    EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(0U, fx.Stats().UsedHandleCount);
+
+    //
+    // A retry of the request: nothing to destroy, nothing is written.
+    //
+
+    const ui64 linksBefore = fx.Group->WriteLinks.size();
+    error = fx.DestroyHandle("client1", "session1", handle);
+    EXPECT_EQ(S_FALSE, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(linksBefore, fx.Group->WriteLinks.size());
+
+    //
+    // A handle of a previous generation of the session is destroyed.
+    //
+
+    response = fx.CreateHandle("client1", "session1", "file");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    handle = response.GetHandle();
+
+    error = fx.Reset("client1", "session1");
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    error = fx.DestroyHandle("client1", "session1", handle);
+    EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(0U, fx.Stats().UsedHandleCount);
 }
 
 TEST(HashTableIndexShardSessionsTest, RejectsResetOfAnotherSessionOfClient)
