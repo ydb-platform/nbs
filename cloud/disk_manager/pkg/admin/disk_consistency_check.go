@@ -313,7 +313,7 @@ func checkDiskConsistency(
 
 	var baseCandidates []string
 	if len(idsByType[diskConsistencyDiskTypeBase]) != 0 {
-		dmBaseIDs, err := poolStorage.ListExistingBaseDiskIDs(ctx)
+		dmBaseIDs, err := poolStorage.ListExistingBaseDiskIDs(ctx, zoneID)
 		if err != nil {
 			return nil, fmt.Errorf("reading DM base disks: %w", err)
 		}
@@ -330,7 +330,7 @@ func checkDiskConsistency(
 
 	var commonCandidates []string
 	if len(idsByType[diskConsistencyDiskTypeCommon]) != 0 {
-		dmCommonIDs, err := resourceStorage.ListExistingDiskIDs(ctx)
+		dmCommonIDs, err := resourceStorage.ListExistingDiskIDs(ctx, zoneID)
 		if err != nil {
 			return nil, fmt.Errorf("reading DM common disks: %w", err)
 		}

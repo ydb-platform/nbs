@@ -49,7 +49,7 @@ func newDiskConsistencyStorage(
 	t.Helper()
 
 	storage := pool_mocks.NewStorageMock()
-	storage.On("ListExistingBaseDiskIDs", mock.Anything).
+	storage.On("ListExistingBaseDiskIDs", mock.Anything, "cell").
 		Return(existingIDs, err).Once()
 	t.Cleanup(func() {
 		storage.AssertExpectations(t)
@@ -74,7 +74,7 @@ func newDiskConsistencyResourceStorage(
 	t.Helper()
 
 	storage := resource_mocks.NewStorageMock()
-	storage.On("ListExistingDiskIDs", mock.Anything).
+	storage.On("ListExistingDiskIDs", mock.Anything, "cell").
 		Return(existingIDs, err).Once()
 	t.Cleanup(func() {
 		storage.AssertExpectations(t)

@@ -322,6 +322,7 @@ func (s *storageYDB) getDiskMeta(
 func (s *storageYDB) listExistingDiskIDs(
 	ctx context.Context,
 	session *persistence.Session,
+	zoneID string,
 ) ([]string, error) {
 
 	res, err := session.StreamExecuteRO(
@@ -329,14 +330,16 @@ func (s *storageYDB) listExistingDiskIDs(
 		fmt.Sprintf(
 			`--!syntax_v1
 			pragma TablePathPrefix = "%v";
+			declare $zone_id as Utf8;
 			declare $deleted as Int64;
 
 			select id
 			from disks
-			where status != $deleted
+			where zone_id = $zone_id and status != $deleted
 			`,
 			s.disksPath,
 		),
+		persistence.ValueParam("$zone_id", persistence.UTF8Value(zoneID)),
 		persistence.ValueParam(
 			"$deleted",
 			persistence.Int64Value(int64(diskStatusDeleted)),
@@ -365,6 +368,8 @@ func (s *storageYDB) listExistingDiskIDs(
 		return nil, errors.NewRetriableError(err)
 	}
 
+	// NextResultSet may return false on cancellation while res.Err() is nil.
+	// Check ctx.Err() to avoid returning a partial result as complete.
 	err = ctx.Err()
 	if err != nil {
 		return nil, err
@@ -1091,6 +1096,7 @@ func (s *storageYDB) GetDiskMeta(
 
 func (s *storageYDB) ListExistingDiskIDs(
 	ctx context.Context,
+	zoneID string,
 ) ([]string, error) {
 
 	var existingIDs []string
@@ -1098,7 +1104,7 @@ func (s *storageYDB) ListExistingDiskIDs(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			existingIDs, err = s.listExistingDiskIDs(ctx, session)
+			existingIDs, err = s.listExistingDiskIDs(ctx, session, zoneID)
 			return err
 		},
 	)

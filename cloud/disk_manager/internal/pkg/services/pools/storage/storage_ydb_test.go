@@ -4474,7 +4474,7 @@ func TestStorageYDBListExistingBaseDiskIDs(t *testing.T) {
 	storage := newStorage(t, ctx, db)
 
 	t.Run("empty storage", func(t *testing.T) {
-		ids, err := storage.ListExistingBaseDiskIDs(ctx)
+		ids, err := storage.ListExistingBaseDiskIDs(ctx, "zone-a")
 		require.NoError(t, err)
 		require.Empty(t, ids)
 	})
@@ -4519,7 +4519,7 @@ func TestStorageYDBListExistingBaseDiskIDs(t *testing.T) {
 	}
 
 	expectedIDs := []string{
-		"scheduling", "creating", "ready", "deleting", "creation-failed",
+		"scheduling", "ready",
 	}
 
 	for i := 0; i < bulkDiskCount; i++ {
@@ -4552,8 +4552,8 @@ func TestStorageYDBListExistingBaseDiskIDs(t *testing.T) {
 				status: Int64
 			>>;
 
-			upsert into base_disks (id, status)
-			values ("null-status", null);
+			upsert into base_disks (id, zone_id, status)
+			values ("null-status", "zone-a", null);
 
 			upsert into base_disks
 			select * from AS_TABLE($base_disks)
@@ -4568,17 +4568,27 @@ func TestStorageYDBListExistingBaseDiskIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, res.Close())
 
-	t.Run("all live IDs across cells and statuses", func(t *testing.T) {
-		ids, err := storage.ListExistingBaseDiskIDs(ctx)
+	t.Run("live IDs in selected cell beyond result limit", func(t *testing.T) {
+		ids, err := storage.ListExistingBaseDiskIDs(ctx, "zone-a")
 		require.NoError(t, err)
 		require.ElementsMatch(t, expectedIDs, ids)
 	})
 
-	t.Run("cancelled read", func(t *testing.T) {
+	t.Run("live IDs in another cell", func(t *testing.T) {
+		ids, err := storage.ListExistingBaseDiskIDs(ctx, "zone-b")
+		require.NoError(t, err)
+		require.ElementsMatch(
+			t,
+			[]string{"creating", "deleting", "creation-failed"},
+			ids,
+		)
+	})
+
+	t.Run("already cancelled context", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		ids, err := storage.ListExistingBaseDiskIDs(cancelledCtx)
+		ids, err := storage.ListExistingBaseDiskIDs(cancelledCtx, "zone-a")
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, ids)
 	})

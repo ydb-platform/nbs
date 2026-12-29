@@ -44,9 +44,10 @@ func (s *StorageMock) GetDiskMeta(
 
 func (s *StorageMock) ListExistingDiskIDs(
 	ctx context.Context,
+	zoneID string,
 ) ([]string, error) {
 
-	args := s.Called(ctx)
+	args := s.Called(ctx, zoneID)
 
 	var existingIDs []string
 	if value := args.Get(0); value != nil {

@@ -39,7 +39,7 @@ func (s *storageYDB) findBaseDisks(
 		values = append(values, persistence.UTF8Value(id))
 	}
 
-	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
+	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
 		declare $ids as List<Utf8>;
@@ -60,22 +60,13 @@ func (s *storageYDB) findBaseDisks(
 		return nil, err
 	}
 
-	err = res.Err()
-	if err != nil {
-		return nil, errors.NewRetriableError(err)
-	}
-
-	err = ctx.Err()
-	if err != nil {
-		return nil, err
-	}
-
 	return baseDisks, nil
 }
 
 func (s *storageYDB) listExistingBaseDiskIDs(
 	ctx context.Context,
 	session *persistence.Session,
+	zoneID string,
 ) (existingIDs []string, err error) {
 
 	defer s.metrics.StatCall("listExistingBaseDiskIDs")(&err)
@@ -85,14 +76,16 @@ func (s *storageYDB) listExistingBaseDiskIDs(
 		fmt.Sprintf(
 			`--!syntax_v1
 			pragma TablePathPrefix = "%v";
+			declare $zone_id as Utf8;
 			declare $deleted as Int64;
 
 			select id
 			from base_disks
-			where status != $deleted
+			where zone_id = $zone_id and status != $deleted
 			`,
 			s.tablesPath,
 		),
+		persistence.ValueParam("$zone_id", persistence.UTF8Value(zoneID)),
 		persistence.ValueParam(
 			"$deleted",
 			persistence.Int64Value(int64(baseDiskStatusDeleted)),
@@ -120,6 +113,8 @@ func (s *storageYDB) listExistingBaseDiskIDs(
 		return nil, errors.NewRetriableError(err)
 	}
 
+	// NextResultSet may return false on cancellation while res.Err() is nil.
+	// Check ctx.Err() to avoid returning a partial result as complete.
 	err = ctx.Err()
 	if err != nil {
 		return nil, err

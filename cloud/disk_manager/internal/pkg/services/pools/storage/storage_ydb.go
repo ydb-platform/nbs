@@ -433,6 +433,7 @@ func (s *storageYDB) ListBaseDisks(
 
 func (s *storageYDB) ListExistingBaseDiskIDs(
 	ctx context.Context,
+	zoneID string,
 ) ([]string, error) {
 
 	var existingIDs []string
@@ -440,7 +441,7 @@ func (s *storageYDB) ListExistingBaseDiskIDs(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			existingIDs, err = s.listExistingBaseDiskIDs(ctx, session)
+			existingIDs, err = s.listExistingBaseDiskIDs(ctx, session, zoneID)
 			return err
 		},
 	)

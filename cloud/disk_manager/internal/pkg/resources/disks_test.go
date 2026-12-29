@@ -1008,19 +1008,21 @@ func TestDisksListExistingDiskIDs(t *testing.T) {
 	defer db.Close(ctx)
 
 	t.Run("empty storage", func(t *testing.T) {
-		ids, err := storage.ListExistingDiskIDs(ctx)
+		ids, err := storage.ListExistingDiskIDs(ctx, "zone-a")
 		require.NoError(t, err)
 		require.Empty(t, ids)
 	})
 
 	disks := []struct {
 		id     string
+		zoneID string
 		status diskStatus
 	}{
-		{id: "creating", status: diskStatusCreating},
-		{id: "ready", status: diskStatusReady},
-		{id: "deleting", status: diskStatusDeleting},
-		{id: "deleted", status: diskStatusDeleted},
+		{id: "creating", zoneID: "zone-a", status: diskStatusCreating},
+		{id: "ready", zoneID: "zone-a", status: diskStatusReady},
+		{id: "deleting", zoneID: "zone-a", status: diskStatusDeleting},
+		{id: "deleted", zoneID: "zone-a", status: diskStatusDeleted},
+		{id: "other-zone", zoneID: "zone-b", status: diskStatusReady},
 	}
 
 	var values []persistence.Value
@@ -1032,6 +1034,10 @@ func TestDisksListExistingDiskIDs(t *testing.T) {
 				persistence.StructFieldValue(
 					"id",
 					persistence.UTF8Value(disk.id),
+				),
+				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value(disk.zoneID),
 				),
 				persistence.StructFieldValue(
 					"status",
@@ -1050,6 +1056,10 @@ func TestDisksListExistingDiskIDs(t *testing.T) {
 			persistence.StructValue(
 				persistence.StructFieldValue("id", persistence.UTF8Value(id)),
 				persistence.StructFieldValue(
+					"zone_id",
+					persistence.UTF8Value("zone-a"),
+				),
+				persistence.StructFieldValue(
 					"status",
 					persistence.Int64Value(int64(diskStatusReady)),
 				),
@@ -1062,10 +1072,14 @@ func TestDisksListExistingDiskIDs(t *testing.T) {
 		fmt.Sprintf(
 			`--!syntax_v1
 			pragma TablePathPrefix = "%v";
-			declare $disks as List<Struct<id: Utf8, status: Int64>>;
+			declare $disks as List<Struct<
+				id: Utf8,
+				zone_id: Utf8,
+				status: Int64
+			>>;
 
-			upsert into disks (id, status)
-			values ("null-status", null);
+			upsert into disks (id, zone_id, status)
+			values ("null-status", "zone-a", null);
 
 			upsert into disks
 			select * from AS_TABLE($disks)
@@ -1077,17 +1091,23 @@ func TestDisksListExistingDiskIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, res.Close())
 
-	t.Run("all live IDs beyond result limit", func(t *testing.T) {
-		ids, err := storage.ListExistingDiskIDs(ctx)
+	t.Run("live IDs in selected cell beyond result limit", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx, "zone-a")
 		require.NoError(t, err)
 		require.ElementsMatch(t, expectedIDs, ids)
 	})
 
-	t.Run("cancelled read", func(t *testing.T) {
+	t.Run("live IDs in another cell", func(t *testing.T) {
+		ids, err := storage.ListExistingDiskIDs(ctx, "zone-b")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"other-zone"}, ids)
+	})
+
+	t.Run("already cancelled context", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		ids, err := storage.ListExistingDiskIDs(cancelledCtx)
+		ids, err := storage.ListExistingDiskIDs(cancelledCtx, "zone-a")
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, ids)
 	})
