@@ -5,6 +5,8 @@
 
 #include <google/protobuf/message.h>
 
+#include <util/generic/strbuf.h>
+
 class TRope;
 
 namespace NCloud::NFileStore::NStorage {
@@ -39,5 +41,13 @@ TResultOrError<ui32> ParseRdmaTabletResponse(
     ui32 status,
     size_t responseBytes,
     google::protobuf::Message* response);
+
+// The same, but leaves the response record serialized: record references the
+// response buffer of the request.
+TResultOrError<ui32> ParseRdmaTabletResponse(
+    const NCloud::NStorage::NRdma::TClientRequest& request,
+    ui32 status,
+    size_t responseBytes,
+    TStringBuf* record);
 
 }   // namespace NCloud::NFileStore::NStorage

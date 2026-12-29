@@ -312,6 +312,31 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         UNIT_ASSERT_VALUES_EQUAL("response", record.GetMessage());
     }
 
+    Y_UNIT_TEST(ShouldParseResponseAndLeaveRecordSerialized)
+    {
+        TTestClientEndpoint endpoint;
+        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+
+        const auto record = MakeRecord("response");
+        const size_t responseBytes =
+            WriteResponse(request->ResponseBuffer, 101, record);
+
+        TStringBuf response;
+        auto [methodId, error] = ParseRdmaTabletResponse(
+            *request,
+            RDMA_PROTO_OK,
+            responseBytes,
+            &response);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(101, methodId);
+        UNIT_ASSERT_VALUES_EQUAL(record.SerializeAsString(), response);
+        // no copy
+        UNIT_ASSERT(response.data() >= request->ResponseBuffer.data());
+        UNIT_ASSERT(
+            response.data() + response.size() ==
+            request->ResponseBuffer.data() + responseBytes);
+    }
+
     Y_UNIT_TEST(ShouldExchangeRequestsWithServerEndpoint)
     {
         TTestClientEndpoint endpoint;

@@ -3,6 +3,7 @@
 #include <cloud/filestore/libs/storage/api/service.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
+#include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/testlib/rdma_client_endpoint.h>
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
@@ -44,6 +45,8 @@ struct TRdmaEnv
     ui32 ProxyReadRequests = 0;
     // all the events that IndexTabletProxy gets
     THashMap<ui32, ui32> EventTypeToProxyEventCount;
+    // the events that came serialized to the other actors
+    THashMap<ui32, ui32> EventTypeToSerializedEventCount;
     // the events that came to the other actors from the id of IndexTabletProxy
     THashMap<ui32, ui32> EventTypeToEventFromProxyIdCount;
 
@@ -75,6 +78,10 @@ struct TRdmaEnv
             [&] (auto& runtime, auto& event) {
                 Y_UNUSED(runtime);
                 if (event->Recipient != MakeIndexTabletProxyServiceId()) {
+                    if (event->HasBuffer()) {
+                        ++EventTypeToSerializedEventCount[
+                            event->GetTypeRewrite()];
+                    }
                     if (event->Sender == MakeIndexTabletProxyServiceId()) {
                         ++EventTypeToEventFromProxyIdCount[
                             event->GetTypeRewrite()];
@@ -780,6 +787,111 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
                 ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
     }
 
+    Y_UNIT_TEST(ShouldGetLargeResponsesSerializedOverRdma)
+    {
+        TRdmaEnv env;
+        env.Endpoint->MaxResponseBufferSize = 4_MB + 4_KB;
+
+        NProto::TGetNodeAttrResponse getNodeAttr;
+        getNodeAttr.MutableNode()->SetSize(12345);
+        env.Endpoint->SetResponse<TEvService::TGetNodeAttrMethod>(getNodeAttr);
+
+        // more than RdmaSerializedResponseThreshold
+        const ui32 nameCount = 100;
+        NProto::TListNodesResponse listNodes;
+        for (ui32 i = 0; i < nameCount; ++i) {
+            listNodes.AddNames(TString(64, 'a') + ToString(i));
+            listNodes.AddNodes()->SetId(100 + i);
+        }
+        UNIT_ASSERT_GT(listNodes.ByteSizeLong(), 4_KB);
+        env.Endpoint->SetResponse<TEvService::TListNodesMethod>(listNodes);
+
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.EventTypeToProxyEventCount.clear();
+        env.EventTypeToSerializedEventCount.clear();
+
+        // a small response: the handler of the RDMA request parses it
+        UNIT_ASSERT_VALUES_EQUAL(
+            12345,
+            env.Service
+                .GetNodeAttr(env.Headers, env.FileSystemId, env.NodeId, "")
+                ->Record.GetNode()
+                .GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.EventTypeToSerializedEventCount
+                [TEvService::EvGetNodeAttrResponse]);
+
+        // a large one: the actor that has sent the request parses it
+        const auto response =
+            env.Service.ListNodes(env.Headers, env.FileSystemId, RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(nameCount, response->Record.NamesSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(64, 'a') + "99",
+            response->Record.GetNames(99));
+        UNIT_ASSERT_VALUES_EQUAL(199, response->Record.GetNodes(99).GetId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EventTypeToSerializedEventCount
+                [TEvService::EvListNodesResponse]);
+
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+    }
+
+    Y_UNIT_TEST(ShouldGetResponsesWithDataParsedOverRdma)
+    {
+        // more than RdmaSerializedResponseThreshold
+        const auto data = GenerateValidateData(2 * DefaultBlockSize);
+
+        {
+            TRdmaEnv env;
+
+            NProto::TReadDataResponse answer;
+            answer.SetBuffer(data);
+            env.Endpoint->SetResponse<TEvService::TReadDataMethod>(answer);
+            env.UpdateRdmaConnection(env.Endpoint);
+            env.EventTypeToSerializedEventCount.clear();
+
+            UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+            UNIT_ASSERT_VALUES_EQUAL(
+                1,
+                env.Endpoint
+                    ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                env.EventTypeToSerializedEventCount
+                    [TEvService::EvReadDataResponse]);
+        }
+
+        {
+            NProto::TStorageConfig storageConfig;
+            storageConfig.SetTwoStageReadEnabled(true);
+            storageConfig.SetTwoStageReadThreshold(1);
+
+            TRdmaEnv env(storageConfig);
+
+            NProtoPrivate::TDescribeDataResponse answer;
+            answer.SetFileSize(data.size());
+            auto* range = answer.AddFreshDataRanges();
+            range->SetOffset(0);
+            range->SetContent(data);
+            env.Endpoint->SetResponse<TEvIndexTablet::TDescribeDataMethod>(
+                answer);
+            env.UpdateRdmaConnection(env.Endpoint);
+            env.EventTypeToSerializedEventCount.clear();
+
+            UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+            UNIT_ASSERT_VALUES_EQUAL(
+                1,
+                env.Endpoint->MethodIdToRequestCount
+                    [TEvIndexTablet::EvDescribeDataRequest]);
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                env.EventTypeToSerializedEventCount
+                    [TEvIndexTablet::EvDescribeDataResponse]);
+        }
+    }
+
     Y_UNIT_TEST(ShouldRejectMetadataRequestIfRdmaRequestFails)
     {
         TRdmaEnv env;
@@ -902,21 +1014,157 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
                 ->MethodIdToRequestCount[TEvService::EvGetNodeAttrRequest]);
     }
 
-    Y_UNIT_TEST(ShouldSendListNodesThroughTabletProxy)
+    Y_UNIT_TEST(ShouldSendListNodesOverRdma)
     {
         TRdmaEnv env;
+        env.Endpoint->MaxResponseBufferSize = 4_MB + 4_KB;
+
+        NProto::TListNodesResponse listNodes;
+        listNodes.AddNames("name");
+        listNodes.AddNodes()->SetId(777);
+        env.Endpoint->SetResponse<TEvService::TListNodesMethod>(listNodes);
+
         env.UpdateRdmaConnection(env.Endpoint);
+        env.EventTypeToProxyEventCount.clear();
+
+        // the tablet has another file: the response comes from the endpoint
+        const auto response =
+            env.Service.ListNodes(env.Headers, env.FileSystemId, RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.NamesSize());
+        UNIT_ASSERT_VALUES_EQUAL("name", response->Record.GetNames(0));
+        UNIT_ASSERT_VALUES_EQUAL(777, response->Record.GetNodes(0).GetId());
+
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvListNodesRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.FileSystemEventSourceId,
+            GetRequest<TEvService::TListNodesMethod>(*env.Endpoint)
+                .GetHeaders()
+                .GetFileSystemEventSourceId());
+        // the size of a page is not known in advance
+        UNIT_ASSERT_GE(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvListNodesRequest],
+            2_MB);
+        UNIT_ASSERT_LT(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvListNodesRequest],
+            env.Endpoint->MaxResponseBufferSize);
+
+        // a larger page is requested again
+        env.Endpoint->MinResponseBufferSize = 3_MB;
+        env.Service.ListNodes(env.Headers, env.FileSystemId, RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvListNodesRequest]);
+        UNIT_ASSERT_GT(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvListNodesRequest],
+            4_MB);
+        env.Endpoint->MinResponseBufferSize = 0;
+
+        env.Endpoint->Failing = true;
+        env.Service.SendListNodesRequest(
+            env.Headers,
+            env.FileSystemId,
+            RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.Service.RecvListNodesResponse()->GetError().GetCode());
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+    }
+
+    Y_UNIT_TEST(ShouldSendListNodesInternalAndGetNodeAttrBatchOverRdma)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetUseListNodesInternal(true);
+
+        TRdmaEnv env(storageConfig);
+        env.Endpoint->MaxResponseBufferSize = 4_MB + 4_KB;
+
+        // there is no such filesystem: the endpoint answers for it
+        const TString shardId = "shard";
+        const ui64 shardEventSourceId = 222;
+
+        NProtoPrivate::TListNodesInternalResponse listNodes;
+        {
+            TListNodesInternalResponseBuilder builder(
+                listNodes,
+                2 /* nameBufferSize */,
+                2 * shardId.size() + 14 /* externalRefBufferSize */,
+                2 /* nameCount */,
+                2 /* externalRefCount */);
+            UNIT_ASSERT(builder.AddNodeRef("a", shardId, "shard-a"));
+            UNIT_ASSERT(builder.AddNodeRef("b", shardId, "shard-b"));
+        }
+        env.Endpoint->SetResponse<TEvIndexTablet::TListNodesInternalMethod>(
+            listNodes);
+
+        NProto::TGetNodeAttrBatchResponse batch;
+        batch.AddResponses()->MutableNode()->SetId(101);
+        batch.AddResponses()->MutableNode()->SetId(102);
+        env.Endpoint->SetResponse<TEvIndexTablet::TGetNodeAttrBatchMethod>(
+            batch);
+
+        env.UpdateRdmaConnection(env.Endpoint);
+        env.UpdateRdmaConnection(shardId, env.Endpoint, shardEventSourceId);
         env.EventTypeToProxyEventCount.clear();
 
         const auto response =
             env.Service.ListNodes(env.Headers, env.FileSystemId, RootNodeId);
-        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.NamesSize());
-        UNIT_ASSERT_VALUES_EQUAL("file", response->Record.GetNames(0));
+        UNIT_ASSERT_VALUES_EQUAL(2, response->Record.NamesSize());
+        UNIT_ASSERT_VALUES_EQUAL("a", response->Record.GetNames(0));
+        UNIT_ASSERT_VALUES_EQUAL("b", response->Record.GetNames(1));
+        UNIT_ASSERT_VALUES_EQUAL(101, response->Record.GetNodes(0).GetId());
+        UNIT_ASSERT_VALUES_EQUAL(102, response->Record.GetNodes(1).GetId());
 
-        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
+        UNIT_ASSERT(env.EventTypeToProxyEventCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint->MethodIdToRequestCount.size());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.EventTypeToProxyEventCount[TEvService::EvListNodesRequest]);
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvListNodesInternalRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvGetNodeAttrBatchRequest]);
+
+        UNIT_ASSERT_GE(
+            env.Endpoint->MethodIdToResponseBufferSize
+                [TEvIndexTablet::EvListNodesInternalRequest],
+            2_MB);
+        UNIT_ASSERT_LT(
+            env.Endpoint->MethodIdToResponseBufferSize
+                [TEvIndexTablet::EvListNodesInternalRequest],
+            env.Endpoint->MaxResponseBufferSize);
+
+        const auto batchRequest =
+            GetRequest<TEvIndexTablet::TGetNodeAttrBatchMethod>(*env.Endpoint);
+        UNIT_ASSERT_VALUES_EQUAL(shardId, batchRequest.GetFileSystemId());
+        UNIT_ASSERT_VALUES_EQUAL(2, batchRequest.NamesSize());
+        UNIT_ASSERT_VALUES_EQUAL("shard-a", batchRequest.GetNames(0));
+        UNIT_ASSERT_VALUES_EQUAL("shard-b", batchRequest.GetNames(1));
+        UNIT_ASSERT_VALUES_EQUAL(
+            shardEventSourceId,
+            batchRequest.GetHeaders().GetFileSystemEventSourceId());
+        // grows with the number of the names
+        UNIT_ASSERT_LT(
+            env.Endpoint->MethodIdToResponseBufferSize
+                [TEvIndexTablet::EvGetNodeAttrBatchRequest],
+            8_KB);
+        UNIT_ASSERT_GT(
+            env.Endpoint->MethodIdToResponseBufferSize
+                [TEvIndexTablet::EvGetNodeAttrBatchRequest],
+            4_KB + 256);
     }
 
     Y_UNIT_TEST(ShouldPassThrottlingOfRdmaServerToClient)
