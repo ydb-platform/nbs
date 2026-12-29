@@ -990,6 +990,10 @@ public:
         const NActors::TActorId& owner,
         const NProto::TSessionOptions& sessionOptions);
 
+    // the session which CreateOrRecoverSession would recover, if any
+    TSession* FindSessionToRecover(
+        const NProto::TCreateSessionInternalRequest& request) const;
+
     void OrphanSession(const NActors::TActorId& owner, TInstant inactivityDeadline);
     void ResetSession(IIndexTabletDatabase& db, TSession* session, const TMaybe<TString>& state);
 

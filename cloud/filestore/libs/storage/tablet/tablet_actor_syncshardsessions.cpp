@@ -389,6 +389,22 @@ void TIndexTabletActor::StartSyncShardSessions(
     TVector<TString> shardIds,
     TRequestInfoPtr requestInfo)
 {
+    if (SyncSessionsInProgress) {
+        // The syncs don't overlap. A periodic one is skipped: the timer is
+        // set again when the running sync completes.
+        if (requestInfo->Sender != SelfId()) {
+            using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
+            auto response = std::make_unique<TResponse>(MakeError(
+                E_TRY_AGAIN,
+                "sync of the shard sessions is in progress"));
+            NCloud::Reply(ctx, *requestInfo, std::move(response));
+        }
+        return;
+    }
+
+    SyncSessionsInProgress = true;
+    SyncSessionsRequested = false;
+
     auto actor = std::make_unique<TSyncShardSessionsActor>(
         LogTag,
         ctx.SelfID,
@@ -399,6 +415,28 @@ void TIndexTabletActor::StartSyncShardSessions(
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
+}
+
+void TIndexTabletActor::RequestSyncSessions(const TActorContext& ctx)
+{
+    if (SyncSessionsInProgress) {
+        // The running sync might have already processed some shards, so one
+        // more is started when it completes.
+        SyncSessionsRequested = true;
+        return;
+    }
+
+    auto requestInfo = CreateRequestInfo(
+        SelfId(),
+        0,   // cookie
+        MakeIntrusive<TCallContext>());
+    requestInfo->StartedTs = ctx.Now();
+
+    const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
+    StartSyncShardSessions(
+        ctx,
+        TVector<TString>(shardIds.begin(), shardIds.end()),
+        std::move(requestInfo));
 }
 
 void TIndexTabletActor::HandlePrepareSyncShardSessions(
@@ -423,13 +461,7 @@ void TIndexTabletActor::HandlePrepareSyncShardSessions(
             continue;
         }
 
-        // Up to date: not an orphan, and the shard knows the latest subsession
-        // which writes.
-        // TODO(#8091): compare MaxSeqNo too. The latest subsession may only
-        // read: a shard which doesn't know it isn't told about it.
-        if (!shardSession.GetIsOrphan()
-                && shardSession.GetMaxRwSeqNo() >= session->GetMaxRwSeqNo())
-        {
+        if (session->IsShardSessionUpToDate(shardSession)) {
             upToDateSessions.insert(shardSession.GetSessionId());
         }
     }

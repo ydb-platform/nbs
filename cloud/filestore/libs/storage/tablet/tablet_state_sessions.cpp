@@ -473,6 +473,21 @@ TCreateOrRecoverSessionResult TIndexTabletState::CreateOrRecoverSession(
     return result;
 }
 
+TSession* TIndexTabletState::FindSessionToRecover(
+    const NProto::TCreateSessionInternalRequest& request) const
+{
+    const auto& clientId = GetClientId(request);
+
+    if (auto* session = FindSession(GetSessionId(request))) {
+        // a session of another client is not recovered
+        return session->GetClientId() == clientId ? session : nullptr;
+    }
+
+    return request.GetRestoreClientSession()
+        ? FindSessionByClientId(clientId)
+        : nullptr;
+}
+
 TSession* TIndexTabletState::FindSession(const TString& sessionId) const
 {
     auto it = Impl->SessionById.find(sessionId);

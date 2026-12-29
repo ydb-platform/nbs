@@ -4,6 +4,7 @@
 #include "service_ut_sharding.h"
 
 #include <cloud/filestore/libs/storage/api/tablet.h>
+#include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/libs/storage/tablet/events/tablet_private.h>
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
@@ -29,6 +30,9 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr bool ReadOnly = true;
+constexpr bool ReadWrite = false;
+
 // Returns the sessions of the filesystem by their ids.
 THashMap<TString, NProtoPrivate::TTabletSessionInfo> DescribeSessionsById(
     TServiceClient& service,
@@ -42,8 +46,37 @@ THashMap<TString, NProtoPrivate::TTabletSessionInfo> DescribeSessionsById(
     return sessions;
 }
 
+NProtoPrivate::TTabletSessionInfo DescribeOnlySession(
+    TServiceClient& service,
+    const TString& fsId)
+{
+    const auto response = DescribeSessions(service, fsId);
+    UNIT_ASSERT_VALUES_EQUAL_C(1, response.SessionsSize(), fsId);
+    return response.GetSessions(0);
+}
+
+// The client connects to its session without the session id, as the target
+// of a migration does: the tablet finds the session by the client id.
+THeaders ConnectToSession(
+    TServiceClient& service,
+    const TString& fsId,
+    const TString& clientId,
+    ui64 seqNo,
+    bool readOnly)
+{
+    return service.InitSession(
+        fsId,
+        clientId,
+        "",     // checkpointId
+        true,   // restoreClientSession
+        seqNo,
+        readOnly);
+}
+
 // Sends SyncSessionsRequest to the main tablet and returns the error of the
-// response, which comes when the sync has processed all the shards.
+// response, which comes when the sync has processed all the shards. The
+// tablet responds with E_TRY_AGAIN while another sync is running, e.g. the
+// one which CreateSession has requested: the request is repeated then.
 NProto::TError TrySyncSessions(
     TTestEnv& env,
     ui32 nodeIdx,
@@ -60,11 +93,22 @@ NProto::TError TrySyncSessions(
         false // updateConfig
     );
 
-    mainTablet.SendRequest(std::make_unique<TRequest>());
-    auto response = mainTablet.RecvResponse<TResponse>();
-    return response->GetError();
+    for (ui32 i = 0; i < 100; ++i) {
+        mainTablet.SendRequest(std::make_unique<TRequest>());
+        auto response = mainTablet.RecvResponse<TResponse>();
+        if (response->GetStatus() != E_TRY_AGAIN) {
+            return response->GetError();
+        }
+
+        env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(50));
+    }
+
+    UNIT_FAIL("the running sync of the shard sessions doesn't complete");
+    return {};
 }
 
+// The tests call it after InitSession: the shards have the new session then,
+// and no sync is running.
 void SyncSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 {
     const auto error = TrySyncSessions(env, nodeIdx, mainTabletId);
@@ -101,6 +145,17 @@ struct TShardSessionRequests
     // DescribeSessions and SyncShardSessions requests in the order in which
     // they are sent, e.g. "DescribeSessions <shard id>"
     TVector<TString> SyncRequests;
+    // the number of completed syncs (TEvSyncSessionsCompleted)
+    ui32 CompletedSyncs = 0;
+
+    // makes the recorder the event filter of the runtime
+    void Attach(TTestActorRuntimeBase& runtime, const TString& mainFsId)
+    {
+        runtime.SetEventFilter(
+            [this, mainFsId] (auto&, TAutoPtr<IEventHandle>& event) {
+                return OnEvent(mainFsId, event);
+            });
+    }
 
     // A request passes the filter on each hop of its way to the shard. It's
     // recorded on the first one, which is to the tablet proxy.
@@ -145,11 +200,63 @@ struct TShardSessionRequests
                 AddSyncRequest(*event, "SyncShardSessions", fsId);
                 break;
             }
+
+            case TEvIndexTabletPrivate::EvSyncSessionsCompleted: {
+                ++CompletedSyncs;
+                break;
+            }
         }
 
         return false;
     }
 };
+
+// An event filter which holds the first DescribeSessions request of the sync
+// to the shard: the shard is slow until the test sends Request.
+struct TSlowShard
+{
+    const TString ShardId;
+    bool RequestHeld = false;
+    TAutoPtr<IEventHandle> Request;
+
+    explicit TSlowShard(TString shardId)
+        : ShardId(std::move(shardId))
+    {}
+
+    bool OnEvent(TAutoPtr<IEventHandle>& event)
+    {
+        using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
+
+        if (RequestHeld
+                || event->GetTypeRewrite()
+                    != TEvIndexTablet::EvDescribeSessionsRequest
+                || event->Recipient != MakeIndexTabletProxyServiceId()
+                || event->Get<TRequest>()->Record.GetFileSystemId() != ShardId)
+        {
+            return false;
+        }
+
+        RequestHeld = true;
+        Request = event.Release();
+        return true;
+    }
+};
+
+// Dispatches the events until the given number of syncs has completed. It
+// doesn't wait for a periodic sync, which is minutes away.
+void WaitForCompletedSyncs(
+    TTestEnv& env,
+    const TShardSessionRequests& requests,
+    ui32 count)
+{
+    env.GetRuntime().DispatchEvents(
+        TDispatchOptions{
+            .CustomFinalCondition = [&] () {
+                return requests.CompletedSyncs >= count;
+            }},
+        TDuration::Seconds(1));
+    UNIT_ASSERT_VALUES_EQUAL(count, requests.CompletedSyncs);
+}
 
 }   // namespace
 
@@ -157,6 +264,95 @@ struct TShardSessionRequests
 
 Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
 {
+    Y_UNIT_TEST(ShouldCreateSessionsInShardsLazily)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        TShardSessionRequests requests;
+        requests.Attach(env.GetRuntime(), fsConfig.FsId);
+
+        // CreateSession doesn't go to the shards. It requests the sync, which
+        // brings the session to them.
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+        WaitForCompletedSyncs(env, requests, 1);
+
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.ShardsWithCreateSession.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            requests.ShardsWithSyncShardSessions.size());
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            const auto session = DescribeOnlySession(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                headers.SessionId,
+                session.GetSessionId(),
+                shardId);
+            UNIT_ASSERT_C(!session.GetIsOrphan(), shardId);
+        }
+
+        // the client can work with the shards: the file is created in one
+        const auto nodeId = service.CreateHandle(
+            headers,
+            fsConfig.FsId,
+            RootNodeId,
+            "file1",
+            TCreateHandleArgs::CREATE)->Record.GetNodeAttr().GetId();
+        UNIT_ASSERT_VALUES_UNEQUAL(0, ExtractShardNo(nodeId));
+    }
+
+    Y_UNIT_TEST(ShouldSyncAgainIfSessionIsCreatedDuringSync)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // Shard 1 is slow, so the sync which the first CreateSession requests
+        // is running until the test releases the request to shard 1.
+        TSlowShard shard1(fsConfig.Shard1Id);
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                return shard1.OnEvent(event)
+                    || requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        auto headers1 = service.InitSession(fsConfig.FsId, "client1");
+
+        // shard 2 gets its sessions from the sync: only the one of client1
+        env.GetRuntime().DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&] () {
+                    return requests.ShardsWithSyncShardSessions.contains(
+                        fsConfig.Shard2Id);
+                }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(requests.ShardsWithSyncShardSessions.contains(
+            fsConfig.Shard2Id));
+
+        // the sync is running, so the one for this session is postponed
+        auto headers2 = service.InitSession(fsConfig.FsId, "client2");
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.CompletedSyncs);
+
+        // The first sync completes, and the second one starts right after it:
+        // it brings the session of client2 to shard 2.
+        UNIT_ASSERT(shard1.Request);
+        env.GetRuntime().Send(shard1.Request.Release(), nodeIdx);
+        WaitForCompletedSyncs(env, requests, 2);
+
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            const auto sessions = DescribeSessionsById(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(2, sessions.size(), shardId);
+            UNIT_ASSERT_C(sessions.contains(headers1.SessionId), shardId);
+            UNIT_ASSERT_C(sessions.contains(headers2.SessionId), shardId);
+        }
+    }
+
     Y_UNIT_TEST(ShouldLimitSyncShardSessionsRequestsInFlight)
     {
         NProto::TStorageConfig config;
@@ -168,14 +364,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
         TShardSessionRequests requests;
-        env.GetRuntime().SetEventFilter(
-            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
-                Y_UNUSED(runtime);
-                return requests.OnEvent(fsConfig.FsId, event);
-            });
+        requests.Attach(env.GetRuntime(), fsConfig.FsId);
 
         auto headers1 = service.InitSession(fsConfig.FsId, "client1");
         auto headers2 = service.InitSession(fsConfig.FsId, "client2");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         for (const auto& shardId: fsConfig.ShardIds()) {
             const auto sessions = DescribeSessionsById(service, shardId);
@@ -286,11 +479,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         TShardSessionRequests requests;
-        env.GetRuntime().SetEventFilter(
-            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
-                Y_UNUSED(runtime);
-                return requests.OnEvent(fsConfig.FsId, event);
-            });
+        requests.Attach(env.GetRuntime(), fsConfig.FsId);
 
         // Shard 1 describes no sessions again, so the sync sends it the
         // session in SyncShardSessions. Shard 2 describes the session and gets
@@ -314,12 +503,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         // Two mounts of one session, seqno 0 and 1, both write: MaxRwSeqNo is
         // 1 in the main tablet and in the shards.
         auto headers = service.InitSession(fsConfig.FsId, "client");
-        service.InitSession(
-            fsConfig.FsId,
-            "client",
-            "",     // checkpointId
-            true,   // restoreClientSession
-            1);     // sessionSeqNo
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
+        ConnectToSession(service, fsConfig.FsId, "client", 1, ReadWrite);
 
         // Shard 2 falls behind: DestroySessionInternal with seqno 1 (the
         // latest mount which writes) destroys the whole session there, and
@@ -345,11 +530,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         UNIT_ASSERT_VALUES_EQUAL(0, getMaxRwSeqNo(fsConfig.Shard2Id));
 
         TShardSessionRequests requests;
-        env.GetRuntime().SetEventFilter(
-            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
-                Y_UNUSED(runtime);
-                return requests.OnEvent(fsConfig.FsId, event);
-            });
+        requests.Attach(env.GetRuntime(), fsConfig.FsId);
 
         // Shard 1 describes MaxRwSeqNo 1, as in the main tablet: it gets
         // nothing. Shard 2 describes 0 < 1: it gets the mount with seqno 1.
@@ -374,6 +555,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
@@ -447,6 +629,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
@@ -515,6 +698,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
@@ -616,35 +800,19 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
 
         // both shards lose the session: the sync should create it in each
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard1TabletId, headers);
         DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers);
 
-        // shard 1 is slow: the filter holds DescribeSessions of the sync to it
-        bool shard1RequestHeld = false;
-        TAutoPtr<IEventHandle> shard1Request;
+        TSlowShard shard1(fsConfig.Shard1Id);
         TShardSessionRequests requests;
         env.GetRuntime().SetEventFilter(
             [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
                 Y_UNUSED(runtime);
-
-                if (!shard1RequestHeld
-                        && event->GetTypeRewrite()
-                            == TEvIndexTablet::EvDescribeSessionsRequest
-                        && event->Recipient == MakeIndexTabletProxyServiceId())
-                {
-                    using TRequest = TEvIndexTablet::TEvDescribeSessionsRequest;
-                    const auto& fsId =
-                        event->Get<TRequest>()->Record.GetFileSystemId();
-                    if (fsId == fsConfig.Shard1Id) {
-                        shard1Request = event.Release();
-                        shard1RequestHeld = true;
-                        return true;
-                    }
-                }
-
-                return requests.OnEvent(fsConfig.FsId, event);
+                return shard1.OnEvent(event)
+                    || requests.OnEvent(fsConfig.FsId, event);
             });
 
         TIndexTabletClient mainTablet(
@@ -669,10 +837,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             TDuration::Seconds(1));
         UNIT_ASSERT(requests.ShardsWithSyncShardSessions.contains(
             fsConfig.Shard2Id));
-        UNIT_ASSERT(shard1Request);
+        UNIT_ASSERT(shard1.Request);
 
         // shard 1 gets its request, and the sync completes
-        env.GetRuntime().Send(shard1Request.Release(), nodeIdx);
+        env.GetRuntime().Send(shard1.Request.Release(), nodeIdx);
 
         using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
         const auto response = mainTablet.RecvResponse<TResponse>();
@@ -684,6 +852,97 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             .contains(headers.SessionId));
         UNIT_ASSERT(DescribeSessionsById(service, fsConfig.Shard2Id)
             .contains(headers.SessionId));
+    }
+
+    Y_UNIT_TEST(ShouldSendSessionWithNewParametersToAllShards)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers1 = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        const auto createHandleResponse = service.CreateHandle(
+            headers1,
+            fsConfig.FsId,
+            RootNodeId,
+            "file1",
+            TCreateHandleArgs::CREATE)->Record;
+        const auto nodeId = createHandleResponse.GetNodeAttr().GetId();
+        const auto handle = createHandleResponse.GetHandle();
+
+        TShardSessionRequests requests;
+        requests.Attach(env.GetRuntime(), fsConfig.FsId);
+
+        // The session is being migrated: seqno 1 connects, and then it starts
+        // to write. The shards get both requests.
+        auto headers2 =
+            ConnectToSession(service, fsConfig.FsId, "client", 1, ReadOnly);
+        UNIT_ASSERT_VALUES_EQUAL(headers1.SessionId, headers2.SessionId);
+        UNIT_ASSERT_VALUES_EQUAL(2, requests.ShardsWithCreateSession.size());
+
+        requests.ShardsWithCreateSession.clear();
+        ConnectToSession(service, fsConfig.FsId, "client", 1, ReadWrite);
+        UNIT_ASSERT_VALUES_EQUAL(2, requests.ShardsWithCreateSession.size());
+
+        // and they don't get a request which changes nothing
+        requests.ShardsWithCreateSession.clear();
+        ConnectToSession(service, fsConfig.FsId, "client", 1, ReadWrite);
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.ShardsWithCreateSession.size());
+
+        // The shards know seqno 1, so they keep the session and its handles
+        // when seqno 0 is destroyed.
+        service.DestroySession(headers1);
+
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            const auto session = DescribeOnlySession(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, session.GetMaxSeqNo(), shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, session.GetMaxRwSeqNo(), shardId);
+        }
+
+        service.WriteData(
+            headers2,
+            fsConfig.FsId,
+            nodeId,
+            handle,
+            0,
+            GenerateValidateData(256_KB));
+    }
+
+    Y_UNIT_TEST(ShouldSendSessionWithNewParametersToShardWithoutSession)
+    {
+        NProto::TStorageConfig config;
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers1 = service.InitSession(fsConfig.FsId, "client");
+        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // shard 2 doesn't have the session, as if the sync hasn't reached it
+        DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers1);
+
+        // The request has a new session id. The main tablet finds the session
+        // by the client id. Shard 2 can't, so it should get the id of the
+        // session, not the one of the request.
+        auto headers2 =
+            ConnectToSession(service, fsConfig.FsId, "client", 1, ReadOnly);
+        UNIT_ASSERT_VALUES_EQUAL(headers1.SessionId, headers2.SessionId);
+
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            const auto session = DescribeOnlySession(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                headers1.SessionId,
+                session.GetSessionId(),
+                shardId);
+        }
+
+        // TODO(#8091): shard 2 has only seqno 1, so the requests with seqno 0
+        // fail there with E_FS_INVALID_SESSION.
     }
 }
 

@@ -500,6 +500,7 @@ public:
     bool GetLazyShardSessionsEnabled() const;
     ui32 GetMaxSyncShardSessionsRequestsInFlight() const;
     TDuration GetSyncShardSessionsRequestTimeout() const;
+    TDuration GetShardSessionsSyncPeriod() const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

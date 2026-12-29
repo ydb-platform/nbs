@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <contrib/ydb/library/actors/core/actorid.h>
 
@@ -215,6 +216,8 @@ struct TMonSessionInfo
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// NB: if you add a field here, to NProto::TSession or to TSubSession, take it
+// into account in CanBeSyncedLazily.
 struct TSession
     : public TIntrusiveListItem<TSession>
     , public NProto::TSession
@@ -258,6 +261,24 @@ public:
         SetMaxSeqNo(SubSessions.GetMaxSeenSeqNo());
         SetMaxRwSeqNo(SubSessions.GetMaxSeenRwSeqNo());
     }
+
+    //
+    // The decisions about the copies of the session which the shards have,
+    // see LazyShardSessionsEnabled
+    //
+
+    // The shards may learn about the request from the sync of the shard
+    // sessions, after the client gets the response: it doesn't change what a
+    // shard decides by - the latest seqno of the session and the latest one
+    // which writes (TSubSessions::ReadyToDestroy) - or the mode of a
+    // subsession. CreateSession changes nothing else which a shard needs.
+    bool CanBeSyncedLazily(
+        const NProto::TCreateSessionInternalRequest& request) const;
+
+    // The sync has nothing to send to the shard which has described
+    // (DescribeSessions) this copy of the session.
+    bool IsShardSessionUpToDate(
+        const NProtoPrivate::TTabletSessionInfo& shardSession) const;
 
     NActors::TActorId UpdateSubSession(
         ui64 seqNo,

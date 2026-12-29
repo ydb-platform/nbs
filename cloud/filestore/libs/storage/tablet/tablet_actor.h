@@ -188,6 +188,11 @@ private:
     bool CleanupSessionsScheduled = false;
     bool EnqueueBlobIndexOpIfNeededScheduled = false;
 
+    // TSyncShardSessionsActor is running
+    bool SyncSessionsInProgress = false;
+    // RequestSyncSessions was called meanwhile: one more sync follows
+    bool SyncSessionsRequested = false;
+
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
     TSet<NActors::TActorId> WorkerActors;
@@ -370,6 +375,7 @@ private:
         const NActors::TActorContext& ctx,
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
+    void RequestSyncSessions(const NActors::TActorContext& ctx);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     // Destroys the sessions via DestroySessionInternal.
     template <typename TResponse>
