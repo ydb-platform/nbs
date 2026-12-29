@@ -728,7 +728,8 @@ void TBootstrapBase::Init()
         std::move(nbdDeviceFactory),
         BootstrapConfig->ServerConfig->GetNbdDevicePrefix(),
         BootstrapConfig->ServerConfig->GetNbdDeviceMapperPrefix(),
-        BootstrapConfig->ServerConfig->GetNbdDeviceMapperEnabled());
+        BootstrapConfig->ServerConfig->GetNbdDeviceMapperEnabled(),
+        ConfigInitializer->Options->TemporaryServer);
 
     EndpointManager = CreateEndpointManager(
         Timer,
