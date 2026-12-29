@@ -184,6 +184,9 @@ func testGrpcClientTimeoutAppliesToSessionReads(
 
 	client, err := factory.GetClient(ctx, testZoneID)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, client.Close())
+	})
 
 	session, err := client.MountRO(
 		ctx,

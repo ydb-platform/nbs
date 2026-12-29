@@ -177,6 +177,12 @@ type Session interface {
 ////////////////////////////////////////////////////////////////////////////////
 
 type Client interface {
+	// Closes all SDK clients owned by this client.
+	// Safe to call repeatedly or concurrently.
+	Close() error
+
+	List(ctx context.Context) ([]string, error)
+
 	Ping(ctx context.Context) error
 
 	Create(ctx context.Context, params CreateDiskParams) error
@@ -456,6 +462,7 @@ type Factory interface {
 
 	HasClient(zoneID string) bool
 
+	// Clients for the same zone share SDK connections and Close state.
 	GetClient(ctx context.Context, zoneID string) (Client, error)
 
 	// Returns client from default zone. Use it carefully.
@@ -472,10 +479,6 @@ type Factory interface {
 // Used in tests.
 type TestingClient interface {
 	Client
-
-	// Closes all SDK clients created by NewTestingClient.
-	// Safe to call repeatedly or concurrently.
-	Close() error
 
 	FillDisk(
 		ctx context.Context,
@@ -521,8 +524,6 @@ type TestingClient interface {
 	Write(diskID string, startIndex int, bytes []byte) error
 
 	GetCheckpoints(ctx context.Context, diskID string) ([]string, error)
-
-	List(ctx context.Context) ([]string, error)
 
 	BackupDiskRegistryState(
 		ctx context.Context,
