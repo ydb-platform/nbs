@@ -371,6 +371,12 @@ private:
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
+    // Destroys the sessions via DestroySessionInternal.
+    template <typename TResponse>
+    void CleanupSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const TVector<TSession*>& sessions);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,

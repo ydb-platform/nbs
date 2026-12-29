@@ -10,6 +10,44 @@
 
 namespace NCloud::NFileStore::NStorage {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Makes DestroySessionInternal fail: the request is dropped, and its sender
+// gets E_REJECTED.
+void FailDestroySessionInternal(TTestEnv& env, ui32 nodeIdx)
+{
+    auto& runtime = env.GetRuntime();
+
+    // An observer and not an event filter: a filter is called from within
+    // Send, i.e. while the sender is still in its Bootstrap, and runtime.Send
+    // delivers the response to it at once.
+    runtime.SetObserverFunc(
+        [&runtime, nodeIdx] (TAutoPtr<NActors::IEventHandle>& event) {
+            if (event->GetTypeRewrite() !=
+                    TEvIndexTablet::EvDestroySessionInternalRequest)
+            {
+                return NKikimr::TTestActorRuntime::DefaultObserverFunc(event);
+            }
+
+            using TResponse = TEvIndexTablet::TEvDestroySessionInternalResponse;
+            auto response = std::make_unique<TResponse>(
+                MakeError(E_REJECTED, "injected error"));
+            runtime.Send(
+                new NActors::IEventHandle(
+                    event->Sender,
+                    event->Recipient,
+                    response.release(),
+                    0,   // flags
+                    event->Cookie),
+                nodeIdx);
+            return NKikimr::TTestActorRuntime::EEventAction::DROP;
+        });
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
@@ -2088,6 +2126,156 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         // the recovered session should keep its handles
         tablet.SetHeaders("client1", "session1", 0);
         tablet.AcquireLock(handle, 1, 0, 1_KB);
+    }
+
+    Y_UNIT_TEST(ShouldDestroySessionsUponSyncShardSessions)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs_s1" /* fileSystemId */,
+            "main_fs" /* mainFileSystemId */);
+
+        tablet.InitSession("client", "session1");
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        CreateHandle(tablet, nodeId);
+
+        // the client has got a new session, session1 is stale now
+        tablet.InitSession("client", "session2");
+
+        // session3 is the one which the tablet doesn't have
+        tablet.SyncShardSessions(
+            TVector<NProto::TCreateSessionInternalRequest>{},
+            TVector<TString>{"session1", "session3"});
+
+        // the response comes when session1 is destroyed along with its handle
+        const auto response = tablet.DescribeSessions();
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.SessionsSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "session2",
+            response->Record.GetSessions(0).GetSessionId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetStorageStats(tablet).GetUsedHandlesCount());
+
+        // session2 should be usable
+        CreateHandle(tablet, nodeId);
+
+        // TODO(#8091): uncomment. A client which restarts should get session2
+        // back, but the tablet doesn't find it by the client id and creates a
+        // new session: when session2 was created, SessionByClient kept
+        // session1 for the client, and this entry was erased along with
+        // session1.
+        // auto restored = tablet.CreateSessionInternal(
+        //     "client",
+        //     "session4",
+        //     "" /* checkpointId */,
+        //     0 /* mountSeqNo */,
+        //     false /* readOnly */,
+        //     true /* restoreClientSession */);
+        // UNIT_ASSERT_VALUES_EQUAL(
+        //     "session2",
+        //     restored->Record.GetSessionId());
+    }
+
+    Y_UNIT_TEST(ShouldDestroySessionWithReadOnlySubSession)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs_s1" /* fileSystemId */,
+            "main_fs" /* mainFileSystemId */);
+
+        // a migration: seqno 1 is read-write, seqno 2 is read-only
+        tablet.InitSession("client", "session", "", 1, false);
+        tablet.InitSession("client", "session", "", 2, true);
+
+        // TODO(#8091): uncomment. After a restart the tablet doesn't have the
+        // subsessions, and DestroySessionInternal with the seqno of the
+        // read-only one does nothing and responds with S_OK: the session is
+        // never destroyed, however many times it is synced.
+        // tablet.RebootTablet();
+
+        auto syncAndCountSessions = [&] () {
+            tablet.SyncShardSessions(
+                TVector<NProto::TCreateSessionInternalRequest>{},
+                TVector<TString>{"session"});
+            return tablet.DescribeSessions()->Record.SessionsSize();
+        };
+
+        // TODO(#8091): one sync should be enough. DestroySessionInternal with
+        // the seqno of a read-only subsession deletes only this subsession if
+        // the session has a read-write one, and responds with S_OK.
+        UNIT_ASSERT_VALUES_EQUAL(1, syncAndCountSessions());
+        UNIT_ASSERT_VALUES_EQUAL(0, syncAndCountSessions());
+    }
+
+    Y_UNIT_TEST(ShouldFailSyncShardSessionsIfSessionIsNotDestroyed)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs_s1" /* fileSystemId */,
+            "main_fs" /* mainFileSystemId */);
+
+        tablet.InitSession("client", "session");
+
+        // the tablet destroys the session via DestroySessionInternal
+        FailDestroySessionInternal(env, nodeIdx);
+
+        auto response = tablet.AssertSyncShardSessionsFailed(
+            TVector<NProto::TCreateSessionInternalRequest>{},
+            TVector<TString>{"session"});
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldFailCleanupSessionsIfSessionIsNotDestroyed)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        tablet.InitSession("client", "session");
+
+        // the session becomes orphan upon the restart of the tablet
+        tablet.RebootTablet();
+
+        // the tablet destroys the session via DestroySessionInternal
+        FailDestroySessionInternal(env, nodeIdx);
+
+        // the session times out: IdleSessionTimeout is 1 hour
+        tablet.AdvanceTime(TDuration::Hours(2));
+
+        auto response = tablet.AssertCleanupSessionsFailed();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            response->GetStatus(),
+            response->GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldRejectSyncShardSessionsInMainTablet)

@@ -1086,8 +1086,6 @@ message TStorageConfig
     // * It doesn't delete the unconfirmed data of a session which it recovers
     //   in a shard: with AddingUnconfirmedDataEnabled an old write may
     //   overwrite newer data.
-    // * It doesn't destroy the sessions which a shard has and the main tablet
-    //   doesn't.
     // * The shards in adapter mode respond to SyncShardSessions with S_OK and
     //   store nothing (#6958).
     optional bool LazyShardSessionsEnabled = 578;

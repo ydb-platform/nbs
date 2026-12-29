@@ -19,8 +19,9 @@ namespace {
 // The sync of the shard sessions with LazyShardSessionsEnabled. A shard is
 // synced in three steps:
 // 1. DescribeSessions to the shard;
-// 2. PrepareSyncShardSessions to the tablet: which sessions the shard needs;
-// 3. SyncShardSessions to the shard, if it needs sessions.
+// 2. PrepareSyncShardSessions to the tablet: which sessions the shard should
+//    create and which ones it should destroy;
+// 3. SyncShardSessions to the shard, if it has something to do.
 // Each shard being synced has one request in flight, with at most
 // MaxRequestsInFlight requests in flight across all shards.
 // A shard which fails or doesn't respond for Timeout is skipped, and the sync
@@ -271,7 +272,8 @@ void TSyncShardSessionsActor::HandlePrepareSyncShardSessionsResponse(
 
     auto& record = msg->SyncShardSessionsRequest;
 
-    const ui32 sessionCount = record.SessionsToCreateSize();
+    const ui32 sessionCount =
+        record.SessionsToCreateSize() + record.SessionsToDestroySize();
     if (!sessionCount) {
         // the shard is up to date
         FinishShard(ctx, shardIdx);
@@ -279,9 +281,10 @@ void TSyncShardSessionsActor::HandlePrepareSyncShardSessionsResponse(
     }
 
     LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
-        "%s Sending %u sessions to shard %s",
+        "%s Sending %d sessions to create and %d to destroy to shard %s",
         LogTag.c_str(),
-        sessionCount,
+        record.SessionsToCreateSize(),
+        record.SessionsToDestroySize(),
         ShardIds[shardIdx].c_str());
 
     shard->Step = EStep::SyncShardSessions;
@@ -307,7 +310,7 @@ void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
     const auto& error = ev->Get()->GetError();
     if (HasError(error)) {
         LOG_ERROR(ctx, TFileStoreComponents::TABLET_WORKER,
-            "%s[%s] failed to create sessions: %s",
+            "%s[%s] failed to sync sessions: %s",
             LogTag.c_str(),
             shardId.c_str(),
             FormatError(error).c_str());
@@ -415,8 +418,8 @@ void TIndexTabletActor::HandlePrepareSyncShardSessions(
         const auto* session = FindSession(shardSession.GetSessionId());
 
         if (!session) {
-            // TODO(#8091): the shard should destroy this session
-            // (SessionsToDestroy)
+            // only the shard has the session
+            shardRequest.AddSessionsToDestroy(shardSession.GetSessionId());
             continue;
         }
 

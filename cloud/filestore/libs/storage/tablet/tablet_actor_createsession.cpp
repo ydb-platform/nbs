@@ -413,9 +413,11 @@ void TIndexTabletActor::HandleSyncShardSessions(
     auto* msg = ev->Get();
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s SyncShardSessions: %d sessions to create, sender: %s",
+        "%s SyncShardSessions: %d sessions to create, %d to destroy"
+        ", sender: %s",
         LogTag.c_str(),
         msg->Record.SessionsToCreateSize(),
+        msg->Record.SessionsToDestroySize(),
         ToString(ev->Sender).c_str());
 
     if (IsMainTablet()) {
@@ -498,15 +500,30 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
     RemoveInFlightRequest(*args.RequestInfo);
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s SyncShardSessions completed: %d sessions (%s)",
+        "%s SyncShardSessions: %d sessions created (%s)",
         LogTag.c_str(),
         args.Request.SessionsToCreateSize(),
         FormatError(args.Error).c_str());
 
-    auto response =
-        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(
-            args.Error);
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    using TResponse = TEvIndexTablet::TEvSyncShardSessionsResponse;
+
+    if (HasError(args.Error)) {
+        // nothing is destroyed then: it's left to the next sync
+        auto response = std::make_unique<TResponse>(args.Error);
+        NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+        return;
+    }
+
+    // The sessions which the main tablet doesn't have are destroyed the way
+    // the timed out ones are.
+    TVector<TSession*> sessionsToDestroy;
+    for (const auto& sessionId: args.Request.GetSessionsToDestroy()) {
+        if (auto* session = FindSession(sessionId)) {
+            sessionsToDestroy.push_back(session);
+        }
+    }
+
+    CleanupSessions<TResponse>(ctx, args.RequestInfo, sessionsToDestroy);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
