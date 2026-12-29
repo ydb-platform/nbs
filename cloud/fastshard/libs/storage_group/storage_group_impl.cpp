@@ -263,7 +263,7 @@ void RenewSession(
     IDeviceProxy& proxy,
     ui64 generation)
 {
-    auto error = proxy.Acquire(ctx, generation);
+    auto error = proxy.Acquire(ctx, generation).GetError();
     if (!HasError(error)) {
         return;
     }
@@ -317,17 +317,6 @@ NProto::TError ForEachProxy(
     return {};
 }
 
-NProto::TError AcquireDevice(TFastShardContext& ctx, const TGroupState& state)
-{
-    return ForEachProxy(
-        ctx,
-        *state.GetDevices(),
-        [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
-        {
-            return proxy.Acquire(ctx, state.Generation);
-        });
-}
-
 NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state)
 {
     auto loop = RunLoop(
@@ -343,24 +332,24 @@ NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state)
     return {};
 }
 
-NProto::TError ValidateDevices(
-    TFastShardContext& ctx,
-    const TGroupState& state,
-    ui32 groupType)
+NProto::TError InitDevices(TFastShardContext& ctx, const TGroupState& state)
 {
     return ForEachProxy(
         ctx,
         *state.GetDevices(),
         [&](TFastShardContext& ctx, ui32, IDeviceProxy& proxy)
         {
-            auto error = proxy.Init(ctx, groupType);
-            if (HasError(error)) {
+            auto journal = proxy.Init(
+                ctx,
+                state.GroupType,
+                state.Generation);
+            if (HasError(journal)) {
                 SILK_ERROR(
-                    "sg device validation failed: %s",
-                    FormatError(error).c_str());
+                    "sg device init failed: %s",
+                    FormatError(journal.GetError()).c_str());
             }
 
-            return error;
+            return journal.GetError();
         });
 }
 

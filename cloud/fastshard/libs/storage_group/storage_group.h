@@ -34,6 +34,19 @@ struct TLsnLink
     ui64 PrevLsn = 0;
 };
 
+struct TStorageDevice
+{
+    IStorageNodePtr Node;
+    TString DeviceUUID;
+};
+
+enum class EDeviceReplicationState
+{
+    InProgress,
+    Completed,
+    Aborted,
+};
+
 /**
  * Storage group iface. Storage groups are supposed to provide some extra
  * non-functional features on top of multiple storage devices - like redundancy
@@ -60,15 +73,20 @@ struct IStorageGroup
         NProto::TDeviceRequestHeaders headers,
         const TVector<TPageGroupRef>& pageGroupRefs,
         TVector<TPageGroup>* pageGroups) = 0;
+
+    // Starts migration of group device @p sourceUUID to blank device.
+    virtual TResultOrError<EDeviceReplicationState> MigrateDevice(
+        const TString& sourceUUID,
+        TStorageDevice target) = 0;
+
+    // Promotes migration target once migration completes.
+    virtual NProto::TError CompleteMigration(const TString& targetUUID) = 0;
+
+    // Cancels migration either in progress or after completion.
+    virtual NProto::TError AbortMigration(const TString& targetUUID) = 0;
 };
 
 using IStorageGroupPtr = std::shared_ptr<IStorageGroup>;
-
-struct TStorageDevice
-{
-    IStorageNodePtr Node;
-    TString DeviceUUID;
-};
 
 /**
  * Retry policy for the requests which a storage group sends to its storage

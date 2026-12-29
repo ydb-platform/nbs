@@ -21,7 +21,8 @@ struct IDeviceProxy
 
     virtual TStringBuf GetDeviceUUID() const = 0;
 
-    virtual NProto::TError Acquire(
+    // Returns journal state device had upon acquire.
+    virtual TResultOrError<NProto::TDeviceJournalState> Acquire(
         TFastShardContext& ctx,
         ui64 generation) = 0;
 
@@ -29,10 +30,12 @@ struct IDeviceProxy
         TFastShardContext& ctx,
         ui64 generation) = 0;
 
-    // Initializes blank device, validates existing.
-    virtual NProto::TError Init(
+    // Acquires device, initializes blank one, validates existing.
+    // Returns journal state device had upon acquire.
+    virtual TResultOrError<NProto::TDeviceJournalState> Init(
         TFastShardContext& ctx,
-        ui32 groupType) = 0;
+        ui32 groupType,
+        ui64 generation) = 0;
 
     // Largest write lsn acked so far.
     virtual ui64 GetLastAckedLsn() const = 0;
@@ -55,6 +58,8 @@ struct IDeviceProxy
     virtual NProto::TError AdvanceLsnLowWatermark(
         TFastShardContext& ctx,
         ui64 lsn) = 0;
+
+    virtual ui64 GetPageCount() const = 0;
 };
 
 using IDeviceProxyPtr = std::shared_ptr<IDeviceProxy>;

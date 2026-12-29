@@ -4,6 +4,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <util/generic/string.h>
 #include <util/generic/vector.h>
 
 #include <memory>
@@ -48,6 +49,32 @@ public:
         return MakeError(
             E_NOT_IMPLEMENTED,
             "storage group stub: ReadPages is not implemented");
+    }
+
+    TResultOrError<EDeviceReplicationState> MigrateDevice(
+        const TString& sourceUUID,
+        TStorageDevice target) override
+    {
+        Y_UNUSED(sourceUUID, target);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: MigrateDevice is not implemented");
+    }
+
+    NProto::TError CompleteMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: CompleteMigration is not implemented");
+    }
+
+    NProto::TError AbortMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: AbortMigration is not implemented");
     }
 };
 

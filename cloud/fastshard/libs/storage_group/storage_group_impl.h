@@ -38,6 +38,8 @@ struct TStorageGroupHeader
     ui32 GroupType:24 = 0;
     ui32 PageSize = 0;
     ui64 DeviceUUIDHash = 0;
+
+    bool operator==(const TStorageGroupHeader&) const = default;
 };
 
 static_assert(sizeof(TStorageGroupHeader) == 24);
@@ -98,6 +100,8 @@ class TGroupState
 public:
     TStorageGroupConfig Config;
     ITimerPtr Timer;
+    // Kind of group, as stored in device headers.
+    const ui32 GroupType;
     TGroupHealth Health;
 
     TVector<TLoopPtr> Loops;
@@ -123,9 +127,11 @@ public:
     TGroupState(
             TStorageGroupConfig config,
             ITimerPtr timer,
-            TDeviceProxiesPtr devices)
+            TDeviceProxiesPtr devices,
+            ui32 groupType)
         : Config(std::move(config))
         , Timer(std::move(timer))
+        , GroupType(groupType)
         , Devices(std::move(devices))
     {}
 
@@ -196,15 +202,10 @@ NProto::TError ForEachProxy(
     const TDeviceProxies& proxies,
     const TProxyCall& call);
 
-NProto::TError AcquireDevice(TFastShardContext& ctx, const TGroupState& state);
-
 NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state);
 
-// Checks the header of every device, writes one to a blank device.
-NProto::TError ValidateDevices(
-    TFastShardContext& ctx,
-    const TGroupState& state,
-    ui32 groupType);
+// Acquires every device, checks its header, writes one to a blank device.
+NProto::TError InitDevices(TFastShardContext& ctx, const TGroupState& state);
 
 NProto::TError StartLowWatermarkLoop(const TGroupStatePtr& state);
 

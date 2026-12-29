@@ -386,12 +386,10 @@ public:
         TFastShardContext&,
         NProto::TDescribeDeviceRequest request) override
     {
-        Y_UNUSED(request);
-
         NProto::TDescribeDeviceResponse resp;
-        *resp.MutableError() = MakeError(
-            E_NOT_IMPLEMENTED,
-            "sn/impl: DescribeDevice is not implemented");
+        auto& device = *resp.MutableDevice();
+        device.SetDeviceUUID(request.GetDeviceUUID());
+        device.SetDataSize(File.GetLength());
         return resp;
     }
 
