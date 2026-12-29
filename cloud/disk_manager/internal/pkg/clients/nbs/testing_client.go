@@ -4,73 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
 	nbs_client "github.com/ydb-platform/nbs/cloud/blockstore/public/sdk/go/client"
 	nbs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/grpc"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// ListVolumes returns all volume IDs in one response, without pagination.
-// Override the Go SDK's 8 MiB receive limit with the server's default
-// MaxMessageSize (64 MiB): cloud/blockstore/libs/server/config.cpp.
-// TServer::Start applies this value to the gRPC send/receive limits.
-const listVolumesMaxResponseSize = 64 * 1024 * 1024
-
 type testingClient struct {
-	client
-	ownedClients []*nbs_client.DiscoveryClient
-	closeOnce    sync.Once
-	closeErr     error
-}
-
-func limitListVolumesResponseSize(
-	ctx context.Context,
-	method string,
-	req, reply interface{},
-	conn *grpc.ClientConn,
-	invoker grpc.UnaryInvoker,
-	opts ...grpc.CallOption,
-) error {
-
-	if _, isListVolumes := req.(*protos.TListVolumesRequest); isListVolumes {
-		opts = append(
-			slices.Clone(opts),
-			grpc.MaxCallRecvMsgSize(listVolumesMaxResponseSize),
-		)
-	}
-
-	return invoker(ctx, method, req, reply, conn, opts...)
-}
-
-func newFactory(
-	ctx context.Context,
-	client_config *nbs_config.ClientConfig,
-) (*factory, error) {
-
-	return newFactoryWithCreds(
-		ctx,
-		client_config,
-		nil, // creds
-		metrics.NewEmptyRegistry(),
-		metrics.NewEmptyRegistry(),
-		nil, // tlsProvider
-		grpc.WithChainUnaryInterceptor(limitListVolumesResponseSize),
-	)
+	*client
 }
 
 func NewTestingClient(
@@ -79,31 +30,12 @@ func NewTestingClient(
 	client_config *nbs_config.ClientConfig,
 ) (TestingClient, error) {
 
-	factory, err := newFactory(ctx, client_config)
+	c, err := newClient(ctx, zoneID, client_config)
 	if err != nil {
 		return nil, err
 	}
 
-	testing := &testingClient{}
-	for _, zoneClient := range factory.clients {
-		testing.ownedClients = append(testing.ownedClients, zoneClient.nbs)
-	}
-	c, err := factory.getClient(ctx, zoneID)
-	if err != nil {
-		return nil, errors.Join(err, testing.Close())
-	}
-
-	testing.client = *c
-	return testing, nil
-}
-
-func (c *testingClient) Close() error {
-	c.closeOnce.Do(func() {
-		for _, sdkClient := range c.ownedClients {
-			c.closeErr = errors.Join(c.closeErr, sdkClient.Close())
-		}
-	})
-	return c.closeErr
+	return &testingClient{client: c}, nil
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -630,10 +562,6 @@ func (c *testingClient) GetCheckpoints(
 ) ([]string, error) {
 
 	return c.client.nbs.GetCheckpoints(ctx, diskID)
-}
-
-func (c *testingClient) List(ctx context.Context) ([]string, error) {
-	return c.client.nbs.ListVolumes(ctx)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

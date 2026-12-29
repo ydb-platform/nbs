@@ -2,8 +2,11 @@ package nbs
 
 import (
 	"context"
+	stderrors "errors"
+	"slices"
 	"time"
 
+	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
 	nbs_client "github.com/ydb-platform/nbs/cloud/blockstore/public/sdk/go/client"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
 	client_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics"
@@ -20,11 +23,16 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// ListVolumes returns all volume IDs in one response, without pagination.
+// Override the Go SDK's 8 MiB receive limit with the server's default
+// MaxMessageSize (64 MiB): cloud/blockstore/libs/server/config.cpp.
+// TServer::Start applies this value to the gRPC send/receive limits.
+const listVolumesMaxResponseSize = 64 * 1024 * 1024
+
 type factory struct {
 	config                 *nbs_config.ClientConfig
 	credentials            auth.Credentials
 	tlsProvider            TlsConfigProvider
-	grpcDialOptions        []grpc.DialOption
 	sessionMetricsRegistry metrics.Registry
 	metrics                client_metrics.Metrics
 	clients                map[string]client
@@ -32,6 +40,25 @@ type factory struct {
 }
 
 type TlsConfigProvider = nbs_client.TlsConfigProvider
+
+func limitListVolumesResponseSize(
+	ctx context.Context,
+	method string,
+	req, reply interface{},
+	conn *grpc.ClientConn,
+	invoker grpc.UnaryInvoker,
+	opts ...grpc.CallOption,
+) error {
+
+	if _, isListVolumes := req.(*protos.TListVolumesRequest); isListVolumes {
+		opts = append(
+			slices.Clone(opts),
+			grpc.MaxCallRecvMsgSize(listVolumesMaxResponseSize),
+		)
+	}
+
+	return invoker(ctx, method, req, reply, conn, opts...)
+}
 
 func (f *factory) initClients(
 	ctx context.Context,
@@ -141,10 +168,14 @@ func (f *factory) initClients(
 		nbs, err := nbs_client.NewDiscoveryClient(
 			zone.Endpoints,
 			&nbs_client.GrpcClientOpts{
-				Credentials:        clientCreds,
-				Timeout:            &grpcClientTimeout,
-				DialContext:        dialer,
-				DialOptions:        f.grpcDialOptions,
+				Credentials: clientCreds,
+				Timeout:     &grpcClientTimeout,
+				DialContext: dialer,
+				DialOptions: []grpc.DialOption{
+					grpc.WithChainUnaryInterceptor(
+						limitListVolumesResponseSize,
+					),
+				},
 				UseGZIPCompression: f.config.GetUseGZIPCompression(),
 			},
 			&nbs_client.DurableClientOpts{
@@ -188,7 +219,10 @@ func (f *factory) initClients(
 		}
 
 		f.clients[zoneID] = client{
-			nbs:                           nbs,
+			nbs: nbs,
+			closeState: &clientCloseState{
+				clients: []*nbs_client.DiscoveryClient{nbs},
+			},
 			sessionMetricsRegistry:        f.sessionMetricsRegistry,
 			metrics:                       f.metrics,
 			enableThrottlingForMediaKinds: enableThrottlingForMediaKinds,
@@ -307,7 +341,6 @@ func newFactoryWithCreds(
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
-	grpcDialOptions ...grpc.DialOption,
 ) (*factory, error) {
 
 	if config.GetDisableAuthentication() {
@@ -318,7 +351,6 @@ func newFactoryWithCreds(
 		config:                 config,
 		credentials:            creds,
 		tlsProvider:            tlsProvider,
-		grpcDialOptions:        grpcDialOptions,
 		sessionMetricsRegistry: sessionMetricsRegistry,
 		metrics:                client_metrics.NewClientMetrics(clientMetricsRegistry),
 	}
@@ -328,6 +360,61 @@ func newFactoryWithCreds(
 	}
 
 	return f, nil
+}
+
+func newFactory(
+	ctx context.Context,
+	config *nbs_config.ClientConfig,
+) (*factory, error) {
+
+	return newFactoryWithCreds(
+		ctx,
+		config,
+		nil, // creds
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+}
+
+func newClient(
+	ctx context.Context,
+	zoneID string,
+	config *nbs_config.ClientConfig,
+) (*client, error) {
+
+	factory, err := newFactory(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+
+	closeState := &clientCloseState{}
+	for _, zoneClient := range factory.clients {
+		closeState.clients = append(closeState.clients, zoneClient.nbs)
+	}
+
+	c, err := factory.getClient(ctx, zoneID)
+	if err != nil {
+		return nil, stderrors.Join(err, closeState.close())
+	}
+
+	c.closeState = closeState
+	return c, nil
+}
+
+// Creates a standalone client that owns SDK clients for all configured zones.
+func NewClient(
+	ctx context.Context,
+	zoneID string,
+	config *nbs_config.ClientConfig,
+) (Client, error) {
+
+	c, err := newClient(ctx, zoneID, config)
+	if err != nil {
+		return nil, err
+	}
+
+	return c, nil
 }
 
 func NewFactoryWithCreds(

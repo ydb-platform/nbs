@@ -2,9 +2,11 @@ package nbs
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"math/bits"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang/protobuf/jsonpb"
@@ -31,6 +33,22 @@ const (
 	maxChangedBlockCountPerIteration = 1 << 20
 	blockCountToSaveStateThreshold   = 20 * maxChangedBlockCountPerIteration
 )
+
+// Shared by client copies so SDK clients are closed only once.
+type clientCloseState struct {
+	clients []*nbs_client.DiscoveryClient
+	once    sync.Once
+	err     error
+}
+
+func (s *clientCloseState) close() error {
+	s.once.Do(func() {
+		for _, sdkClient := range s.clients {
+			s.err = stderrors.Join(s.err, sdkClient.Close())
+		}
+	})
+	return s.err
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -592,6 +610,7 @@ func canBeBaseDisk(volume *protos.TVolume) bool {
 
 type client struct {
 	nbs                           *nbs_client.DiscoveryClient
+	closeState                    *clientCloseState
 	sessionMetricsRegistry        metrics.Registry
 	metrics                       client_metrics.Metrics
 	enableThrottlingForMediaKinds []core_protos.EStorageMediaKind
@@ -600,6 +619,14 @@ type client struct {
 	sessionRediscoverPeriodMax    time.Duration
 	serverRequestTimeout          time.Duration
 	zoneID                        string
+}
+
+func (c *client) Close() error {
+	return c.closeState.close()
+}
+
+func (c *client) List(ctx context.Context) ([]string, error) {
+	return c.nbs.ListVolumes(ctx)
 }
 
 func (c *client) updateVolume(

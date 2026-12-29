@@ -332,7 +332,11 @@ func (c *diskConsistencyCheck) run(
 		return nil, err
 	}
 
-	nbsClient, err := nbs.NewTestingClient(ctx, c.zoneID, c.serverConfig.GetNbsConfig())
+	nbsClient, err := nbs.NewClient(
+		ctx,
+		c.zoneID,
+		c.serverConfig.GetNbsConfig(),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NBS client: %w", err)
 	}

@@ -14,6 +14,22 @@ type ClientMock struct {
 	mock.Mock
 }
 
+func (c *ClientMock) Close() error {
+	args := c.Called()
+	return args.Error(0)
+}
+
+func (c *ClientMock) List(ctx context.Context) ([]string, error) {
+	args := c.Called(ctx)
+
+	var ids []string
+	if value := args.Get(0); value != nil {
+		ids = value.([]string)
+	}
+
+	return ids, args.Error(1)
+}
+
 func (c *ClientMock) Ping(ctx context.Context) error {
 	args := c.Called(ctx)
 	return args.Error(0)
