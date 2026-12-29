@@ -824,14 +824,6 @@ void TFileSystem::DoWrite(
     // fsync to wait for, so registering it would only add an unnecessary
     // Enqueue/Dequeue pair. Each of these calls locks and unlocks a queue shard
     // and updates the map under the lock, which may be pricey on the hot path.
-    //
-    // There is a race by design: an fsync request may be executed from another
-    // thread after the write is issued but before it is enqueued. Such an fsync
-    // does not wait for the write. This is fine because an fsync only has to
-    // cover the writes completed before it was issued, and this write has not
-    // been replied to yet - the reply is sent from the callback below. Calling
-    // Enqueue before issuing the write would not eliminate the race, as the
-    // fsync could still be executed before Enqueue.
     const bool enqueued = !writeFuture.IsReady();
     if (enqueued) {
         // writeFuture may be ready at this point. This race is harmless:
