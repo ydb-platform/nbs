@@ -315,6 +315,22 @@ func TestStorageYDBDelayedTaskTransitions(t *testing.T) {
 	state, err = s.GetTask(ctx, alreadyDue)
 	require.NoError(t, err)
 	require.True(t, state.CancelRequestedAt.Equal(cancelAt))
+
+	// Resume must restore the queue entry with the new generation so the
+	// task can be promoted at its original deadline.
+	resumed := create(due)
+	require.NoError(t, s.PauseTask(ctx, resumed))
+	require.NoError(t, s.ResumeTask(ctx, resumed))
+	checkQueue(resumed)
+	batch, err = s.PromoteDelayedTasks(ctx, due, 1)
+	require.NoError(t, err)
+	require.Len(t, batch, 1)
+	checkQueue()
+	state, err = s.GetTask(ctx, resumed)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusReadyToRun, state.Status)
+	require.True(t, state.AvailableAt.Equal(due))
+	requireStoredIDs(t, ctx, db, config, "select id from ready_to_run", resumed)
 }
 
 func TestStorageYDBDelayedTaskStats(t *testing.T) {

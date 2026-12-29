@@ -158,7 +158,9 @@ func TestCreateSnapshotPassesDurability(t *testing.T) {
 				}),
 			).Return("snapshot-task", nil).Once()
 
-			service, err := NewService(scheduler, &config.SnapshotsConfig{})
+			service, err := NewService(scheduler, &config.SnapshotsConfig{
+				CreateSnapshotStaggeringWindow: proto.String("5m"),
+			})
 			require.NoError(t, err)
 			_, err = service.CreateSnapshot(ctx, &api.CreateSnapshotRequest{
 				Src: &api.DiskId{
@@ -233,9 +235,9 @@ func TestCreateSnapshotStaggeringWindow(t *testing.T) {
 	// SHA-256 digest are 15_634_230_551_587_504_460 (big-endian).
 	// These are its remainders modulo the respective windows in ns.
 	const (
-		defaultOffset = 251_587_504_460 * time.Nanosecond
-		customOffset  = 11_587_504_460 * time.Nanosecond
-		taskType      = "snapshots.CreateSnapshotFromDisk"
+		fiveMinuteOffset   = 251_587_504_460 * time.Nanosecond
+		thirtySecondOffset = 11_587_504_460 * time.Nanosecond
+		taskType           = "snapshots.CreateSnapshotFromDisk"
 	)
 
 	for _, tc := range []struct {
@@ -243,9 +245,10 @@ func TestCreateSnapshotStaggeringWindow(t *testing.T) {
 		cfg    *config.SnapshotsConfig
 		offset time.Duration
 	}{
-		{"missing section", nil, defaultOffset},
-		{"missing field", &config.SnapshotsConfig{}, defaultOffset},
-		{"custom", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("30s")}, customOffset},
+		{"missing section", nil, 0},
+		{"missing field", &config.SnapshotsConfig{}, 0},
+		{"5m", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("5m")}, fiveMinuteOffset},
+		{"30s", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("30s")}, thirtySecondOffset},
 		{"disabled", &config.SnapshotsConfig{CreateSnapshotStaggeringWindow: proto.String("0s")}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -33,6 +33,7 @@ message SnapshotsConfig {
     // exactly matches an entry. Only restricts
     // UseProxyOverlayDisk; an empty list preserves its value.
     repeated string UseProxyOverlayDiskZoneBlacklist = 16;
-    // Set to "0s" to schedule snapshot creation immediately.
-    optional string CreateSnapshotStaggeringWindow = 17 [default = "5m"];
+    // Keep staggering disabled by default during rolling upgrades.
+    // Set to "5m" once all Disk Manager instances support delayed tasks.
+    optional string CreateSnapshotStaggeringWindow = 17 [default = "0m"];
 }
