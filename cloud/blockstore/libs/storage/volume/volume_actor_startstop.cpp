@@ -575,14 +575,38 @@ void TVolumeActor::StartPartitionsImpl(const TActorContext& ctx)
     }
 }
 
+bool TVolumeActor::IsTidyUpPartitionModeAllowed() const
+{
+    return Config->GetAllowTidyUpPartitionMode();
+}
+
+void TVolumeActor::DisableTidyUpPartitionMode(const TActorContext& ctx)
+{
+    if (!TidyUpPartitionMode) {
+        return;
+    }
+
+    TidyUpPartitionMode = false;
+    const auto oldState = State->GetPartitionsState();
+
+    // Keep the mount pipe alive while restarting the partitions for use.
+    StopPartitions(ctx, {});
+    State->SetPartitionsState(TPartitionInfo::UNKNOWN);
+    State->UpdatePartitionsState();
+    OnPartitionStateChanged(ctx, oldState);
+    StartPartitionsForUse(ctx);
+}
+
 void TVolumeActor::StartPartitionsForUse(const TActorContext& ctx)
 {
+    TidyUpPartitionMode = false;
     StartPartitionsImpl(ctx);
     PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_USE;
 }
 
 void TVolumeActor::StartPartitionsForGc(const TActorContext& ctx)
 {
+    TidyUpPartitionMode = IsTidyUpPartitionModeAllowed();
     StartPartitionsImpl(ctx);
     PartitionsStartedReason = EPartitionsStartedReason::STARTED_FOR_GC;
 }
@@ -887,6 +911,7 @@ void TVolumeActor::HandleBootExternalResponse(
     auto siblingCount = State->GetPartitions().size();
     auto selfId = SelfId();
     auto volumeTabletId = TabletID();
+    const bool tidyUpPartitionMode = TidyUpPartitionMode;
 
     auto factory = [=](
                        const TActorId& owner,
@@ -910,7 +935,7 @@ void TVolumeActor::HandleBootExternalResponse(
                        siblingCount,
                        selfId,
                        volumeTabletId,
-                       false)
+                       tidyUpPartitionMode)
                 .release();
         } else {
             return NPartition2::CreatePartitionTablet(
@@ -1028,6 +1053,7 @@ void TVolumeActor::HandleTabletStatus(
                     msg->TabletUser,
                     msg->TabletId);
             }
+
             break;
         }
         case TEvBootstrapper::STOPPED: {
