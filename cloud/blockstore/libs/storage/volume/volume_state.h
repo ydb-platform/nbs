@@ -239,9 +239,6 @@ private:
     TString ReadWriteAccessClientId;
     TString LocalMountClientId;
 
-    // Start time of the mount conflict with the given owner (client id).
-    THashMap<TString, TInstant> ClientId2MountConflictStartTs;
-
     THashMultiMap<NActors::TActorId, TString> ClientIdsByPipeServerId;
 
     TThrottlerConfig ThrottlerConfig;
@@ -950,16 +947,11 @@ private:
         TInstant referenceTimestamp,
         ui64 clientMountSeqNumber) const;
 
-    // The error is silent while the conflict with the owner of the mount is
-    // younger than MountConflictSilenceDurationSeconds.
+    // The error is silent while the conflict is shorter than
+    // MountConflictSilenceDurationSeconds.
     NProto::TError MakeMountConflictError(
-        const TString& ownerClientId,
-        TInstant now,
-        TString message);
-
-    // Returns the start time of the conflict with the owner of the mount.
-    TInstant RegisterMountConflict(const TString& ownerClientId, TInstant now);
-    void UnregisterMountConflict(const TString& ownerClientId);
+        TDuration conflictDuration,
+        TString message) const;
 
     bool CanAcceptClient(
         ui64 newFillSeqNumber,

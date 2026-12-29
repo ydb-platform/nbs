@@ -708,9 +708,10 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     referenceTimestamp,
                     info.GetMountSeqNumber()))
             {
+                auto& owner = ClientInfosByClientId.at(ReadWriteAccessClientId);
+                owner.OnMountConflict(referenceTimestamp);
                 res.Error = MakeMountConflictError(
-                    ReadWriteAccessClientId,
-                    referenceTimestamp,
+                    owner.GetTimeSinceFirstMountConflict(referenceTimestamp),
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with read-write access: "
@@ -741,9 +742,10 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
             if (isRWAccessMode && IsVolumeClientMigrationInProgress()) {
                 mountMode = NProto::VOLUME_MOUNT_REMOTE;
             } else {
+                auto& owner = ClientInfosByClientId.at(LocalMountClientId);
+                owner.OnMountConflict(referenceTimestamp);
                 res.Error = MakeMountConflictError(
-                    LocalMountClientId,
-                    referenceTimestamp,
+                    owner.GetTimeSinceFirstMountConflict(referenceTimestamp),
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with local mount: "
@@ -973,8 +975,6 @@ NProto::TError TVolumeState::RemoveClient(
         if (LocalMountClientId == clientId) {
             LocalMountClientId.clear();
         }
-
-        UnregisterMountConflict(clientId);
 
         // Drop any residual ClientIdsByPipeServerId entries (e.g. pointing to
         // DEACTIVATED pipes of the same client) to keep the invariant that
@@ -1449,33 +1449,18 @@ bool TVolumeState::CanPreemptClient(
 }
 
 NProto::TError TVolumeState::MakeMountConflictError(
-    const TString& ownerClientId,
-    TInstant now,
-    TString message)
+    TDuration conflictDuration,
+    TString message) const
 {
     // A recent conflict is likely transient: e.g. the client has restarted on
     // another host and its previous mount is about to be released or expire.
-    const auto startTs = RegisterMountConflict(ownerClientId, now);
     const auto silenceDuration = TDuration::Seconds(
         StorageConfig->GetMountConflictSilenceDurationSeconds());
 
     return MakeError(
         E_BS_MOUNT_CONFLICT,
         std::move(message),
-        now - startTs < silenceDuration ? ProtoFlag(NProto::EF_SILENT) : 0);
-}
-
-TInstant TVolumeState::RegisterMountConflict(
-    const TString& ownerClientId,
-    TInstant now)
-{
-    return ClientId2MountConflictStartTs.try_emplace(ownerClientId, now)
-        .first->second;
-}
-
-void TVolumeState::UnregisterMountConflict(const TString& ownerClientId)
-{
-    ClientId2MountConflictStartTs.erase(ownerClientId);
+        conflictDuration < silenceDuration ? ProtoFlag(NProto::EF_SILENT) : 0);
 }
 
 bool TVolumeState::CanAcceptClient(

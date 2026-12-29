@@ -51,6 +51,19 @@ bool TVolumeClientState::IsPreempted(ui64 hostNodeId) const
         });
 }
 
+void TVolumeClientState::OnMountConflict(TInstant now)
+{
+    if (!FirstMountConflictTs) {
+        FirstMountConflictTs = now;
+    }
+}
+
+TDuration TVolumeClientState::GetTimeSinceFirstMountConflict(TInstant now) const
+{
+    return FirstMountConflictTs ? now - *FirstMountConflictTs
+                                : TDuration::Zero();
+}
+
 void TVolumeClientState::RemovePipe(
     NActors::TActorId serverId,
     TInstant ts)
