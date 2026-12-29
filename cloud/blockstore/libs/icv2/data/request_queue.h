@@ -30,7 +30,7 @@ class TRequestQueue final: public std::enable_shared_from_this<TRequestQueue>
 public:
     struct TRequest
     {
-        ui64 Bytes;
+        ui64 Bytes = 0;
         std::unique_ptr<NActors::IEventBase> Event;
         TDuration Timeout;
         TRequestCountersPtr Counters;
@@ -39,7 +39,7 @@ public:
 private:
     struct TPreparedRequest
     {
-        ui64 Bytes;
+        ui64 Bytes = 0;
         std::unique_ptr<NActors::IEventBase> Event;
         TDuration Timeout;
         // An empty future cancels a request that never acquired a slot.
@@ -63,8 +63,8 @@ private:
 
     struct TState
     {
-        ui32 Requests;
-        EPhase Phase;
+        ui32 Requests = 0;
+        EPhase Phase = EPhase::Ready;
     };
 
     static_assert(std::atomic<TState>::is_always_lock_free);
@@ -73,7 +73,7 @@ private:
     const TDataConfig Config;
     const TRequestTrackerCounters Counters;
 
-    std::atomic<TState> State{TState{.Requests = 0, .Phase = EPhase::Ready}};
+    std::atomic<TState> State{TState{}};
     std::atomic<ui64> Bytes = 0;
     TMutex Mutex;
     TDeque<TPendingRequest> Pending;

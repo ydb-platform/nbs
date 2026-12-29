@@ -176,9 +176,7 @@ Y_UNIT_TEST_SUITE(TRequestQueueTest)
         UNIT_ASSERT_VALUES_EQUAL(2, f.Sender->Sent.size());
         UNIT_ASSERT_VALUES_EQUAL(4_KB, f.Counters.Tracker.InflightBytes->Val());
         f.Sender->Reply();
-        UNIT_ASSERT_VALUES_EQUAL(4, f.Sender->Sent.size());
-        UNIT_ASSERT_VALUES_EQUAL(3, f.Sender->Sent.at(2));
-        UNIT_ASSERT_VALUES_EQUAL(4, f.Sender->Sent.at(3));
+        UNIT_ASSERT_VALUES_EQUAL((TVector<ui64>{1, 2, 3, 4}), f.Sender->Sent);
         UNIT_ASSERT_VALUES_EQUAL(
             Budget,
             f.Counters.Tracker.InflightBytes->Val());
