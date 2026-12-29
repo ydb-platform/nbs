@@ -44,7 +44,7 @@ TTestActorRuntime::TEventObserverHolder SpoilCompactionBlobContent(
 
             for (auto& blob: msg->Blobs) {
                 // the header of the first chunk
-                memset(blob.BlobContent.begin(), 0xFF, 8);
+                memset(blob.BlobContent.GetDataMut(), 0xFF, 8);
             }
         });
 }
