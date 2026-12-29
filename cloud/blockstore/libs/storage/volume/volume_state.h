@@ -947,11 +947,13 @@ private:
         TInstant referenceTimestamp,
         ui64 clientMountSeqNumber) const;
 
-    // The error is silent while the conflict is shorter than
+    // Notifies the owner of the contested mount and returns the error for the
+    // rejected client. The error is silent while the conflict is shorter than
     // MountConflictSilenceDurationSeconds.
-    NProto::TError MakeMountConflictError(
-        TDuration conflictDuration,
-        TString message) const;
+    NProto::TError HandleMountConflict(
+        const TString& ownerClientId,
+        TInstant now,
+        TString message);
 
     bool CanAcceptClient(
         ui64 newFillSeqNumber,

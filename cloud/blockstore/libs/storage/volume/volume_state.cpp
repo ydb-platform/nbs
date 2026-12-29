@@ -708,12 +708,9 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     referenceTimestamp,
                     info.GetMountSeqNumber()))
             {
-                auto* owner =
-                    ClientInfosByClientId.FindPtr(ReadWriteAccessClientId);
-                Y_ABORT_UNLESS(owner);
-                owner->OnMountConflict(referenceTimestamp);
-                res.Error = MakeMountConflictError(
-                    owner->GetTimeSinceFirstMountConflict(referenceTimestamp),
+                res.Error = HandleMountConflict(
+                    ReadWriteAccessClientId,
+                    referenceTimestamp,
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with read-write access: "
@@ -744,11 +741,9 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
             if (isRWAccessMode && IsVolumeClientMigrationInProgress()) {
                 mountMode = NProto::VOLUME_MOUNT_REMOTE;
             } else {
-                auto* owner = ClientInfosByClientId.FindPtr(LocalMountClientId);
-                Y_ABORT_UNLESS(owner);
-                owner->OnMountConflict(referenceTimestamp);
-                res.Error = MakeMountConflictError(
-                    owner->GetTimeSinceFirstMountConflict(referenceTimestamp),
+                res.Error = HandleMountConflict(
+                    LocalMountClientId,
+                    referenceTimestamp,
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with local mount: "
@@ -1451,19 +1446,25 @@ bool TVolumeState::CanPreemptClient(
             newClientMountSeqNumber > MountSeqNumber;
 }
 
-NProto::TError TVolumeState::MakeMountConflictError(
-    TDuration conflictDuration,
-    TString message) const
+NProto::TError TVolumeState::HandleMountConflict(
+    const TString& ownerClientId,
+    TInstant now,
+    TString message)
 {
     // A recent conflict is likely transient: e.g. the client has restarted on
     // another host and its previous mount is about to be released or expire.
     const auto silenceDuration = TDuration::Seconds(
         StorageConfig->GetMountConflictSilenceDurationSeconds());
 
-    return MakeError(
-        E_BS_MOUNT_CONFLICT,
-        std::move(message),
-        conflictDuration < silenceDuration ? ProtoFlag(NProto::EF_SILENT) : 0);
+    ui32 flags = 0;
+    if (auto* owner = ClientInfosByClientId.FindPtr(ownerClientId)) {
+        owner->OnMountConflict(now);
+        if (owner->GetTimeSinceFirstMountConflict(now) < silenceDuration) {
+            SetProtoFlag(flags, NProto::EF_SILENT);
+        }
+    }
+
+    return MakeError(E_BS_MOUNT_CONFLICT, std::move(message), flags);
 }
 
 bool TVolumeState::CanAcceptClient(

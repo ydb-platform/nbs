@@ -119,7 +119,7 @@ public:
     // Called when another client is denied a mount owned by this client.
     void OnMountConflict(TInstant now);
 
-    // Zero if there were no mount conflicts.
+    // Max if there were no mount conflicts.
     TDuration GetTimeSinceFirstMountConflict(TInstant now) const;
 
 private:

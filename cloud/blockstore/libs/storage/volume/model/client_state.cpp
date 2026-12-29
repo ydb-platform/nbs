@@ -61,7 +61,7 @@ void TVolumeClientState::OnMountConflict(TInstant now)
 TDuration TVolumeClientState::GetTimeSinceFirstMountConflict(TInstant now) const
 {
     return FirstMountConflictTs ? now - *FirstMountConflictTs
-                                : TDuration::Zero();
+                                : TDuration::Max();
 }
 
 void TVolumeClientState::RemovePipe(
