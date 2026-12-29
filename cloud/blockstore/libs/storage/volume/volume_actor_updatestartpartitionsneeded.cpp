@@ -15,6 +15,54 @@ using namespace NKikimr::NTabletFlatExecutor;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+bool TVolumeActor::PrepareTidyUpPartitions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxVolume::TTidyUpPartitions& args)
+{
+    Y_UNUSED(ctx, tx, args);
+
+    return true;
+}
+
+void TVolumeActor::ExecuteTidyUpPartitions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxVolume::TTidyUpPartitions& args)
+{
+    Y_UNUSED(ctx);
+
+    if (IsTidyUpPartitionModeAllowed() &&
+        !State->IsDiskRegistryMediaKind() &&
+        PartitionsStartedReason == EPartitionsStartedReason::NOT_STARTED)
+    {
+        TVolumeDatabase db(tx.DB);
+        State->SetStartPartitionsNeeded(true);
+        db.WriteStartPartitionsNeeded(true);
+        args.ShouldStartPartitions = true;
+    }
+}
+
+void TVolumeActor::CompleteTidyUpPartitions(
+    const TActorContext& ctx,
+    TTxVolume::TTidyUpPartitions& args)
+{
+    NCloud::Reply(
+        ctx,
+        *args.RequestInfo,
+        std::make_unique<TEvVolume::TEvTidyUpPartitionsResponse>());
+
+    if (args.ShouldStartPartitions &&
+        PartitionsStartedReason == EPartitionsStartedReason::NOT_STARTED)
+    {
+        // StartPartitionsNeeded is persisted. The new volume actor will start
+        // the partitions for GC when it loads the state.
+        NCloud::Send<TEvents::TEvPoisonPill>(ctx, SelfId());
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 bool TVolumeActor::PrepareResetStartPartitionsNeeded(
     const TActorContext& ctx,
     TTransactionContext& tx,
