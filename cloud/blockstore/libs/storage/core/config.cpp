@@ -265,6 +265,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
             2661920, 2991104, 3364992, 3783584, 4255008, 4783328, 5380736,    \
             6051296, 6807200, 7656576, 8611616, 9684512, 10891520             \
         })                                                                    )\
+    xxx(VerifyBlobCompressionMetadata,                       bool, false      )\
 
 // BLOCKSTORE_STORAGE_CONFIG_RO
 // clang-format on
@@ -673,7 +674,6 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(AddingUnconfirmedBlobsEnabled,             bool,      false           )\
                                                                                \
     xxx(BlobCompressionRate,                       ui32,      0               )\
-    xxx(VerifyBlobCompressionMetadata,             bool,      false           )\
     xxx(SerialNumberValidationEnabled,             bool,      false           )\
                                                                                \
     xxx(RejectLateRequestsAtDiskAgentEnabled,      bool,      false           )\

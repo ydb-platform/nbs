@@ -17,8 +17,6 @@
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/tablet/blob_id.h>
 
-#include <contrib/ydb/core/control/immediate_control_board_impl.h>
-
 #include <library/cpp/blockcodecs/codecs.h>
 #include <library/cpp/blockcodecs/core/register.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
@@ -936,67 +934,34 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             GetCriticalEventForInvalidBlobCompressionSettings(),
             true);
 
-        NKikimr::TControlBoard controlBoard;
-        auto runtime = PrepareTestActorRuntime(
-            config,
-            1024,
-            {},
-            {},
-            {},
-            EStorageAccessMode::Default,
-            {},
-            &controlBoard);
-        TPartitionClient partition(*runtime);
-        partition.WaitReady();
+        TPartitionWithRuntime env(config);
+        auto& partition = env.Partition;
+        UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
 
         const auto range = TBlockRange32::WithLength(0, 8);
-        auto checkBlob = [&](bool compressed)
+        auto checkUncompressedBlob = [&]
         {
             const auto response = partition.DescribeBlocks(range);
             UNIT_ASSERT_VALUES_EQUAL(1, response->Record.BlobPiecesSize());
             const auto& piece = response->Record.GetBlobPieces(0);
-            UNIT_ASSERT_VALUES_EQUAL(compressed, piece.HasCompressedMetadata());
-            UNIT_ASSERT_VALUES_EQUAL(
-                !compressed,
-                piece.HasNotCompressedMarker());
+            UNIT_ASSERT(!piece.HasCompressedMetadata());
+            UNIT_ASSERT(piece.HasNotCompressedMarker());
             UNIT_ASSERT_VALUES_EQUAL(
                 GetBlocksContent('a', range.Size()),
                 GetBlocksContent(partition.ReadBlocks(range)));
         };
-        auto compact = [&]
-        {
-            partition.Compaction(
-                0,
-                TCompactionOptions().set(ToBit(ECompactionOption::Full)));
-        };
 
         partition.WriteBlocks(range, 'a');
-        checkBlob(false);
+        checkUncompressedBlob();
+        partition.Compaction(
+            0,
+            TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+        checkUncompressedBlob();
         UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
-        compact();
-        checkBlob(false);
-        UNIT_ASSERT_VALUES_EQUAL(2, settingsErrors->Val());
         const auto metrics = TakePartCounters(partition);
         UNIT_ASSERT_VALUES_EQUAL(
             2 * range.Size() * DefaultBlockSize,
             metrics->Cumulative.UncompressedBytesWritten.Value);
-
-        TAtomic previousValue = {};
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_VerifyBlobCompressionMetadata",
-            1,
-            previousValue));
-        compact();
-        checkBlob(true);
-        UNIT_ASSERT_VALUES_EQUAL(2, settingsErrors->Val());
-
-        controlBoard.RestoreDefault("BlockStore_VerifyBlobCompressionMetadata");
-        compact();
-        checkBlob(false);
-        UNIT_ASSERT_VALUES_EQUAL(3, settingsErrors->Val());
-        partition.WriteBlocks(range, 'a');
-        checkBlob(false);
-        UNIT_ASSERT_VALUES_EQUAL(4, settingsErrors->Val());
     }
 
     Y_UNIT_TEST(ShouldDisablePatchingOnlyForWriteCompression)
@@ -1042,7 +1007,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             UNIT_ASSERT_VALUES_EQUAL(canCompress ? 0 : 1, patches);
             UNIT_ASSERT_VALUES_EQUAL(canCompress ? 1 : 0, writes);
             UNIT_ASSERT_VALUES_EQUAL(
-                compressionEnabled && !verify ? 3 : 0,
+                compressionEnabled && !verify ? 1 : 0,
                 settingsErrors->Val());
             UNIT_ASSERT_VALUES_EQUAL(
                 GetBlockContent('b'),
