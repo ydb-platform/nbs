@@ -2,6 +2,7 @@ GTEST()
 
 SRCS(
     ../shard_ut.cpp
+    ../shard_ut_dupcache.cpp
     ../shard_ut_error.cpp
     ../shard_ut_helpers.cpp
     ../shard_ut_layout.cpp

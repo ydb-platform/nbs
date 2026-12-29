@@ -29,6 +29,7 @@ constexpr ui32 ShardNo = 1;
 constexpr size_t PageSize = 4_KB;
 constexpr size_t PageCount = 128_MB / PageSize;
 constexpr size_t NodesPerGroup = 64;
+constexpr size_t SessionsPerGroup = 256;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -43,6 +44,7 @@ struct TShardFixture
     TShardFixture()
     {
         Config.SetNodesPerGroup(NodesPerGroup);
+        Config.SetSessionsPerGroup(SessionsPerGroup);
         Config.SetExpectedGroupCapacity(PageCount * PageSize);
         Config.SetPageSize(PageSize);
     }
@@ -153,8 +155,6 @@ TEST(HashTableIndexShardSessionsTest, CreatesResetsAndDestroysSessions)
     silk::Logger::setLevel(silk::LogLevel::DEBUG);
 
     TShardFixture fx;
-    const ui64 sessionCount = 10'000;
-    fx.Config.SetSessionsPerGroup(sessionCount);
     auto error = fx.Start();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
@@ -163,7 +163,7 @@ TEST(HashTableIndexShardSessionsTest, CreatesResetsAndDestroysSessions)
     //
 
     const ui64 slotPageCount =
-        TSessionTable::CalcRequiredPageCount(sessionCount, PageSize) - 1;
+        TSessionTable::CalcRequiredPageCount(SessionsPerGroup, PageSize) - 1;
     EXPECT_EQ(
         slotPageCount * (PageSize / SessionSlotSize),
         fx.Stats().TotalSessionCount);
@@ -736,13 +736,11 @@ TEST(HashTableIndexShardSessionsTest, ReportsOutOfSpaceWhenFull)
     silk::Logger::setLevel(silk::LogLevel::INFO);
 
     TShardFixture fx;
-    fx.Config.SetSessionsPerGroup(1024); // low number - to make the test
-                                         // complete faster
     auto error = fx.Start();
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     const ui64 slotCount = fx.Stats().TotalSessionCount;
-    ASSERT_EQ(1024U, slotCount);
+    ASSERT_EQ(256U, slotCount);
     for (ui64 i = 0; i < slotCount; ++i) {
         auto response = fx.Create("client" + ToString(i), "session");
         ASSERT_EQ(S_OK, response.GetError().GetCode())

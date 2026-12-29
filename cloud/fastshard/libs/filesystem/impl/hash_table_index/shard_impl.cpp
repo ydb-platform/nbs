@@ -310,6 +310,12 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("session table metadata pages=%lu", sessionTablePageCount);
     totalPageCount += sessionTablePageCount;
 
+    const ui64 dupCacheTablePageCount = TDupCacheTable::CalcRequiredPageCount(
+        sessionCount,
+        pageSize);
+    SILK_INFO("dup cache table metadata pages=%lu", dupCacheTablePageCount);
+    totalPageCount += dupCacheTablePageCount;
+
     //
     // The data area takes what is left of the expected group capacity after
     // the metadata.
@@ -408,6 +414,13 @@ void THashTableIndexShardImpl::InitDataStructures()
         PageStore);
     firstPageNo += sessionTablePageCount;
 
+    const ui64 dupCacheTableOffset = firstPageNo * PageSize;
+    SILK_INFO("dup cache table offset=%lu", dupCacheTableOffset);
+    const ui64 dupCacheTablePageCount =
+        DupCacheTable.Init(sessionCount, firstPageNo, PageStore);
+    firstPageNo += dupCacheTablePageCount;
+    DupCache.Clear();
+
     const ui64 pageIndexOffset = firstPageNo * PageSize;
     SILK_INFO("page index offset=%lu", pageIndexOffset);
     const ui64 pageIndexPageCount = PageIndex.Init(
@@ -432,6 +445,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     SILK_INFO("handle table slots=%lu", Handles.GetSlotCount());
     SILK_INFO("lock table slots=%lu", Locks.GetSlotCount());
     SILK_INFO("session table slots=%lu", Sessions.GetSlotCount());
+    SILK_INFO("dup cache table slots=%lu", DupCacheTable.GetSlotCount());
     SILK_INFO("page index table slots=%lu", PageIndex.GetSlotCount());
     SILK_INFO("page allocator bits=%lu", PageAllocator.GetBitCount());
 
@@ -486,6 +500,15 @@ void THashTableIndexShardImpl::InitDataStructures()
             .SlotSize = SessionSlotSize,
             .SlotCount = Sessions.GetSlotCount(),
             .Component = &Sessions,
+        },
+        {
+            .Name = "DupCacheTable",
+            .OffsetBytes = dupCacheTableOffset,
+            .SizeBytes = dupCacheTablePageCount * PageSize,
+            .SlotSize = DupCacheSlotSize,
+            .SlotCount = DupCacheTable.GetSlotCount(),
+            .Component = &DupCacheTable,
+            .LoadUponInit = true,
         },
         {
             .Name = "PageIndex",
