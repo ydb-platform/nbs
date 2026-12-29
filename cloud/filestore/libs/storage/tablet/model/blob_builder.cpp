@@ -72,16 +72,17 @@ void TMergedBlobBuilder::Accept(
     const TBlock& block,
     ui32 blocksCount,
     ui32 blockOffset,
-    const IBlockBuffer& buffer)
+    const IBlockBuffer& buffer,
+    IRcBufAllocator* allocator)
 {
-    TString blobContent;
-    blobContent.reserve(blocksCount * BlockSize);
+    TRcBuf blobContent = allocator->AllocRcBuf(blocksCount * BlockSize, 0, 0);
+    char* dst = blobContent.GetDataMut();
 
     for (size_t i = 0; i < blocksCount; ++i) {
         auto blockData = buffer.GetBlock(blockOffset + i);
         Y_ABORT_UNLESS(blockData.size() == BlockSize);
-
-        blobContent.append(blockData);
+        memcpy(dst, blockData.data(), blockData.size());
+        dst += blockData.size();
     }
 
     BlocksCount += blocksCount;

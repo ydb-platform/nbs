@@ -343,24 +343,26 @@ void TFlushBytesActor::WriteBlob(const TActorContext& ctx)
     request->Mode = TEvIndexTabletPrivate::EWriteBlobMode::FlushBytes;
 
     for (const auto& blob: DstBlobs) {
-        TString blobContent(Reserve(BlockSize * blob.Blocks.size()));
+        TRcBuf blobContent = ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
+            BlockSize * blob.Blocks.size(),
+            0,
+            0);
+        char* blockContent = blobContent.GetDataMut();
 
         for (const auto& block: blob.Blocks) {
-            blobContent.append(BlockSize, 0);
-            TStringBuf blockContent =
-                TStringBuf(blobContent).substr(blobContent.size() - BlockSize);
+            memset(blockContent, 0, BlockSize);
             if (auto* ref = std::get_if<TBlockDataRef>(&block.Block)) {
                 TBlockLocationInBlob key{ref->BlobId, ref->BlobOffset};
 
                 auto& buffer = Buffers[ref->BlobId];
                 memcpy(
-                    const_cast<char*>(blockContent.data()),
+                    blockContent,
                     buffer->GetBlock(SrcBlobOffset2DstBlobOffset[key]).data(),
                     BlockSize
                 );
             } else if (auto* fresh = std::get_if<TOwningFreshBlock>(&block.Block)) {
                 memcpy(
-                    const_cast<char*>(blockContent.data()),
+                    blockContent,
                     fresh->BlockData.data(),
                     BlockSize
                 );
@@ -368,11 +370,12 @@ void TFlushBytesActor::WriteBlob(const TActorContext& ctx)
 
             for (const auto& interval: block.BlockBytes.Intervals) {
                 memcpy(
-                    const_cast<char*>(blockContent.data()) + interval.OffsetInBlock,
+                    blockContent + interval.OffsetInBlock,
                     interval.Data.data(),
                     interval.Data.size()
                 );
             }
+            blockContent += BlockSize;
         }
 
         request->Blobs.emplace_back(blob.BlobId, std::move(blobContent));

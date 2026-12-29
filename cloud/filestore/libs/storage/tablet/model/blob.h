@@ -107,7 +107,7 @@ struct TMergedBlobMeta
 
 struct TMergedBlob: TMergedBlobMeta
 {
-    TString BlobContent;
+    TRcBuf BlobContent;
 
     TMergedBlob() = default;
 
@@ -115,7 +115,7 @@ struct TMergedBlob: TMergedBlobMeta
             const TPartialBlobId& blobId,
             const TBlock& block,
             ui32 blocksCount,
-            TString blobContent)
+            TRcBuf blobContent)
         : TMergedBlobMeta(blobId, block, blocksCount)
         , BlobContent(std::move(blobContent))
     {}
