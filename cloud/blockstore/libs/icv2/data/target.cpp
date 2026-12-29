@@ -283,6 +283,9 @@ private:
         const TRequestCountersPtr& requestCounters)
     {
         ++*requestCounters->Requests;
+
+        // Reserve a request slot now. Data bytes are reserved after
+        // parsing the request, before it enters the executor queue.
         auto [reservation, error] = Tracker->Acquire(0);
         if (HasError(error)) {
             ReplyError<typename TEventMethod::TResponse>(
