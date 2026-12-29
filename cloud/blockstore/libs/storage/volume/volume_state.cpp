@@ -713,7 +713,10 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with read-write access: "
-                        << ReadWriteAccessClientId);
+                        << ReadWriteAccessClientId,
+                    RegisterMountConflict(
+                        ReadWriteAccessClientId,
+                        referenceTimestamp));
                 return res;
             }
 
@@ -745,7 +748,10 @@ TVolumeState::TAddClientResult TVolumeState::AddClient(
                     TStringBuilder()
                         << "Volume " << Config->GetDiskId().Quote()
                         << " already has connection with local mount: "
-                        << LocalMountClientId);
+                        << LocalMountClientId,
+                    RegisterMountConflict(
+                        LocalMountClientId,
+                        referenceTimestamp));
                 return res;
             }
         }
@@ -971,6 +977,8 @@ NProto::TError TVolumeState::RemoveClient(
         if (LocalMountClientId == clientId) {
             LocalMountClientId.clear();
         }
+
+        UnregisterMountConflict(clientId);
 
         // Drop any residual ClientIdsByPipeServerId entries (e.g. pointing to
         // DEACTIVATED pipes of the same client) to keep the invariant that
@@ -1442,6 +1450,26 @@ bool TVolumeState::CanPreemptClient(
     return
         IsClientStale(oldClientId, referenceTimestamp) ||
             newClientMountSeqNumber > MountSeqNumber;
+}
+
+ui32 TVolumeState::RegisterMountConflict(
+    const TString& ownerClientId,
+    TInstant now)
+{
+    // A recent conflict is likely transient: e.g. the client has restarted on
+    // another host and its previous mount is about to be released or expire.
+    const auto startTs =
+        ClientId2MountConflictStartTs.try_emplace(ownerClientId, now)
+            .first->second;
+    const auto silenceDuration = TDuration::Seconds(
+        StorageConfig->GetMountConflictSilenceDurationSeconds());
+
+    return now - startTs < silenceDuration ? ProtoFlag(NProto::EF_SILENT) : 0;
+}
+
+void TVolumeState::UnregisterMountConflict(const TString& ownerClientId)
+{
+    ClientId2MountConflictStartTs.erase(ownerClientId);
 }
 
 bool TVolumeState::CanAcceptClient(

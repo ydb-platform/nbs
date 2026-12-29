@@ -239,6 +239,9 @@ private:
     TString ReadWriteAccessClientId;
     TString LocalMountClientId;
 
+    // Start time of the mount conflict with the given owner (client id).
+    THashMap<TString, TInstant> ClientId2MountConflictStartTs;
+
     THashMultiMap<NActors::TActorId, TString> ClientIdsByPipeServerId;
 
     TThrottlerConfig ThrottlerConfig;
@@ -946,6 +949,12 @@ private:
         const TString& oldClientId,
         TInstant referenceTimestamp,
         ui64 clientMountSeqNumber) const;
+
+    // Returns the flags for the E_BS_MOUNT_CONFLICT error: the error is silent
+    // while the conflict with the owner of the mount is younger than
+    // MountConflictSilenceDurationSeconds.
+    ui32 RegisterMountConflict(const TString& ownerClientId, TInstant now);
+    void UnregisterMountConflict(const TString& ownerClientId);
 
     bool CanAcceptClient(
         ui64 newFillSeqNumber,

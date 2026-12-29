@@ -992,6 +992,7 @@ public:
     [[nodiscard]] TDuration GetResourceMetricsUpdateInterval() const;
 
     [[nodiscard]] bool GetSendErrorOnAddClientConflict() const;
+    [[nodiscard]] ui32 GetMountConflictSilenceDurationSeconds() const;
 
     [[nodiscard]] NProto::TShapingThrottlerConfig GetShapingThrottlerConfig() const;
 

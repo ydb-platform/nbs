@@ -1918,4 +1918,10 @@ message TStorageServiceConfig
     // and rotmirror. A missing or invalid erasure for any channel
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
+
+    // E_BS_MOUNT_CONFLICT errors get the EF_SILENT flag for this long (in
+    // seconds) after the first rejected attempt to take a mount over from its
+    // current owner, e.g. when a client restarts on another host before its
+    // previous mount is released. Zero (the default) disables silencing.
+    optional uint32 MountConflictSilenceDurationSeconds = 584 [(NMarkers.AllowRuntimeUpdate) = true];
 }

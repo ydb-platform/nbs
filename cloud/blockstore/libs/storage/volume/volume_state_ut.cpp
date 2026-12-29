@@ -6,6 +6,8 @@
 #include <cloud/blockstore/libs/storage/testlib/diagnostics.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 
+#include <cloud/storage/core/libs/common/helpers.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/datetime/base.h>
@@ -380,11 +382,54 @@ Y_UNIT_TEST_SUITE(TVolumeStateTest)
             NProto::VOLUME_MOUNT_REMOTE);
         res = volumeState.AddClient(info, CreateActor(2));
         UNIT_ASSERT_EQUAL(res.Error.GetCode(), E_BS_MOUNT_CONFLICT);
+        UNIT_ASSERT_VALUES_EQUAL(0, res.Error.GetFlags());
 
         CheckServicePipeRemoved(
             volumeState,
             clientId2,
             CreateActor(2));
+    }
+
+    Y_UNIT_TEST(ShouldSilenceMountConflictsForLimitedTime)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMountConflictSilenceDurationSeconds(30);
+        auto volumeState = CreateVolumeState(config, {});
+
+        // Mounts the volume locally at the given second.
+        auto mount = [&](const TString& clientId, auto accessMode, ui64 second)
+        {
+            auto info = CreateVolumeClientInfo(
+                clientId,
+                accessMode,
+                NProto::VOLUME_MOUNT_LOCAL);
+            return volumeState
+                .AddClient(info, {}, {}, TInstant::Seconds(second))
+                .Error;
+        };
+        auto isSilentConflict = [](const NProto::TError& error)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(E_BS_MOUNT_CONFLICT, error.GetCode());
+            return HasProtoFlag(error.GetFlags(), NProto::EF_SILENT);
+        };
+        const auto rw = NProto::VOLUME_ACCESS_READ_WRITE;
+        const auto ro = NProto::VOLUME_ACCESS_READ_ONLY;
+
+        UNIT_ASSERT(!HasError(mount("owner", rw, 0)));
+
+        // The time is counted from the first conflict with the owner, whoever
+        // is rejected and whichever mount (read-write or local) is contested.
+        UNIT_ASSERT(isSilentConflict(mount("writer", rw, 0)));
+        UNIT_ASSERT(isSilentConflict(mount("reader", ro, 29)));
+        UNIT_ASSERT(!isSilentConflict(mount("writer", rw, 30)));
+        UNIT_ASSERT(!isSilentConflict(mount("reader", ro, 31)));
+
+        // The conflict is over once the owner is gone, even if a client with
+        // the same id takes the mount again.
+        UNIT_ASSERT(!HasError(volumeState.RemoveClient("owner", {})));
+        UNIT_ASSERT(!HasError(mount("owner", rw, 100)));
+        UNIT_ASSERT(isSilentConflict(mount("writer", rw, 100)));
+        UNIT_ASSERT(!isSilentConflict(mount("writer", rw, 130)));
     }
 
     Y_UNIT_TEST(ShouldAllowMultipleAddClientWithSingleLocalMount)
