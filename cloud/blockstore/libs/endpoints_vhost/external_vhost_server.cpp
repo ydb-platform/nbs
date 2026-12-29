@@ -2,6 +2,7 @@
 
 #include "cont_io_with_timeout.h"
 #include "external_endpoint_stats.h"
+#include "spawn_child.h"
 
 #include <cloud/blockstore/libs/common/constants.h>
 #include <cloud/blockstore/libs/common/device_path.h>
@@ -31,21 +32,20 @@
 #include <util/datetime/base.h>
 #include <util/folder/path.h>
 #include <util/generic/hash.h>
-#include <util/generic/scope.h>
 #include <util/generic/strbuf.h>
 #include <util/stream/file.h>
 #include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/system/condvar.h>
 #include <util/system/file.h>
+#include <util/system/guard.h>
 #include <util/system/mutex.h>
 #include <util/system/thread.h>
 
-#include <sys/syscall.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <thread>
 
 namespace NCloud::NBlockStore::NServer {
@@ -169,177 +169,6 @@ bool PrefetchBinaryToCache(const TString& binaryPath)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TChild
-{
-    pid_t Pid = 0;
-    TFileHandle StdOut;
-    TFileHandle StdErr;
-
-public:
-    explicit TChild(pid_t pid)
-        : Pid{pid}
-    {}
-
-    TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr)
-        : Pid{pid}
-        , StdOut{std::move(stdOut)}
-        , StdErr{std::move(stdErr)}
-    {}
-
-    TChild(const TChild&) = delete;
-    TChild& operator=(const TChild&) = delete;
-
-    TChild(TChild&& rhs) noexcept
-    {
-        Swap(rhs);
-    }
-
-    TChild& operator=(TChild&& rhs) noexcept
-    {
-        Swap(rhs);
-
-        return *this;
-    }
-
-    void Swap(TChild& rhs) noexcept
-    {
-        std::swap(Pid, rhs.Pid);
-        StdOut.Swap(rhs.StdOut);
-        StdErr.Swap(rhs.StdErr);
-    }
-
-    int SendSignal(int sig) const noexcept
-    {
-        return ::kill(Pid, sig);
-    }
-
-    void Terminate() const noexcept
-    {
-        SendSignal(SIGTERM);
-    }
-
-    void Kill() const noexcept
-    {
-        SendSignal(SIGKILL);
-    }
-
-    NProto::TError Wait() const
-    {
-        int status = 0;
-
-        if (::waitpid(Pid, &status, 0) == -1) {
-            int err = errno;
-            return MakeError(
-                MAKE_SYSTEM_ERROR(err),
-                TStringBuilder() << "waitpid: " << ::strerror(err));
-        }
-
-        if (WIFSIGNALED(status)) {
-            const char* message =
-                WCOREDUMP(status) ? "core dump" : "terminated by a signal";
-
-            return MakeError(MAKE_SYSTEM_ERROR(WTERMSIG(status)), message);
-        }
-
-        if (WIFEXITED(status) && WEXITSTATUS(status)) {
-            return MakeError(MAKE_SYSTEM_ERROR(WEXITSTATUS(status)));
-        }
-
-        return {};
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct TPipe
-{
-    TFileHandle R;
-    TFileHandle W;
-
-    TPipe()
-    {
-        int fds[2] {};
-        Y_ENSURE(!::pipe2(fds, O_CLOEXEC | O_NONBLOCK));
-        TFileHandle r {fds[0]};
-        TFileHandle w {fds[1]};
-
-        r.Swap(R);
-        w.Swap(W);
-    }
-
-    void LinkTo(int fd)
-    {
-        R.Close();
-
-        TFileHandle h {fd};
-
-        h.LinkTo(W);
-        h.Release();
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-TChild SpawnChild(
-    const TString& binaryPath,
-    TVector<TString> args)
-{
-    args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
-
-    TPipe stdOut;
-    TPipe stdErr;
-
-    // Make allocations before the fork() call. In rare cases, the tcmalloc can
-    // deadlock on allocation because other threads have locked mutexes that
-    // would never be unlocked since the threads that placed the locks are not
-    // duplicated in the child.
-    TVector<char*> qargs;
-    qargs.reserve(args.size() + 2);
-
-    pid_t childPid = ::fork();
-
-    // WARNING: Don't make heap allocations here!
-    {
-        if (childPid == -1) {
-            int err = errno;
-            char buf[64]{};
-            STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-                << "fork error: " << ::strerror_r(err, buf, sizeof(buf));
-        }
-
-        if (childPid) {
-            // Parent process.
-            return TChild{childPid, std::move(stdOut.R), std::move(stdErr.R)};
-        }
-
-        // child process
-
-        stdOut.LinkTo(STDOUT_FILENO);
-        stdErr.LinkTo(STDERR_FILENO);
-
-        // Last chance to figure out what's going on.
-        // freopen((TString("/tmp/out.") + ToString(::getpid())).c_str(), "w",
-        // stdout); freopen((TString("/tmp/err.") +
-        // ToString(::getpid())).c_str(), "w", stderr);
-
-        // Following "const_cast"s are safe:
-        // http://pubs.opengroup.org/onlinepubs/9699919799/functions/exec.html
-        qargs.push_back(const_cast<char*>(binaryPath.data()));
-        for (auto& arg: args) {
-            qargs.push_back(const_cast<char*>(arg.data()));
-        }
-        qargs.emplace_back();
-
-        ::execvp(binaryPath.c_str(), qargs.data());
-    }
-
-    int err = errno;
-    char buf[64] {};
-    Y_ABORT("Process was not created: %s", ::strerror_r(err, buf, sizeof(buf)));
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TEndpointProcess final
     : public TThrRefBase
 {
@@ -347,7 +176,7 @@ private:
     const ILoggingServicePtr Logging;
     const TString ClientId;
     const TLog Log;
-    const TChild Process;
+    TChild Process;
 
     TEndpointStats Stats;
 
@@ -367,21 +196,16 @@ public:
         , Process{std::move(process)}
         , Stats{std::move(stats)}
         , LogPrefix(
-              TStringBuilder() << "[" << Process.Pid << "][" << ClientId << "]["
-                               << Stats.DiskId << "] ")
+              TStringBuilder()
+              << "[" << Process.GetPid() << "][" << ClientId << "]["
+              << Stats.DiskId << "] ")
     {}
-
-    ~TEndpointProcess() override
-    {
-        if (!ShouldStop) {
-            Process.Terminate();
-        }
-    }
 
     void Start(TContExecutor* e)
     {
-        e->Create<TEndpointProcess, &TEndpointProcess::ReadStats>(this, "stats");
-        e->Create<TEndpointProcess, &TEndpointProcess::ReadStdErr>(this, "err");
+        TIntrusivePtr<TEndpointProcess> self{this};
+        e->CreateOwned([self](TCont* c) { self->ReadStats(c); }, "stats");
+        e->CreateOwned([self](TCont* c) { self->ReadStdErr(c); }, "err");
     }
 
     void Stop()
@@ -398,7 +222,6 @@ public:
 private:
     void ReadStats(TCont* c)
     {
-        TIntrusivePtr<TEndpointProcess> holder{this};
         // Since it is not guaranteed that the vhost-server will receive first
         // signal to generate statistics, we need to read the response with a
         // timeout.
@@ -466,8 +289,6 @@ private:
 
     void ReadStdErr(TCont* c)
     {
-        TIntrusivePtr<TEndpointProcess> holder{this};
-
         try {
             ReadStdErrImpl(c);
         } catch (...) {
@@ -570,6 +391,7 @@ private:
     const TString LogPrefix;
 
     TMutex Mutex;
+    TCondVar StopCondition;
 
     TIntrusivePtr<TEndpointProcess> Process;
     std::atomic_bool ShouldStop = false;
@@ -602,7 +424,7 @@ public:
 
     ~TEndpoint() override
     {
-        Y_DEBUG_ABORT_UNLESS(ShouldStop);
+        Y_DEBUG_ABORT_UNLESS(!Process || ShouldStop);
     }
 
     void PrepareToStart() override
@@ -621,7 +443,20 @@ public:
     void Start() override
     {
         Process = StartProcess();
-        std::thread(&TEndpoint::ThreadProc, shared_from_this()).detach();
+        std::thread supervisor;
+        try {
+            supervisor =
+                std::thread(&TEndpoint::ThreadProc, shared_from_this());
+            supervisor.detach();
+        } catch (...) {
+            if (supervisor.joinable()) {
+                Stop();
+                supervisor.join();
+            } else {
+                Process.Reset();
+            }
+            throw;
+        }
     }
 
     TFuture<NProto::TError> Stop() override
@@ -630,6 +465,7 @@ public:
             Y_DEBUG_ABORT_UNLESS(Process);
 
             ShouldStop = true;
+            StopCondition.Signal();
             Process->Stop();
         }
 
@@ -646,6 +482,10 @@ private:
         NProto::TError error;
 
         for (;;) {
+            Executor->ExecuteSimple(
+                [ep = Process, executor = Executor]
+                { ep->Start(executor->GetContExecutor()); });
+
             error = Process->Wait();
 
             STORAGE_INFO(LogPrefix << "Child stopped: " << FormatError(error));
@@ -658,8 +498,14 @@ private:
                 FormatError(error),
                 {{"disk", Stats.DiskId}, {"client", Stats.ClientId}});
 
-            auto process = RestartProcess();
+            TIntrusivePtr<TEndpointProcess> process;
+            while (!process && !ShouldStop) {
+                process = TryRestartProcess();
+            }
+
             if (!process) {
+                // A stop during backoff has no live child to wait for.
+                error.Clear();
                 break;
             }
 
@@ -680,50 +526,42 @@ private:
 
     TIntrusivePtr<TEndpointProcess> StartProcess()
     {
-        auto process = SpawnChild(BinaryPath, Args);
+        TChild process = SpawnChild(
+            BinaryPath,
+            Args,
+            {
+                SIGINT,    // Defer shutdown until sigwait().
+                SIGUSR1,   // Defer stats requests until sigwait().
+            });
 
         STORAGE_INFO(
             LogPrefix << "Endpoint process has been started, PID:"
-                      << process.Pid);
+                      << process.GetPid());
 
-        Y_SCOPE_EXIT(&process) {
-            if (process.Pid) {
-                process.Terminate();
-            }
-        };
+        AddToCGroups(process.GetPid(), Cgroups);
 
-        try {
-            AddToCGroups(process.Pid, Cgroups);
-        } catch (...) {
-            ShouldStop = true;
-            throw;
-        }
-
-        auto ep = MakeIntrusive<TEndpointProcess>(
+        return MakeIntrusive<TEndpointProcess>(
             ClientId,
             Logging,
             Stats,
             std::move(process));
-        process = TChild{0};
-
-        Executor->ExecuteSimple([=, this] {
-            ep->Start(Executor->GetContExecutor());
-        });
-
-        return ep;
     }
 
-    TIntrusivePtr<TEndpointProcess> RestartProcess()
+    TIntrusivePtr<TEndpointProcess> TryRestartProcess()
     {
         if (TInstant::Now() - LastRestartAt > RestartWasTooLongAgo) {
             // The last restart happened a long time ago, restart immediately.
             RestartBackoff.Reset();
         } else {
-            auto delay = RestartBackoff.GetDelayAndIncrease();
+            const TDuration delay = RestartBackoff.GetDelayAndIncrease();
             STORAGE_WARN(
                 LogPrefix << "Will restart external endpoint after "
                           << delay.ToString());
-            Sleep(delay);
+            TGuard<TMutex> guard(Mutex);
+            StopCondition.WaitT(
+                Mutex,
+                delay,
+                [this] { return ShouldStop.load(); });
         }
 
         if (ShouldStop) {
@@ -736,9 +574,12 @@ private:
             LastRestartAt = TInstant::Now();
             return StartProcess();
         } catch (...) {
+            const TString message = CurrentExceptionMessage();
             STORAGE_ERROR(
-                LogPrefix << "Can't restart external endpoint: "
-                          << CurrentExceptionMessage());
+                LogPrefix << "Can't restart external endpoint: " << message);
+            ReportStartExternalEndpointError(
+                message,
+                {{"disk", Stats.DiskId}, {"client", Stats.ClientId}});
         }
 
         return nullptr;
@@ -747,9 +588,7 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TExternalVhostEndpointListener final
-    : public std::enable_shared_from_this<TExternalVhostEndpointListener>
-    , public IEndpointListener
+class TExternalVhostEndpointListener final: public IEndpointListener
 {
 private:
     const TServerAppConfigPtr ServerConfig;
@@ -808,15 +647,18 @@ public:
         }
 
         if (!TryStartExternalEndpoint(request, volume)) {
-            Endpoints.emplace(socketPath, nullptr);
-
             STORAGE_INFO("starting endpoint "
                 << request.GetUnixSocketPath() << ", epType=FALLBACK");
 
-            return FallbackListener->StartEndpoint(
-                request,
-                volume,
-                std::move(session));
+            NProto::TError error =
+                Executor->ExtractResponse(FallbackListener->StartEndpoint(
+                    request,
+                    volume,
+                    std::move(session)));
+            if (!HasError(error)) {
+                Endpoints.emplace(socketPath, nullptr);
+            }
+            return MakeFuture(std::move(error));
         }
 
         return MakeFuture<NProto::TError>();
@@ -829,17 +671,16 @@ public:
     {
         const auto& socketPath = request.GetUnixSocketPath();
 
-        auto it = Endpoints.find(socketPath);
-        if (it == Endpoints.end()) {
-            return MakeFuture(MakeError(E_NOT_FOUND, TStringBuilder()
-                << "endpoint " << socketPath.Quote() << " not found"));
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
+            return StartEndpoint(request, volume, std::move(session));
         }
 
-        if (!it->second && !CanStartExternalEndpoint(request, volume)) {
+        if (!*endpoint && !CanStartExternalEndpoint(request, volume)) {
             return FallbackListener->AlterEndpoint(request, volume, std::move(session));
         }
 
-        return TrySwitchEndpoint(request, volume, session);
+        return TrySwitchEndpoint(request, volume, std::move(session));
     }
 
     TFuture<NProto::TError> StopEndpoint(const TString& socketPath) override
@@ -851,7 +692,7 @@ public:
                 << " has already been stopped"));
         }
 
-        auto ep = std::move(it->second);
+        IExternalEndpointPtr ep = std::move(it->second);
         Endpoints.erase(it);
 
         if (ep) {
@@ -865,13 +706,13 @@ public:
         const TString& socketPath,
         const NProto::TVolume& volume) override
     {
-        auto it = Endpoints.find(socketPath);
-        if (it == Endpoints.end()) {
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
             return MakeError(E_NOT_FOUND, TStringBuilder()
                 << "endpoint " << socketPath.Quote() << " not found");
         }
 
-        if (!it->second) {
+        if (!*endpoint) {
             return FallbackListener->RefreshEndpoint(socketPath, volume);
         }
 
@@ -886,15 +727,14 @@ public:
         NClient::ISessionPtr session) override
     {
         const auto& socketPath = request.GetUnixSocketPath();
-        auto it = Endpoints.find(socketPath);
-        if (it == Endpoints.end()) {
-            return MakeFuture(MakeError(E_NOT_FOUND, TStringBuilder()
-                << "endpoint " << socketPath.Quote() << " not found"));
+        const IExternalEndpointPtr* endpoint = Endpoints.FindPtr(socketPath);
+        if (!endpoint) {
+            return StartEndpoint(request, volume, std::move(session));
         }
 
-        bool isExternalEndpoint = it->second != nullptr;
+        const bool isExternalEndpoint = *endpoint != nullptr;
         if (isExternalEndpoint != CanStartExternalEndpoint(request, volume)) {
-            return TrySwitchEndpoint(request, volume, session);
+            return TrySwitchEndpoint(request, volume, std::move(session));
         }
 
         return MakeFuture<NProto::TError>();
@@ -913,20 +753,15 @@ private:
             << ", epType=" << GetEndpointTypeName(epType)
             << ", external=" << CanStartExternalEndpoint(request, volume));
 
-        auto self = weak_from_this();
+        // The stop callback may run on the libvhost control thread. Resume
+        // on the service executor before registering another device.
+        NProto::TError error = Executor->ExtractResponse(
+            StopEndpoint(request.GetUnixSocketPath()));
+        if (HasError(error)) {
+            return MakeFuture(std::move(error));
+        }
 
-        return StopEndpoint(request.GetUnixSocketPath())
-            .Apply([=] (const auto& future) {
-                if (future.HasException() || HasError(future.GetValue())) {
-                    return future;
-                }
-
-                if (auto p = self.lock()) {
-                    return p->StartEndpoint(request, volume, session);
-                }
-
-                return MakeFuture(MakeError(E_REJECTED, "Cancelled"));
-            });
+        return StartEndpoint(request, volume, std::move(session));
     }
 
     bool IsLocalMode(
@@ -996,10 +831,16 @@ private:
             return true;
 
         } catch (...) {
+            const TString message = CurrentExceptionMessage();
             STORAGE_ERROR(
                 "Can't run external endpoint for disk "
-                << volume.GetDiskId().Quote() << ": "
-                << CurrentExceptionMessage());
+                << volume.GetDiskId().Quote() << ": " << message);
+            ReportEndpointStartingError(
+                message,
+                {
+                    {"disk", volume.GetDiskId()},
+                    {"unix_socket_path", request.GetUnixSocketPath()},
+                });
         }
 
         return false;
@@ -1234,17 +1075,13 @@ private:
                 continue;
             }
 
-            // There is a time interval between the search for old processes
-            // and their termination. We are checking here that another
-            // process has not been started under the same pid.
+            // Old servers are not our children. Rechecking the disk narrows
+            // the PID reuse window but cannot close it without a pidfd.
             if (oldDiskId == FindDiskIdForRunningProcess(pid)) {
-                TChild child(pid);
-
                 STORAGE_WARN(
                     "Send SIGKILL to external-vhost-server with PID:"
                     << pid << " for disk-id: " << diskId.Quote());
-                child.Kill();
-                child.Wait();
+                ::kill(pid, SIGKILL);
             }
             it = OldEndpoints.erase(it);
         }
@@ -1270,6 +1107,8 @@ IEndpointListenerPtr CreateExternalVhostEndpointListener(
         TVector<TString> args,
         TVector<TString> cgroups)
     {
+        args.push_back("--blockstore-service-pid=" + ToString(::getpid()));
+
         return std::make_shared<TEndpoint>(
             clientId,
             logging,

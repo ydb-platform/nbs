@@ -112,7 +112,7 @@ def _run_server(args):
             # TODO
             print(json.dumps({
                 "elapsed_ms": int((datetime.now() - t0).total_seconds() * 1000)
-            }))
+            }), flush=True)
             return
 
         logging.info('shutdown...')
@@ -127,6 +127,9 @@ def _run_server(args):
     logging.info('start...')
 
     thread.start()
+    # SpawnChild blocks both signals. A pending SIGINT calls server.shutdown(),
+    # which needs the HTTP thread to be running.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGUSR1})
     thread.join()
 
     logging.info('done')

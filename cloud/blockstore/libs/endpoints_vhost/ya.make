@@ -3,6 +3,7 @@ LIBRARY()
 SRCS(
     external_endpoint_stats.cpp
     external_vhost_server.cpp
+    spawn_child.cpp
     vhost_server.cpp
 )
 
