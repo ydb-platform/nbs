@@ -224,7 +224,7 @@ struct TTestDevice final
     TFuture<NProto::TError> Stop(bool deleteDevice) override
     {
         Stops.push_back(deleteDevice);
-        return MakeFuture(Stops);
+        return MakeFuture(StopError);
     }
 
     TFuture<NProto::TError> Resize(ui64 bytes) override
@@ -1656,15 +1656,16 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         const auto dmPrefix = (dir.Path() / "dm-nbd").GetPath();
         const auto rawPath = prefix + "0";
         const auto path = dmPrefix + "0";
+        constexpr ui64 blocksCount = 1024;
 
         TBootstrap bootstrap;
         TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
         auto service = CreateTestService(mountedVolumes);
-        service->MountVolumeHandler =
-            [mount = service->MountVolumeHandler](auto request)
+        service->DescribeVolumeHandler =
+            [describe = service->DescribeVolumeHandler](auto request)
         {
-            auto response = mount(std::move(request)).GetValue();
-            response.MutableVolume()->SetBlocksCount(1024);
+            auto response = describe(std::move(request)).GetValue();
+            response.MutableVolume()->SetBlocksCount(blocksCount);
             return MakeFuture(response);
         };
         bootstrap.Service = service;
@@ -1708,6 +1709,8 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         };
         UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
         UNIT_ASSERT_VALUES_EQUAL(TVector<TString>({rawPath}), factory->Devices);
+        const TVector<ui64> restoredSizes{blocksCount * DefaultBlockSize};
+        UNIT_ASSERT_VALUES_EQUAL(restoredSizes, device->Sizes);
 
         bootstrap.Executor->Execute([&] {
             auto handler = bootstrap.NbdErrorHandlerMap->Get(
@@ -1728,9 +1731,7 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             TVector<TString>({rawPath, rawPath}),
             factory->Devices);
         // Recovery must not resize.
-        UNIT_ASSERT_VALUES_EQUAL(
-            TVector<ui64>({1024 * DefaultBlockSize}),
-            device->Sizes);
+        UNIT_ASSERT_VALUES_EQUAL(restoredSizes, device->Sizes);
     }
 
     Y_UNIT_TEST(ShouldKeepEndpointOnStopFailure)
