@@ -403,7 +403,6 @@ void TIndexTabletActor::StartSyncShardSessions(
     }
 
     SyncSessionsInProgress = true;
-    SyncSessionsRequested = false;
 
     auto actor = std::make_unique<TSyncShardSessionsActor>(
         LogTag,
@@ -422,7 +421,7 @@ void TIndexTabletActor::RequestSyncSessions(const TActorContext& ctx)
     if (SyncSessionsInProgress) {
         // The running sync might have already processed some shards, so one
         // more is started when it completes.
-        SyncSessionsRequested = true;
+        SyncSessionsPostponed = true;
         return;
     }
 

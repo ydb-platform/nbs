@@ -486,7 +486,8 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
     SyncSessionsInProgress = false;
 
     ScheduleSyncSessions(ctx);
-    if (SyncSessionsRequested) {
+    if (SyncSessionsPostponed) {
+        SyncSessionsPostponed = false;
         RequestSyncSessions(ctx);
     }
 }

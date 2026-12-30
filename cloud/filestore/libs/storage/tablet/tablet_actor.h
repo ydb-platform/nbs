@@ -190,8 +190,8 @@ private:
 
     // TSyncShardSessionsActor is running
     bool SyncSessionsInProgress = false;
-    // RequestSyncSessions was called meanwhile: one more sync follows
-    bool SyncSessionsRequested = false;
+    // a sync was requested meanwhile: it starts when the running one completes
+    bool SyncSessionsPostponed = false;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
