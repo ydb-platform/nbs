@@ -12,6 +12,7 @@
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <library/cpp/logger/backend.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
