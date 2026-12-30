@@ -459,6 +459,43 @@ func (s *service) CreateQuota(
 	)
 }
 
+func (s *service) UpdateQuota(
+	ctx context.Context,
+	req *disk_manager.UpdateQuotaRequest,
+) (string, error) {
+
+	if req.FilesystemId == nil ||
+		len(req.FilesystemId.ZoneId) == 0 ||
+		len(req.FilesystemId.FilesystemId) == 0 ||
+		len(req.QuotaId) == 0 {
+
+		return "", common.NewInvalidArgumentError(
+			"some of parameters are empty, req=%v",
+			req,
+		)
+	}
+
+	zoneID, err := s.getZoneIDForExistingFilesystem(ctx, req.FilesystemId)
+	if err != nil {
+		return "", err
+	}
+
+	return s.scheduler.ScheduleTask(
+		ctx,
+		"filesystem.UpdateQuota",
+		"",
+		&protos.UpdateQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       zoneID,
+				FilesystemId: req.FilesystemId.FilesystemId,
+			},
+			QuotaId:  req.QuotaId,
+			MaxBytes: req.MaxBytes,
+			MaxNodes: req.MaxNodes,
+		},
+	)
+}
+
 func (s *service) DeleteQuota(
 	ctx context.Context,
 	req *disk_manager.DeleteQuotaRequest,

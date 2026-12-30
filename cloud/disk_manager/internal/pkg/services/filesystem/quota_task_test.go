@@ -148,6 +148,42 @@ func TestCreateQuotaTaskCancel(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestUpdateQuotaTaskRun(t *testing.T) {
+	ctx := context.Background()
+	nfsFactory := nfs_mocks.NewFactoryMock()
+	nfsClient := nfs_mocks.NewClientMock()
+	execCtx := newExecutionContextMock()
+
+	task := &updateQuotaTask{
+		factory: nfsFactory,
+		request: &protos.UpdateQuotaRequest{
+			Filesystem: &protos.FilesystemId{
+				ZoneId:       "zone",
+				FilesystemId: "filesystem",
+			},
+			QuotaId:  "quota",
+			MaxBytes: 2048,
+			MaxNodes: 20,
+		},
+		state: &protos.UpdateQuotaTaskState{},
+	}
+
+	nfsFactory.On("NewClient", ctx, "zone").Return(nfsClient, nil)
+	nfsClient.On(
+		"UpdateQuota",
+		ctx,
+		"filesystem",
+		"quota",
+		uint64(2048),
+		uint64(20),
+	).Return(nil)
+	nfsClient.On("Close").Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	mock.AssertExpectationsForObjects(t, nfsFactory, nfsClient)
+	require.NoError(t, err)
+}
+
 func TestDeleteQuotaTaskRun(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_mocks.NewStorageMock()

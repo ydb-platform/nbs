@@ -49,10 +49,12 @@ func (s *quotaService) Update(
 	req *disk_manager.UpdateQuotaRequest,
 ) (*disk_manager.Operation, error) {
 
-	return nil, status.Error(
-		codes.Unimplemented,
-		"QuotaService.Update is not implemented yet",
-	)
+	taskID, err := s.service.UpdateQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return getOperation(ctx, s.taskScheduler, taskID)
 }
 
 func (s *quotaService) Attach(

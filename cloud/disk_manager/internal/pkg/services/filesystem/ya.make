@@ -16,6 +16,7 @@ SRCS(
     register.go
     resize_filesystem_task.go
     service.go
+    update_quota_task.go
 )
 
 END()

@@ -60,6 +60,15 @@ func (s *ServiceMock) CreateQuota(
 	return args.String(0), args.Error(1)
 }
 
+func (s *ServiceMock) UpdateQuota(
+	ctx context.Context,
+	req *disk_manager.UpdateQuotaRequest,
+) (string, error) {
+
+	args := s.Called(ctx, req)
+	return args.String(0), args.Error(1)
+}
+
 func (s *ServiceMock) DeleteQuota(
 	ctx context.Context,
 	req *disk_manager.DeleteQuotaRequest,
