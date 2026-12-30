@@ -359,6 +359,10 @@ TFuture<NProto::TError> TNetlinkDevice::Disconnect()
 
 TFuture<NProto::TError> TNetlinkDevice::Resize(ui64 deviceSizeInBytes)
 {
+    if (Stopping) {
+        return MakeFuture(MakeError(E_REJECTED, "NBD device is stopping"));
+    }
+
     return MakeFuture()
         .Apply([self = shared_from_this(), deviceSizeInBytes](const auto&) {
             const auto& info = self->Handler->GetExportInfo();
