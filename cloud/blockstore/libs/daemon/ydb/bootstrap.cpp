@@ -723,6 +723,8 @@ void TBootstrapYdb::InitKikimrService()
         Log);
 
     NProto::TBlockstoreConfig cmsBlockstoreConfig;
+    NConfig::TConfigPreparationDiagnostics
+        cmsBlockstoreConfigPreparationDiagnostics;
     TString startupRejectedSectionsReason;
 
     if (cmsConfig) {
@@ -743,10 +745,12 @@ void TBootstrapYdb::InitKikimrService()
                     << ". Starting without dynamic PrivateDatabaseConfig.");
             } else {
                 try {
-                    const auto report =
-                        PrepareDynamicConfigSectionsUpdate(config, nullptr);
+                    auto report =
+                        PrepareDynamicConfigSectionsUpdate(config, nullptr, {});
                     startupRejectedSectionsReason =
                         ReportStartupConfigSectionsIssues(report, Log);
+                    cmsBlockstoreConfigPreparationDiagnostics =
+                        std::move(report.Diagnostics);
                     cmsBlockstoreConfig = std::move(config);
                 } catch (...) {
                     ReportDynamicConfigError(
@@ -779,7 +783,7 @@ void TBootstrapYdb::InitKikimrService()
 
     NProto::TBlockstoreConfig startupBlockstoreConfigProto;
     NConfig::TConfigPreparationDiagnostics
-        startupDynamicConfigNormalizationDiagnostics;
+        cmsBlockstoreConfigNormalizationDiagnostics;
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
         TBlockstoreConfigExtraParameters extraParameters;
         extraParameters.DiskAgent.Rack = ConfigInitializer->DiskAgentConfig->GetRack();
@@ -793,12 +797,12 @@ void TBootstrapYdb::InitKikimrService()
             std::move(extraParameters));
         startupBlockstoreConfigProto = std::move(startupConfig.Proto);
         StartupBlockstoreConfig = std::move(startupConfig.Config);
-        startupDynamicConfigNormalizationDiagnostics =
+        cmsBlockstoreConfigNormalizationDiagnostics =
             std::move(startupConfig.NormalizationDiagnostics);
 
         LogIgnoredDynamicFields(
             Log,
-            startupDynamicConfigNormalizationDiagnostics);
+            cmsBlockstoreConfigNormalizationDiagnostics);
 
         StartupBlockstoreConfig->GetStorageConfig()->UpdateControlsDefaults();
 
@@ -1114,8 +1118,10 @@ void TBootstrapYdb::InitKikimrService()
     args.StartupCounters = StartupMonitoring->GetCounters();
     args.StaticBlockstoreConfigProto = std::move(staticBlockstoreConfig);
     args.CmsBlockstoreConfig = std::move(cmsBlockstoreConfig);
-    args.StartupDynamicConfigNormalizationDiagnostics =
-        std::move(startupDynamicConfigNormalizationDiagnostics);
+    args.CmsBlockstoreConfigPreparationDiagnostics =
+        std::move(cmsBlockstoreConfigPreparationDiagnostics);
+    args.CmsBlockstoreConfigNormalizationDiagnostics =
+        std::move(cmsBlockstoreConfigNormalizationDiagnostics);
     args.StartupRejectedSectionsReason =
         std::move(startupRejectedSectionsReason);
     args.StartupBlockstoreConfigProto = std::move(startupBlockstoreConfigProto);

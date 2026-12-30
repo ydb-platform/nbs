@@ -101,7 +101,8 @@ bool TConfigSectionsUpdateReport::HasRejectedSections() const
 
 TConfigSectionsUpdateReport PrepareDynamicConfigSectionsUpdate(
     NProto::TBlockstoreConfig& dynamicConfigCandidate,
-    const NProto::TBlockstoreConfig* previousAcceptedDynamicConfig)
+    const NProto::TBlockstoreConfig* previousAcceptedDynamicConfig,
+    const NConfig::TConfigPreparationDiagnostics& previousDiagnostics)
 {
     Y_DEBUG_ABORT_UNLESS(
         &dynamicConfigCandidate != previousAcceptedDynamicConfig);
@@ -112,20 +113,48 @@ TConfigSectionsUpdateReport PrepareDynamicConfigSectionsUpdate(
     for (const auto& entry: GetConfigSectionUpdaters()) {
         TConfigSectionUpdateIssues section;
         section.Path = entry.Path;
-        section.RejectionError =
-            entry.Updater.Prepare(dynamicConfigCandidate, section.Issues);
+        NConfig::TConfigPreparationDiagnostics diagnostics;
+        section.RejectionError = entry.Updater.Prepare(
+            dynamicConfigCandidate, section.Issues, diagnostics);
         const bool rejected = HasError(section.RejectionError);
         if (rejected) {
             RestoreRejectedSection(
                 dynamicConfigCandidate,
                 previousAcceptedDynamicConfig,
                 entry.FieldNumber);
+
+            // Restore diagnostics together with the rejected section's source.
+            // Discard diagnostics produced while preparing the rejected input.
+            const TString prefix = TStringBuilder() << entry.Path << '.';
+            for (const auto& [path, reason]: previousDiagnostics.IgnoredPaths) {
+                if (path == entry.Path || path.StartsWith(prefix)) {
+                    report.Diagnostics.IgnoredPaths.emplace(path, reason);
+                }
+            }
+            for (const auto& element: previousDiagnostics.IgnoredElements) {
+                if (element.CollectionPath.StartsWith(prefix)) {
+                    report.Diagnostics.IgnoredElements.push_back(element);
+                }
+            }
+        } else {
+            report.Diagnostics.Append(diagnostics);
         }
         if (!section.Issues.empty() || rejected) {
             report.Sections.push_back(std::move(section));
         }
     }
     return report;
+}
+
+void ApplyRuntimeConfigSectionsPolicy(
+    const NProto::TBlockstoreConfig& startupConfig,
+    NProto::TBlockstoreConfig& runtimeConfig,
+    NConfig::TConfigPreparationDiagnostics& diagnostics)
+{
+    for (const auto& entry: GetConfigSectionUpdaters()) {
+        entry.Updater.ApplyRuntimePolicy(
+            startupConfig, runtimeConfig, diagnostics);
+    }
 }
 
 void MergeConfigSections(

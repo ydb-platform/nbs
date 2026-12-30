@@ -2,8 +2,8 @@
 
 Configuration preparation diagnostics.
 
-Reports own schema paths and ignore reasons without recording configuration
-values or collection keys.
+Reports own schema paths, public element labels and ignore reasons without
+recording configuration values or private collection keys.
 
 *******************************************************************************/
 
@@ -11,6 +11,7 @@ values or collection keys.
 
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
+#include <util/generic/vector.h>
 
 namespace NCloud::NConfig {
 
@@ -26,11 +27,32 @@ enum class EConfigIgnoreReason
     // Values must come from static configuration under the current policy and
     // static base. Restarting with the same base does not allow dynamic values.
     StaticOnly,
+
+    // The element has no supported content and is skipped.
+    UnsupportedElement,
+};
+
+// Ignored element change from source preparation or a runtime section policy.
+struct TIgnoredElement
+{
+    // Canonical schema path of the collection, including its [] suffix.
+    TString CollectionPath;
+
+    // Public element name or original input index.
+    TString Element;
+
+    // Policy reason for the unapplied change.
+    EConfigIgnoreReason Reason;
+
+    // Element removal was requested.
+    bool Removed = false;
+
+    bool operator==(const TIgnoredElement&) const = default;
 };
 
 // Ignored values and rejected changes from configuration preparation.
 // The report owns its paths and reasons. Paths contain schema names only;
-// parameter values and collection keys are never recorded.
+// parameter values and private collection keys are never recorded.
 struct TConfigPreparationDiagnostics
 {
     // Ignored values or rejected changes by schema path, one reason per path
@@ -53,6 +75,14 @@ struct TConfigPreparationDiagnostics
     //
     // Use a message's path + "." as a prefix to find its descendant paths.
     THashMap<TString, EConfigIgnoreReason> IgnoredPaths;
+
+    // Ignored element changes. Duplicate records are allowed.
+    TVector<TIgnoredElement> IgnoredElements;
+
+    bool operator==(const TConfigPreparationDiagnostics&) const = default;
+
+    // Append source diagnostics, preserving existing reasons for shared paths.
+    void Append(const TConfigPreparationDiagnostics& source);
 };
 
 }   // namespace NCloud::NConfig

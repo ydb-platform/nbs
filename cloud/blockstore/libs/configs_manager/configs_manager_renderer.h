@@ -58,13 +58,13 @@ struct TBlockstoreConfigRendererData
     // Presence of private_database_config, including an empty section.
     bool DynamicConfigPresent = false;
 
-    // Ignored dynamic values and rejected changes for the current publication.
+    // Ignored changes for the current configuration and accepted input.
     NConfig::TConfigPreparationDiagnostics CurrentConfigPreparationDiagnostics;
 
-    // Static-only paths removed from StartupDynamicConfig; unchanged after
-    // initialization.
+    // Startup source preparation and normalization diagnostics; unchanged after
+    // initialization, including indices of skipped startup rules.
     NConfig::TConfigPreparationDiagnostics
-        StartupDynamicConfigNormalizationDiagnostics;
+        StartupDynamicConfigPreparationDiagnostics;
 };
 
 // HTML renderer for local config saved before CMS, private YAML, ICB overrides

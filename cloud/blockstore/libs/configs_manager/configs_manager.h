@@ -51,14 +51,19 @@ struct TConfigsManagerArgs
     // private YAML. Preserve this value when recreating the manager actor.
     NProto::TBlockstoreConfig StartupConfig;
 
-    // Original PrivateDatabaseConfig received at startup, before normalization
-    // or merging; empty without an accepted source.
+    // Accepted PrivateDatabaseConfig after startup section preparation and
+    // before normalization or merging; empty without an accepted source.
     NProto::TBlockstoreConfig InitialDynamicConfig;
+
+    // Diagnostics from preparing the accepted startup dynamic source, including
+    // original indices of rules skipped before actor creation.
+    NConfig::TConfigPreparationDiagnostics
+        InitialDynamicConfigPreparationDiagnostics;
 
     // Static-only fields removed from InitialDynamicConfig when building the
     // startup configuration; owned by these arguments until actor creation.
     NConfig::TConfigPreparationDiagnostics
-        StartupDynamicConfigNormalizationDiagnostics;
+        InitialDynamicConfigNormalizationDiagnostics;
 
     // Reasons for rejecting dynamic sections at startup, already reported
     // by bootstrap. Empty if no sections were rejected.

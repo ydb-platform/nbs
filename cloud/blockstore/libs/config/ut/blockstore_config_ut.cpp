@@ -75,7 +75,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         dynamicConfig.MutableStorageService()->SetListVolumesConcurrency(20);
         dynamicConfig.MutableStorageService()->SetSchemeShardDir("/forbidden");
         NormalizeDynamicBlockstoreConfig(staticConfig, dynamicConfig);
-        const auto startup = MergeBlockstoreConfigSources(
+        const auto startup = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -122,7 +122,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(1, removedDiagnostics.IgnoredPaths.size());
 
         // Start a new node from the current source and accept its new RO value.
-        const auto restarted = MergeBlockstoreConfigSources(
+        const auto restarted = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -143,7 +143,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         dynamicConfig.MutableStorageService()->AddKnownSpareNodes(
             "startup-node");
         AddFeature(dynamicConfig, "A", "startup", "startup-cloud");
-        const auto startup = MergeBlockstoreConfigSources(
+        const auto startup = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
 
@@ -579,7 +579,7 @@ root_kms: {address: kms}
         auto* dynamicFeature = dynamicConfig.MutableFeatures()->AddFeatures();
         dynamicFeature->SetName("dynamic");
 
-        const auto result = MergeBlockstoreConfigSources(
+        const auto result = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
 
