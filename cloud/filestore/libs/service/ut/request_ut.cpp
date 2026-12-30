@@ -1,8 +1,100 @@
 #include <cloud/filestore/libs/service/request.h>
+#include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
 namespace NCloud::NFileStore {
+
+////////////////////////////////////////////////////////////////////////////////
+
+Y_UNIT_TEST_SUITE(TProtoMessagePrinterTest)
+{
+    Y_UNIT_TEST(ShouldTruncateRepeatedFieldsAndPreserveOriginal)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        response.SetShardNo(7);
+        response.SetMainFileSystemId("main");
+        for (int i = 0; i < 100; ++i) {
+            response.AddShardFileSystemIds("shard-" + ToString(i));
+            response.MutableShardTopology()->AddShards()->SetShardId(
+                "shard-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer(2);
+        const auto shortText = printer.ToString(response);
+        UNIT_ASSERT_STRING_CONTAINS(
+            shortText,
+            "ShardFileSystemIds: \"shard-0\" ShardFileSystemIds: \"shard-1\"");
+        UNIT_ASSERT_STRING_CONTAINS(shortText, "<98 more ShardFileSystemIds>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            shortText,
+            "Shards { ShardId: \"shard-0\" } Shards { ShardId: \"shard-1\" } "
+            "<98 more Shards>");
+        UNIT_ASSERT_STRING_CONTAINS(shortText, "ShardNo: 7");
+        UNIT_ASSERT_STRING_CONTAINS(shortText, "MainFileSystemId: \"main\"");
+        UNIT_ASSERT(!shortText.Contains("shard-2"));
+        UNIT_ASSERT_C(shortText.size() < 1000, shortText.size());
+        UNIT_ASSERT_VALUES_EQUAL(100, response.ShardFileSystemIdsSize());
+        UNIT_ASSERT_VALUES_EQUAL(100, response.GetShardTopology().ShardsSize());
+    }
+
+    Y_UNIT_TEST(ShouldKeepSmallRepeatedFieldsComplete)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        response.AddShardFileSystemIds("shard-0");
+        response.AddShardFileSystemIds("shard-1");
+
+        TProtoMessagePrinter printer(2);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TProtoMessagePrinter(0).ToString(response),
+            printer.ToString(response));
+        UNIT_ASSERT_STRING_CONTAINS(printer.ToString(response), "shard-1");
+    }
+
+    Y_UNIT_TEST(ShouldTreatZeroLimitAsUnlimited)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        for (int i = 0; i < 10; ++i) {
+            response.AddShardFileSystemIds("shard-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer(0);
+        const auto text = printer.ToString(response);
+        UNIT_ASSERT_STRING_CONTAINS(text, "shard-9");
+        UNIT_ASSERT(!text.Contains("more ShardFileSystemIds"));
+    }
+
+    Y_UNIT_TEST(ShouldTruncateFileSystemShardIds)
+    {
+        NProto::TFileSystem fs;
+        for (int i = 0; i < 6; ++i) {
+            fs.AddShardFileSystemIds("shard-" + ToString(i));
+        }
+
+        const auto text = TProtoMessagePrinter().ToString(fs);
+        UNIT_ASSERT_STRING_CONTAINS(text, "shard-4");
+        UNIT_ASSERT_STRING_CONTAINS(text, "<1 more ShardFileSystemIds>");
+        UNIT_ASSERT(!text.Contains("shard-5"));
+    }
+
+    Y_UNIT_TEST(ShouldTruncateListFileStoresResponse)
+    {
+        NProto::TListFileStoresResponse response;
+        for (int i = 0; i < 100; ++i) {
+            response.AddFileStores("fs-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer;
+
+        const auto text = printer.ToString(response);
+        UNIT_ASSERT_STRING_CONTAINS(
+            text,
+            "FileStores: \"fs-0\" FileStores: \"fs-1\" FileStores: \"fs-2\" "
+            "FileStores: \"fs-3\" FileStores: \"fs-4\" <95 more FileStores>");
+        UNIT_ASSERT(!text.Contains("fs-5"));
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
