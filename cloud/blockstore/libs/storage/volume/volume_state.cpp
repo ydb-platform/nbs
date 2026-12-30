@@ -376,11 +376,15 @@ void TVolumeState::Reset()
     }
 
     if (!IsDiskRegistryMediaKind()) {
+        auto partitionConfig = Meta.GetConfig();
+        partitionConfig.SetEncryptionMode(static_cast<NProto::EEncryptionMode>(
+            Meta.GetVolumeConfig().GetEncryptionDesc().GetMode()));
+
         ui32 partitionIndex = 0;
         for (ui64 tabletId: Meta.GetPartitions()) {
             Partitions.emplace_back(
                 tabletId,
-                Meta.GetConfig(),
+                partitionConfig,
                 partitionIndex++,
                 StorageConfig->GetTabletRebootCoolDownIncrement(),
                 StorageConfig->GetTabletRebootCoolDownMax());

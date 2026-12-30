@@ -2500,13 +2500,16 @@ void TPartitionActor::CompleteCompaction(
         State->RaiseRangeTemperature(rangeCompaction.RangeIdx);
     }
 
+    const bool compressionEnabled =
+        BlobCompressor && IsMergedBlobsCompressionEnabled();
     const bool blobPatchingEnabledForCloud =
         Config->IsBlobPatchingFeatureEnabled(
             PartitionConfig.GetCloudId(),
             PartitionConfig.GetFolderId(),
             PartitionConfig.GetDiskId());
     const bool blobPatchingEnabled =
-        Config->GetBlobPatchingEnabled() || blobPatchingEnabledForCloud;
+        !compressionEnabled &&
+        (Config->GetBlobPatchingEnabled() || blobPatchingEnabledForCloud);
 
     TVector<TRangeCompactionInfo> rangeCompactionInfos;
     TVector<TCompactionActor::TRequest> requests;
@@ -2518,19 +2521,18 @@ void TPartitionActor::CompleteCompaction(
                              NCloud::NProto::STORAGE_MEDIA_SSD
             ? 0
             : Config->GetCompactionMergedBlobThresholdHDD();
+    const auto isCompressed = [&](const auto& blob)
+    {
+        const auto* info = args.BlobId2CompressionMetadata.FindPtr(blob.first);
+        return info &&
+               std::holds_alternative<NProto::TBlobCompressionInfo>(*info);
+    };
     for (auto& rangeCompaction: args.RangeCompactions) {
-        const bool compressedSource = AnyOf(
-            rangeCompaction.AffectedBlobs,
-            [&](const auto& blob)
-            {
-                const auto* info =
-                    args.BlobId2CompressionMetadata.FindPtr(blob.first);
-                return info &&
-                       std::holds_alternative<NProto::TBlobCompressionInfo>(
-                           *info);
-            });
+        const bool canPatch =
+            blobPatchingEnabled &&
+            !AnyOf(rangeCompaction.AffectedBlobs, isCompressed);
         CompleteRangeCompaction(
-            blobPatchingEnabled && !compressedSource,
+            canPatch,
             mergedBlobThreshold,
             args.CommitId,
             TabletID(),
@@ -2586,7 +2588,7 @@ void TPartitionActor::CompleteCompaction(
             args.BlobsToReadBlobMetas.end()),
         std::move(args.BlobId2CompressionMetadata),
         Config->GetVerifyBlobCompressionMetadata(),
-        IsMergedBlobsCompressionEnabled() ? BlobCompressor : nullptr);
+        compressionEnabled ? BlobCompressor : nullptr);
     LOG_DEBUG(
         ctx,
         TBlockStoreComponents::PARTITION,

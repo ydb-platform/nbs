@@ -920,6 +920,104 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldKeepBlobsUncompressedWithoutMetadataVerification)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetWriteBlobThreshold(1);
+        config.SetMergedBlobsCompressionEnabled(true);
+        config.SetVerifyBlobCompressionMetadata(false);
+        config.SetBlobCompressionRate(1);
+
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        auto settingsErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionSettings(),
+            true);
+
+        TPartitionWithRuntime env(config);
+        auto& partition = env.Partition;
+        UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
+
+        const auto range = TBlockRange32::WithLength(0, 8);
+        auto checkUncompressedBlob = [&]
+        {
+            const auto response = partition.DescribeBlocks(range);
+            UNIT_ASSERT_VALUES_EQUAL(1, response->Record.BlobPiecesSize());
+            const auto& piece = response->Record.GetBlobPieces(0);
+            UNIT_ASSERT(!piece.HasCompressedMetadata());
+            UNIT_ASSERT(piece.HasNotCompressedMarker());
+            UNIT_ASSERT_VALUES_EQUAL(
+                GetBlocksContent('a', range.Size()),
+                GetBlocksContent(partition.ReadBlocks(range)));
+        };
+
+        partition.WriteBlocks(range, 'a');
+        checkUncompressedBlob();
+        partition.Compaction(
+            0,
+            TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+        checkUncompressedBlob();
+        UNIT_ASSERT_VALUES_EQUAL(1, settingsErrors->Val());
+        const auto metrics = TakePartCounters(partition);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2 * range.Size() * DefaultBlockSize,
+            metrics->Cumulative.UncompressedBytesWritten.Value);
+    }
+
+    Y_UNIT_TEST(ShouldDisablePatchingOnlyForWriteCompression)
+    {
+        for (const auto& [compressionEnabled, verify]:
+             {std::pair{false, false},
+              std::pair{false, true},
+              std::pair{true, false},
+              std::pair{true, true}})
+        {
+            auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+            InitCriticalEventsCounter(counters);
+            auto settingsErrors = counters->GetCounter(
+                GetCriticalEventForInvalidBlobCompressionSettings(),
+                true);
+            NProto::TStorageServiceConfig config;
+            config.SetWriteBlobThreshold(1);
+            config.SetBlobPatchingEnabled(true);
+            config.SetBlobCompressionRate(1);
+            config.SetVerifyBlobCompressionMetadata(verify);
+            config.SetMergedBlobsCompressionEnabled(compressionEnabled);
+            // Keep the source blob uncompressed and eligible for patching.
+            config.SetMergedBlobsCompressionMinSavingsPercent(100);
+            TPartitionWithRuntime env(config);
+            auto& partition = env.Partition;
+            const auto range = TBlockRange32::WithLength(0, 8);
+            partition.WriteBlocks(range, 'a');
+            partition.WriteBlocks(0, 'b');
+
+            using TPatch = TEvPartitionCommonPrivate::TEvPatchBlobRequest;
+            using TWrite = TEvPartitionCommonPrivate::TEvWriteBlobRequest;
+            ui32 patches = 0;
+            ui32 writes = 0;
+            auto patchObserver = env.Runtime->AddObserver<TPatch>(
+                [&](TPatch::TPtr&) { ++patches; });
+            auto writeObserver = env.Runtime->AddObserver<TWrite>(
+                [&](TWrite::TPtr&) { ++writes; });
+
+            partition.Compaction(
+                0,
+                TCompactionOptions().set(ToBit(ECompactionOption::Full)));
+            const bool canCompress = compressionEnabled && verify;
+            UNIT_ASSERT_VALUES_EQUAL(canCompress ? 0 : 1, patches);
+            UNIT_ASSERT_VALUES_EQUAL(canCompress ? 1 : 0, writes);
+            UNIT_ASSERT_VALUES_EQUAL(
+                compressionEnabled && !verify ? 1 : 0,
+                settingsErrors->Val());
+            UNIT_ASSERT_VALUES_EQUAL(
+                GetBlockContent('b'),
+                GetBlockContent(partition.ReadBlocks(0)));
+            UNIT_ASSERT_VALUES_EQUAL(
+                GetBlockContent('a'),
+                GetBlockContent(partition.ReadBlocks(range.End)));
+        }
+    }
+
     Y_UNIT_TEST(ShouldUsePoolErasureForMergedWritesAndCompaction)
     {
         const auto range = TBlockRange32::WithLength(0, 8);
@@ -928,6 +1026,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             config.SetHDDMergedChannelPoolKind(pool);
             config.SetWriteBlobThreshold(1);
             config.SetCompactionMergedBlobThresholdHDD(1);
+            config.SetVerifyBlobCompressionMetadata(true);
             config.SetMergedBlobsCompressionEnabled(true);
             config.SetMergedBlobsCompressionChunkSize(32_KB);
             // A 32 KiB blob has 8 KiB parts in block-4-2. Mirrored parts
@@ -982,6 +1081,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_HDD);
             }
         }
+        config.SetVerifyBlobCompressionMetadata(true);
         config.SetMergedBlobsCompressionEnabled(true);
         config.SetWriteBlobThreshold(1);
         config.SetCompactionMergedBlobThresholdHDD(1);
@@ -1058,6 +1158,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             NProto::TStorageServiceConfig config;
             config.SetWriteBlobThreshold(1);
             config.SetAddingUnconfirmedBlobsEnabled(deferred);
+            config.SetVerifyBlobCompressionMetadata(true);
             config.SetMergedBlobsCompressionEnabled(true);
             config.SetDiskPrefixLengthWithBlockChecksumsInBlobs(1_GB);
             config.SetCheckBlockChecksumsInBlobsUponRead(true);
@@ -1156,6 +1257,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
         config.SetWriteBlobThreshold(1);
         config.SetWriteBlobThresholdSSD(1);
         config.SetAddingUnconfirmedBlobsEnabled(deferred);
+        config.SetVerifyBlobCompressionMetadata(true);
         config.SetMergedBlobsCompressionEnabled(true);
         config.SetMergedBlobsCompressionChunkSize(
             failure == ECompressionFailure::InvalidSettings

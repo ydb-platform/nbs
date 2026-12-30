@@ -2110,6 +2110,30 @@ Y_UNIT_TEST_SUITE(TVolumeStateTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldPassVolumeEncryptionModeToPartitions)
+    {
+        auto state = CreateVolumeState();
+        auto meta = state.GetMeta();
+        meta.MutableConfig()->SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+        meta.AddPartitions(1);
+        auto& volumeConfig = *meta.MutableVolumeConfig();
+        volumeConfig.AddPartitions()->SetBlockCount(1);
+
+        for (const auto mode:
+             {NProto::ENCRYPTION_AES_XTS,
+              NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY,
+              NProto::NO_ENCRYPTION})
+        {
+            volumeConfig.MutableEncryptionDesc()->SetMode(mode);
+            state.ResetMeta(meta);
+
+            const auto& partitions = state.GetPartitions();
+            UNIT_ASSERT_VALUES_EQUAL(1, partitions.size());
+            UNIT_ASSERT(
+                partitions.front().PartitionConfig.GetEncryptionMode() == mode);
+        }
+    }
+
     Y_UNIT_TEST(ShouldNotTrackUsedBlocks)
     {
         auto makeState = [] (auto kind, auto mode) {

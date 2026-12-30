@@ -1182,11 +1182,27 @@ bool TPartitionActor::IsCheckpointAwareCleanupEnabled() const
 
 bool TPartitionActor::IsMergedBlobsCompressionEnabled() const
 {
-    return Config->GetMergedBlobsCompressionEnabled() ||
-           Config->IsMergedBlobsCompressionFeatureEnabled(
-               PartitionConfig.GetCloudId(),
-               PartitionConfig.GetFolderId(),
-               PartitionConfig.GetDiskId());
+    if (PartitionConfig.GetEncryptionMode() != NProto::NO_ENCRYPTION) {
+        return false;
+    }
+
+    if (!Config->GetMergedBlobsCompressionEnabled() &&
+        !Config->IsMergedBlobsCompressionFeatureEnabled(
+            PartitionConfig.GetCloudId(),
+            PartitionConfig.GetFolderId(),
+            PartitionConfig.GetDiskId()))
+    {
+        return false;
+    }
+
+    if (!Config->GetVerifyBlobCompressionMetadata()) {
+        ReportInvalidBlobCompressionSettings(
+            "Merged blob compression requires VerifyBlobCompressionMetadata",
+            {{"disk", PartitionConfig.GetDiskId()}});
+        return false;
+    }
+
+    return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

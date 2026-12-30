@@ -636,7 +636,7 @@ void TPartitionActor::WriteMergedBlocks(
         shouldAddUnconfirmedBlobs,
         std::move(requestInBuffer.Data.Handler),
         checksumsEnabled ? State->GetBlockSize() : 0,
-        BlobCompressor);
+        IsMergedBlobsCompressionEnabled() ? BlobCompressor : nullptr);
     Actors.Insert(actor);
 }
 

@@ -1864,6 +1864,8 @@ message TStorageServiceConfig
     optional uint32 VolumeBalancerWarningSampleCount = 570 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Compress user merged writes and merged blobs produced by compaction.
+    // Requires VerifyBlobCompressionMetadata. Otherwise the partition reports
+    // invalid compression settings and writes uncompressed blobs.
     optional bool MergedBlobsCompressionEnabled = 571 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Uncompressed chunk size in bytes; rounded up to a positive multiple of
@@ -1890,7 +1892,9 @@ message TStorageServiceConfig
     // Reject blob reads and report an impossible event if compression metadata
     // is unknown. Explicit uncompressed entries are valid. Disabled by default
     // to allow reading descriptions from servers that do not export metadata.
-    optional bool VerifyBlobCompressionMetadata = 577 [(NMarkers.AllowRuntimeUpdate) = true];
+    // Enable verification on all nodes in a separate rollout before enabling
+    // compressed writes. Never disable it while any compressed blobs remain.
+    optional bool VerifyBlobCompressionMetadata = 577;
 
     // Publish device state counters per physical device and per agent.
     optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
