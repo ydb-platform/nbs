@@ -39,6 +39,8 @@
 #include <util/string/builder.h>
 #include <util/system/fs.h>
 
+#include <atomic>
+
 namespace NCloud::NBlockStore::NServer {
 
 using namespace NClient;
@@ -449,34 +451,54 @@ private:
 
     struct TErrorHandler
         : NBD::IErrorHandler
-        , std::enable_shared_from_this<TErrorHandler>
     {
-        std::weak_ptr<TEndpointManager> Manager;
+        enum class EState
+        {
+            Starting,
+            StartFailed,
+            Active,
+        };
+
+        const std::weak_ptr<TEndpointManager> Manager;
+        TPromise<NProto::TError> StartError = NewPromise<NProto::TError>();
         std::weak_ptr<TEndpoint> Endpoint;
-        std::atomic<ui64> Generation;
+        ui64 Generation = 0;
+        std::atomic<EState> State = EState::Starting;
 
         TErrorHandler(std::weak_ptr<TEndpointManager> manager)
             : Manager(std::move(manager))
         {}
 
-        TErrorHandler(
-                std::weak_ptr<TEndpointManager> manager,
-                std::shared_ptr<TEndpoint> endpoint)
-            : Manager(std::move(manager))
+        TFuture<NProto::TError> GetStartError() const
         {
-            SetEndpoint(std::move(endpoint));
+            return StartError.GetFuture();
         }
 
-        void SetEndpoint(std::shared_ptr<TEndpoint> endpoint)
+        void SetEndpoint(const std::shared_ptr<TEndpoint>& endpoint)
         {
             Endpoint = endpoint;
             Generation = endpoint->Generation;
+            if (State.exchange(EState::Active) == EState::StartFailed) {
+                ScheduleRestart();
+            }
         }
 
         void ProcessException(std::exception_ptr e) override
         {
             Y_UNUSED(e);
 
+            auto expected = EState::Starting;
+            if (State.compare_exchange_strong(expected, EState::StartFailed)) {
+                StartError.TrySetValue(MakeError(
+                    E_REJECTED,
+                    "NBD socket closed during endpoint startup"));
+            } else if (expected == EState::Active) {
+                ScheduleRestart();
+            }
+        }
+
+        void ScheduleRestart()
+        {
             if (auto manager = Manager.lock()) {
                 manager->ProcessException(
                     std::make_shared<TExceptionContext>(Endpoint, Generation));
@@ -716,7 +738,12 @@ private:
     TResultOrError<NBD::IDevicePtr> StartNbdDevice(
         std::shared_ptr<NProto::TStartEndpointRequest> request,
         bool restoring,
-        const NProto::TVolume& volume);
+        const NProto::TVolume& volume,
+        const TErrorHandler& errorHandler);
+
+    TFuture<NProto::TError> DoStartNbdDevice(
+        NBD::IDevicePtr device,
+        TFuture<NProto::TError> socketError);
 
     void ReleaseNbdDevice(const TString& device, bool restoring);
 
@@ -969,13 +996,18 @@ NProto::TStartEndpointResponse TEndpointManager::StartEndpointImpl(
         return TErrorResponse(error);
     }
 
-    auto deviceOrError = StartNbdDevice(request, restoring, sessionInfo.Volume);
-    error = deviceOrError.GetError();
-    if (HasError(error)) {
+    auto cleanup = [&](const NProto::TError& startError) {
         CloseAllEndpointSockets(*request);
         NbdErrorHandlerMap->Erase(socketPath);
         RemoveSession(std::move(ctx), *request);
-        return TErrorResponse(error);
+        return TErrorResponse(startError);
+    };
+
+    auto deviceOrError =
+        StartNbdDevice(request, restoring, sessionInfo.Volume, *errorHandler);
+    error = deviceOrError.GetError();
+    if (HasError(error)) {
+        return cleanup(error);
     }
     auto device = deviceOrError.ExtractResult();
 
@@ -988,10 +1020,7 @@ NProto::TStartEndpointResponse TEndpointManager::StartEndpointImpl(
                 return TErrorResponse(stopError);
             }
             ReleaseNbdDevice(request->GetNbdDeviceFile(), restoring);
-            CloseAllEndpointSockets(*request);
-            NbdErrorHandlerMap->Erase(socketPath);
-            RemoveSession(std::move(ctx), *request);
-            return TErrorResponse(error);
+            return cleanup(error);
         }
     }
 
@@ -1001,13 +1030,12 @@ NProto::TStartEndpointResponse TEndpointManager::StartEndpointImpl(
         sessionInfo.Volume,
         sessionInfo.Session);
 
-    errorHandler->SetEndpoint(endpoint);
-
     if (auto c = ServerStats->GetEndpointCounter(request->GetIpcType())) {
         c->Inc();
     }
-    auto [_, inserted] = Endpoints.emplace(socketPath, std::move(endpoint));
+    auto [_, inserted] = Endpoints.emplace(socketPath, endpoint);
     STORAGE_VERIFY(inserted, TWellKnownEntityTypes::ENDPOINT, socketPath);
+    errorHandler->SetEndpoint(endpoint);
 
     NProto::TStartEndpointResponse response;
     response.MutableVolume()->CopyFrom(sessionInfo.Volume);
@@ -1542,9 +1570,8 @@ void TEndpointManager::DoProcessException(
 
     STORAGE_INFO(prefix << " update error handler");
     NbdErrorHandlerMap->Erase(socketPath);
-    NbdErrorHandlerMap->Emplace(
-        socketPath,
-        std::make_shared<TErrorHandler>(weak_from_this(), endpoint));
+    auto errorHandler = std::make_shared<TErrorHandler>(weak_from_this());
+    NbdErrorHandlerMap->Emplace(socketPath, errorHandler);
 
     STORAGE_INFO(prefix << " open socket");
     auto error = OpenAllEndpointSockets(
@@ -1566,8 +1593,9 @@ void TEndpointManager::DoProcessException(
             endpoint->Request->GetNbdDeviceFile(),
             0,  // blockCount
             0); // blockSize
-        auto startDeviceFuture = device->Start();
-        error = Executor->WaitFor(startDeviceFuture);
+        const auto start =
+            DoStartNbdDevice(device, errorHandler->GetStartError());
+        error = Executor->WaitFor(start);
         if (HasError(error)) {
             STORAGE_ERROR(prefix << " failed to start device: "
                 << FormatError(error));
@@ -1577,6 +1605,8 @@ void TEndpointManager::DoProcessException(
         }
         endpoint->Device.swap(device);
     }
+
+    errorHandler->SetEndpoint(endpoint);
 }
 
 // opens secondary NBD socket for gRPC endpoints
@@ -1772,7 +1802,8 @@ NProto::TError TEndpointManager::SwitchEndpointImpl(
 TResultOrError<NBD::IDevicePtr> TEndpointManager::StartNbdDevice(
     std::shared_ptr<NProto::TStartEndpointRequest> request,
     bool restoring,
-    const NProto::TVolume& volume)
+    const NProto::TVolume& volume,
+    const TErrorHandler& errorHandler)
 {
     if (request->GetIpcType() != NProto::IPC_NBD) {
         return NBD::CreateDeviceStub();
@@ -1830,8 +1861,10 @@ TResultOrError<NBD::IDevicePtr> TEndpointManager::StartNbdDevice(
                 volume.GetBlockSize());
         }
 
-        auto startFuture = device->Start();
-        const auto& startError = Executor->WaitFor(startFuture);
+        const auto start = restoring
+            ? DoStartNbdDevice(device, errorHandler.GetStartError())
+            : device->Start();
+        const auto& startError = Executor->WaitFor(start);
         if (HasError(startError)) {
             ReleaseNbdDevice(request->GetNbdDeviceFile(), restoring);
             return startError;
@@ -1849,6 +1882,32 @@ TResultOrError<NBD::IDevicePtr> TEndpointManager::StartNbdDevice(
     }
 
     return device;
+}
+
+// start may block if the socket shuts down. wait for socket error alongside
+// the start future, so we can stop an interrupted start and retry.
+TFuture<NProto::TError> TEndpointManager::DoStartNbdDevice(
+    NBD::IDevicePtr device,
+    TFuture<NProto::TError> socketError)
+{
+    const auto start = device->Start();
+    return WaitAny(start.IgnoreResult(), socketError.IgnoreResult())
+        .Apply([=, executor = Executor, Log = Log](const auto&) {
+            if (!socketError.HasValue()) {
+                return start;
+            }
+            return executor->Execute([=] {
+                const auto stop = device->Stop(false);
+                const auto& stopError = executor->WaitFor(stop);
+                if (HasError(stopError)) {
+                    STORAGE_WARN(
+                        "Failed to stop interrupted NBD start for "
+                        << device->GetPath() << ": "
+                        << FormatError(stopError));
+                }
+                return socketError;
+            });
+        });
 }
 
 TFuture<NProto::TError> TEndpointManager::SwitchEndpointIfNeeded(

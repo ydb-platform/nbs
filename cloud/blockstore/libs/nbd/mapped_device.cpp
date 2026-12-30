@@ -80,6 +80,7 @@ private:
     const ui64 DeviceSize;
 
     TFuture<NProto::TError> StartResult;
+    TFuture<NProto::TError> StartupRollback;
     bool Stopped = false;
 
 public:
@@ -172,7 +173,13 @@ private:
             "Failed to start mapped device " << mappedPath << ": "
                                              << FormatError(error));
         STORAGE_INFO("Clean up mapped device " << mappedPath);
-        const auto cleanup = DoStop(deleteDevice);
+        NProto::TError cleanup;
+        if (deleteDevice) {
+            StartupRollback = Stop(true);
+            cleanup = WaitFor(StartupRollback);
+        } else {
+            cleanup = DoStop(false);
+        }
         if (HasError(cleanup)) {
             STORAGE_ERROR(
                 "Failed to clean up mapped device " << mappedPath << ": "
@@ -186,6 +193,9 @@ private:
 
     NProto::TError DoStart()
     {
+        if (Stopped) {
+            return MakeError(E_REJECTED, "Mapped device is stopped");
+        }
         // Refuse to start new mapped devices. Falling back to NBD here would
         // persist the raw path and leave the device unmapped.
         if (TemporaryServer && !NbdDevice->GetPath()) {
@@ -195,6 +205,9 @@ private:
         }
         STORAGE_INFO("Start backing device " << NbdDevice->GetPath());
         const auto nbdStart = WaitFor(NbdDevice->Start());
+        if (Stopped) {
+            return MakeError(E_REJECTED, "Mapped device is stopped");
+        }
         if (HasError(nbdStart)) {
             return nbdStart;
         }
@@ -209,6 +222,10 @@ private:
         auto error = WaitFor(MappingQueue->Execute(
             mappedPath,
             [=, self = shared_from_this()] {
+                if (self->Stopped) {
+                    return MakeFuture(
+                        MakeError(E_REJECTED, "Mapped device is stopped"));
+                }
                 auto created = self->Mapper->Create(path, mappedPath);
                 if (!needsResize) {
                     return created;
@@ -225,6 +242,9 @@ private:
                         });
                 });
             }));
+        if (Stopped) {
+            return MakeError(E_REJECTED, "Mapped device is stopped");
+        }
         if (HasError(error)) {
             const auto removeDevice = nbdStart.GetCode() != S_ALREADY;
             return CleanupFailedStart(
@@ -244,31 +264,29 @@ private:
         }
         if (!deleteDevice) {
             Stopped = true;
-        }
-        const auto path = NbdDevice->GetPath();
-        const auto mappedPath = GetPath();
-        STORAGE_INFO(
-            "Stop mapped device " << mappedPath
-                                  << ": delete_device=" << deleteDevice);
-        if (deleteDevice) {
-            const auto error = WaitFor(MappingQueue->Execute(
-                mappedPath,
-                [self = shared_from_this(), mappedPath] {
-                    return self->Mapper->Remove(mappedPath);
-                }));
-            if (HasError(error)) {
-                return error;
+            // Startup rollback may still be removing the mapping or
+            // disconnecting its backing device. Let it finish
+            if (StartupRollback.Initialized() && !StartupRollback.IsReady()) {
+                WaitFor(StartupRollback);
             }
-        }
-        STORAGE_INFO(
-            "Stop backing device " << path
-                                   << ": delete_device=" << deleteDevice);
-        if (!deleteDevice) {
-            // Don't wait for pending mapping operations: suspend may be blocked
-            // on I/O that can only complete once the replacement device
-            // reconnects, and that happens after we stop this one.
+            // Stop the backing device outside the mapper queue. A pending
+            // suspend may need a live NBD connection to drain outstanding I/O.
             return WaitFor(NbdDevice->Stop(false));
         }
+
+        const auto path = NbdDevice->GetPath();
+        const auto mappedPath = GetPath();
+        STORAGE_INFO("Remove mapped device " << mappedPath);
+        const auto error = WaitFor(MappingQueue->Execute(
+            mappedPath,
+            [self = shared_from_this(), mappedPath] {
+                return self->Mapper->Remove(mappedPath);
+            }));
+        if (HasError(error)) {
+            return error;
+        }
+
+        STORAGE_INFO("Disconnect backing device " << path);
         return WaitFor(MappingQueue->Execute(
             mappedPath,
             [self = shared_from_this()] {
