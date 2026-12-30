@@ -9392,6 +9392,166 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         }
     }
 
+    TABLET_TEST_4K_ONLY(ShouldCompactGarbageLeftInRangeWithSeveralBlobsAfterCleanup)
+    {
+        const auto block = tabletConfig.BlockSize;
+        const ui32 nodeCount = 4;
+
+        // Disable conditions for automatic compaction and cleanup triggering
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetNewCompactionEnabled(true);
+        storageConfig.SetCompactionThresholdAverage(999'999);
+        storageConfig.SetGarbageCompactionThresholdAverage(999'999);
+        storageConfig.SetCompactionThreshold(999'999);
+        storageConfig.SetCleanupThreshold(999'999);
+        storageConfig.SetUseMixedBlocksInsteadOfAliveBlocksInCompaction(true);
+        storageConfig.SetWriteBlobThreshold(block);
+        // Compaction writes the blocks of each node to a separate blob
+        storageConfig.SetMaxBlobSize(block * BlockGroupSize);
+
+        TTestEnv env(testEnvConfig, std::move(storageConfig));
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            tabletConfig);
+        tablet.InitSession("client", "session");
+
+        std::array<ui64, nodeCount> ids;
+        for (ui32 i = 0; i < nodeCount; i++) {
+            auto name = Sprintf("test%u", i);
+            ids[i] =
+                CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, name));
+        }
+
+        const ui32 rangeId = GetMixedRangeIndex(ids[0], 0);
+        for (ui32 i = 1; i < nodeCount; i++) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                rangeId,
+                GetMixedRangeIndex(ids[i], 0));
+        }
+
+        for (ui32 i = 0; i < nodeCount; i++) {
+            auto handle = CreateHandle(tablet, ids[i]);
+            tablet.WriteData(handle, 0, block * BlockGroupSize, 'a');
+            tablet.DestroyHandle(handle);
+        }
+
+        // Several blobs written by Compaction are counted as a single one in
+        // the compaction map
+        tablet.Compaction(rangeId);
+        {
+            auto response = tablet.GetStorageStats();
+            const auto& stats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(nodeCount, stats.GetMixedBlobsCount());
+            UNIT_ASSERT_VALUES_EQUAL(0, stats.GetGarbageBlocksCount());
+        }
+
+        TAutoPtr<IEventHandle> readBlob;
+        bool intercept = true;
+
+        env.GetRuntime().SetObserverFunc([&] (TAutoPtr<IEventHandle>& event)
+            {
+                if (intercept &&
+                    event->GetTypeRewrite() ==
+                        TEvIndexTabletPrivate::EvReadBlobRequest &&
+                    !readBlob)
+                {
+                    readBlob = event.Release();
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            }
+        );
+
+        tablet.SendCompactionRequest(rangeId);
+        env.GetRuntime().DispatchEvents(TDispatchOptions{
+            .CustomFinalCondition = [&]()
+            {
+                return readBlob != nullptr;
+            }});
+
+        // The same block is overwritten twice while Compaction is in flight
+        auto handle = CreateHandle(tablet, ids[0]);
+        tablet.WriteData(handle, 0, block, 'b');
+        tablet.WriteData(handle, 0, block, 'c');
+
+        intercept = false;
+        env.GetRuntime().Send(readBlob.Release(), nodeIdx);
+
+        {
+            auto response = tablet.RecvCompactionResponse();
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        }
+
+        {
+            auto response = tablet.GetStorageStats();
+            const auto& stats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(
+                nodeCount + 2,
+                stats.GetMixedBlobsCount());
+            // the block overwritten during Compaction
+            UNIT_ASSERT_VALUES_EQUAL(1, stats.GetGarbageBlocksCount());
+        }
+
+        // Cleanup removes the blob written by the first of the two writes
+        tablet.Cleanup(rangeId);
+
+        {
+            auto request = tablet.CreateGetStorageStatsRequest();
+            request->Record.SetCompactionRangeCountByGarbageScore(1);
+            tablet.SendRequest(std::move(request));
+            auto response = tablet.RecvGetStorageStatsResponse();
+            const auto& stats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(
+                nodeCount + 1,
+                stats.GetMixedBlobsCount());
+            UNIT_ASSERT_VALUES_EQUAL(0, stats.GetDeletionMarkersCount());
+            UNIT_ASSERT_VALUES_EQUAL(1, stats.GetGarbageBlocksCount());
+            UNIT_ASSERT_VALUES_EQUAL(1, stats.CompactionRangeStatsSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                rangeId,
+                stats.GetCompactionRangeStats(0).GetRangeId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                1,
+                stats.GetCompactionRangeStats(0).GetGarbageBlockCount());
+        }
+
+        // The range should not be skipped by the forced Compaction
+        auto response = tablet.ForcedOperation(
+            NProtoPrivate::TForcedOperationRequest::E_COMPACTION);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Record.GetRangeCount());
+
+        const auto& operationId = response->Record.GetOperationId();
+        while (GetForcedOperationStatus(tablet, operationId)
+                   ->Record.GetOperationStatus() !=
+               NProtoPrivate::TForcedOperationStatusResponse::E_COMPLETED)
+        {
+            env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
+        }
+
+        {
+            auto response = tablet.GetStorageStats();
+            const auto& stats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(nodeCount, stats.GetMixedBlobsCount());
+            UNIT_ASSERT_VALUES_EQUAL(0, stats.GetGarbageBlocksCount());
+        }
+
+        {
+            auto response = tablet.ReadData(handle, 0, block);
+            UNIT_ASSERT_VALUES_EQUAL(
+                TString(block, 'c'),
+                response->Record.GetBuffer());
+        }
+
+        tablet.DestroyHandle(handle);
+    }
+
     TABLET_TEST_4K_ONLY(ShouldAutomaticallyRunCompactionDueToGarbageForSingleBlobs)
     {
         const auto block = tabletConfig.BlockSize;

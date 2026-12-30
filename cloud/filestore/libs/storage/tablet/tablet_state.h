@@ -170,11 +170,6 @@ struct TWriteMixedBlocksResult
     bool NewBlob = false;
 };
 
-struct TDeleteMixedBlocksResult
-{
-    ui32 GarbageBlocksCount = 0;
-};
-
 enum class EBackgroundOpBackpressureStatus
 {
     Normal = 1,
@@ -1430,7 +1425,7 @@ private:
         /*const*/ TVector<TBlock>& blocks,
         const NCloud::NProto::TBlobCompressionInfo* compressionInfo);
 
-    TDeleteMixedBlocksResult DeleteMixedBlocks(
+    void DeleteMixedBlocks(
         IIndexTabletDatabase& db,
         ui32 rangeId,
         const TPartialBlobId& blobId,

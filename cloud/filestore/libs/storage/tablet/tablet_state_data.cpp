@@ -987,7 +987,7 @@ void TIndexTabletState::DeleteMixedBlocks(
     AddGarbageBlob(db, blobId);
 }
 
-TDeleteMixedBlocksResult TIndexTabletState::DeleteMixedBlocks(
+void TIndexTabletState::DeleteMixedBlocks(
     IIndexTabletDatabase& db,
     ui32 rangeId,
     const TPartialBlobId& blobId,
@@ -1009,8 +1009,6 @@ TDeleteMixedBlocksResult TIndexTabletState::DeleteMixedBlocks(
 
     DecrementMixedBlobsCount(db);
     DecrementMixedBlocksCount(db, blocks.size());
-
-    return {.GarbageBlocksCount = stats.GarbageBlocksCount};
 }
 
 TRebaseResult TIndexTabletState::RebaseMixedBlocks(TVector<TBlock>& blocks) const
@@ -1119,8 +1117,7 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         Impl->MixedBlocks.ApplyDeletionMarkersAndGetMetas(rangeId);
 
     ui64 removedBlobs = 0;
-    ui32 deletedGarbageBlocksCount = 0;
-    ui32 newGarbageBlocksCount = 0;
+    ui32 garbageBlocksCount = 0;
     TVector<TMixedBlobMeta> updatedBlobs;
     for (auto& blob: affectedBlobs) {
         const bool affected =
@@ -1128,10 +1125,11 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         if (!blob.Affected && !affected) {
             // small optimization - not rewriting blob metas for the blobs that
             // were not affected by deletion markers
+            garbageBlocksCount += CountGarbageBlocks(blob.BlobMeta.Blocks);
             continue;
         }
 
-        auto deleteBlocksResult = DeleteMixedBlocks(
+        DeleteMixedBlocks(
             db,
             rangeId,
             blob.BlobMeta.BlobId,
@@ -1144,10 +1142,9 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
             blob.BlobMeta.Blocks,
             blob.BlobMeta.CompressionInfo.get());
 
-        deletedGarbageBlocksCount += deleteBlocksResult.GarbageBlocksCount;
-        newGarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
-
-        if (!writeBlocksResult.NewBlob) {
+        if (writeBlocksResult.NewBlob) {
+            garbageBlocksCount += CountGarbageBlocks(blob.BlobMeta.Blocks);
+        } else {
             ++removedBlobs;
         }
 
@@ -1204,17 +1201,11 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
     // FIXME: return SafeDecrement after NBS-4475
     if (stats.BlobsCount > removedBlobs) {
         stats.BlobsCount = stats.BlobsCount - removedBlobs;
-        if (stats.GarbageBlocksCount > deletedGarbageBlocksCount) {
-            stats.GarbageBlocksCount -= deletedGarbageBlocksCount;
-            stats.GarbageBlocksCount += newGarbageBlocksCount;
-        } else {
-            stats.GarbageBlocksCount = newGarbageBlocksCount;
-        }
     } else {
         stats.BlobsCount = 0;
-        stats.GarbageBlocksCount = 0;
     }
     stats.DeletionsCount = 0;
+    stats.GarbageBlocksCount = garbageBlocksCount;
 
     db.WriteCompactionMap(
         rangeId,
