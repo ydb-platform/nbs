@@ -111,6 +111,7 @@ ui64 CreateFile(IFileSystemShard& shard, const TString& name, ui64 size)
 ui32 DestroyHandle(IFileSystemShard& shard, ui64 handle)
 {
     TDestroyHandleRequest request;
+    SetSession(*request.MutableHeaders());
     request.SetHandle(handle);
     return shard.DestroyHandle(request).GetValueSync().GetError().GetCode();
 }
@@ -365,6 +366,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle1);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -374,15 +376,17 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle1);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
-        EXPECT_EQ(NCloud::E_FS_BADHANDLE, response.GetError().GetCode())
+        EXPECT_EQ(S_FALSE, response.GetError().GetCode())
             << FormatError(response.GetError());
     }
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle2);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();

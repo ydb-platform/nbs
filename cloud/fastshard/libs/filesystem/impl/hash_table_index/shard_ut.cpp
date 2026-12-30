@@ -579,6 +579,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle1);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -610,15 +611,17 @@ TEST(HashTableIndexShardTest, CreatesHandles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle1);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
-        EXPECT_EQ(NCloud::E_FS_BADHANDLE, response.GetError().GetCode())
+        EXPECT_EQ(S_FALSE, response.GetError().GetCode())
             << FormatError(response.GetError());
     }
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle2);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -878,6 +881,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -1128,6 +1132,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsLongUnalignedRangesWithHoles)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -1235,6 +1240,7 @@ TEST(HashTableIndexShardTest, UnalignedAppend)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -1433,6 +1439,7 @@ TEST(HashTableIndexShardTest, UpdatesTimes)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto response = shard->DestroyHandle(request).GetValueSync();
         EXPECT_EQ(S_OK, response.GetError().GetCode())
@@ -1663,6 +1670,7 @@ TEST(HashTableIndexShardTest, AllocatesData)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto response = shard->DestroyHandle(request).GetValueSync();
         EXPECT_EQ(S_OK, response.GetError().GetCode())
@@ -1771,6 +1779,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 
     {
         TDestroyHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetHandle(handle);
         auto f = shard->DestroyHandle(request);
         auto response = f.GetValueSync();
@@ -2067,6 +2076,7 @@ TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
 
         {
             TDestroyHandleRequest request;
+            SetSession(*request.MutableHeaders());
             request.SetHandle(handle);
             auto response = shard->DestroyHandle(request).GetValueSync();
             EXPECT_EQ(S_OK, response.GetError().GetCode())

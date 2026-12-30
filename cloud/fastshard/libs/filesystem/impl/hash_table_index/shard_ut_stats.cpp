@@ -123,9 +123,14 @@ struct TShardFixture
         return Shard->CreateHandle(request).GetValueSync();
     }
 
-    NCloud::NProto::TError DestroyHandle(ui64 handle)
+    NCloud::NProto::TError DestroyHandle(
+        const TString& clientId,
+        const TString& sessionId,
+        ui64 handle)
     {
         TDestroyHandleRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(sessionId);
         request.SetHandle(handle);
         return Shard->DestroyHandle(request).GetValueSync().GetError();
     }
@@ -267,7 +272,7 @@ TEST(HashTableIndexShardStatsTest, BasicStatsMatchFullScan)
     EXPECT_EQ(1U, basic.UsedNameCount);
     ExpectEqual(fx.Stats(), basic);
 
-    error = fx.DestroyHandle(handle1);
+    error = fx.DestroyHandle("client1", "session1-new", handle1);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     //
