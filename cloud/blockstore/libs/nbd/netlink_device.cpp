@@ -7,6 +7,7 @@
 
 #include <linux/nbd-netlink.h>
 
+#include <atomic>
 #include <exception>
 
 #include <util/generic/scope.h>
@@ -114,6 +115,7 @@ private:
 
     TFuture<NProto::TError> StartResult;
     TFuture<NProto::TError> DisconnectResult;
+    std::atomic<bool> Stopping = false;
 
 public:
     TNetlinkDevice(
@@ -135,6 +137,7 @@ public:
     TString GetPath() const override;
 
 private:
+    TFuture<NProto::TError> StopDevice(bool deleteDevice);
     TFuture<NProto::TError> ConnectOrReconfigure();
     TFuture<NProto::TError> Reconfigure();
     template <typename... TPrefix>
@@ -178,7 +181,7 @@ TNetlinkDevice::TNetlinkDevice(
 
 TNetlinkDevice::~TNetlinkDevice()
 {
-    Stop(false).GetValueSync();
+    StopDevice(false).GetValueSync();
 }
 
 TFuture<NProto::TError> TNetlinkDevice::Start()
@@ -216,6 +219,20 @@ TFuture<NProto::TError> TNetlinkDevice::Start()
 }
 
 TFuture<NProto::TError> TNetlinkDevice::Stop(bool deleteDevice)
+{
+    Stopping = true;
+    if (StartResult.Initialized() && !StartResult.IsReady()) {
+        // startup may still open the socket or pass it to the kernel. let it
+        // finish before closing the socket and potentially disconnecting
+        return StartResult.Apply(
+            [self = shared_from_this(), deleteDevice](const auto&) {
+                return self->StopDevice(deleteDevice);
+            });
+    }
+    return StopDevice(deleteDevice);
+}
+
+TFuture<NProto::TError> TNetlinkDevice::StopDevice(bool deleteDevice)
 {
     if (static_cast<SOCKET>(Socket) != INVALID_SOCKET) {
         DisconnectSocket();
@@ -266,6 +283,10 @@ TFuture<NProto::TError> TNetlinkDevice::Reconfigure()
                         static_cast<ui32>(Socket))))
         .Apply([self = shared_from_this()](const auto& result) {
             result.TryRethrow();
+            if (self->Stopping) {
+                return MakeFuture(
+                    MakeError(E_REJECTED, "NBD device is stopping"));
+            }
             if (!self->DeviceSize) {
                 return MakeFuture(MakeError(S_ALREADY));
             }

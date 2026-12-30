@@ -205,6 +205,8 @@ struct TTestDevice final
     TString Path;
     NProto::TError StopError;
     NProto::TError StartResult;
+    std::function<TFuture<NProto::TError>()> StartHandler;
+    TVector<bool> Stops;
     TVector<ui64> Sizes;
 
     explicit TTestDevice(TString path)
@@ -213,11 +215,15 @@ struct TTestDevice final
 
     TFuture<NProto::TError> Start() override
     {
+        if (StartHandler) {
+            return StartHandler();
+        }
         return MakeFuture(StartResult);
     }
 
-    TFuture<NProto::TError> Stop(bool) override
+    TFuture<NProto::TError> Stop(bool deleteDevice) override
     {
+        Stops.push_back(deleteDevice);
         return MakeFuture(StopError);
     }
 
@@ -1650,15 +1656,16 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         const auto dmPrefix = (dir.Path() / "dm-nbd").GetPath();
         const auto rawPath = prefix + "0";
         const auto path = dmPrefix + "0";
+        constexpr ui64 blocksCount = 1024;
 
         TBootstrap bootstrap;
         TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
         auto service = CreateTestService(mountedVolumes);
-        service->MountVolumeHandler =
-            [mount = service->MountVolumeHandler](auto request)
+        service->DescribeVolumeHandler =
+            [describe = service->DescribeVolumeHandler](auto request)
         {
-            auto response = mount(std::move(request)).GetValue();
-            response.MutableVolume()->SetBlocksCount(1024);
+            auto response = describe(std::move(request)).GetValue();
+            response.MutableVolume()->SetBlocksCount(blocksCount);
             return MakeFuture(response);
         };
         bootstrap.Service = service;
@@ -1702,6 +1709,8 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         };
         UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
         UNIT_ASSERT_VALUES_EQUAL(TVector<TString>({rawPath}), factory->Devices);
+        const TVector<ui64> restoredSizes{blocksCount * DefaultBlockSize};
+        UNIT_ASSERT_VALUES_EQUAL(restoredSizes, device->Sizes);
 
         bootstrap.Executor->Execute([&] {
             auto handler = bootstrap.NbdErrorHandlerMap->Get(
@@ -1722,9 +1731,7 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             TVector<TString>({rawPath, rawPath}),
             factory->Devices);
         // Recovery must not resize.
-        UNIT_ASSERT_VALUES_EQUAL(
-            TVector<ui64>({1024 * DefaultBlockSize}),
-            device->Sizes);
+        UNIT_ASSERT_VALUES_EQUAL(restoredSizes, device->Sizes);
     }
 
     Y_UNIT_TEST(ShouldKeepEndpointOnStopFailure)
@@ -2271,6 +2278,86 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
             UNIT_ASSERT(!HasError(response));
             UNIT_ASSERT(response.GetNbdDeviceFile() != nbdDevFile);
         }
+    }
+
+    Y_UNIT_TEST(ShouldRetryRecoveryWhenReplacementSocketFailsDuringStart)
+    {
+        TTempDir dir;
+        const auto socketPath = (dir.Path() / "socket").GetPath();
+        const auto devicePath = (dir.Path() / "nbd0").GetPath();
+
+        auto interruptedStartEntered = NewPromise<void>();
+        auto finishInterruptedStart = NewPromise<NProto::TError>();
+        auto interruptedDevice = std::make_shared<TTestDevice>(devicePath);
+        interruptedDevice->StartHandler = [&] {
+            interruptedStartEntered.SetValue();
+            return finishInterruptedStart.GetFuture();
+        };
+        auto recoveredDevice = std::make_shared<TTestDevice>(devicePath);
+
+        TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
+        TBootstrap bootstrap;
+        bootstrap.Service = CreateTestService(mountedVolumes);
+        bootstrap.EndpointListeners = {
+            {NProto::IPC_NBD, std::make_shared<TTestEndpointListener>()}
+        };
+        auto factory = std::make_shared<TTestDeviceFactory>();
+        bootstrap.NbdDeviceFactory = factory;
+        bootstrap.Options.AutomaticNbdDeviceManagement = true;
+
+        auto manager = CreateEndpointManager(bootstrap);
+        bootstrap.Start();
+        Y_DEFER {
+            finishInterruptedStart.TrySetValue(NProto::TError());
+            bootstrap.Stop();
+        };
+        manager->RestoreEndpoints().GetValue(5s);
+
+        NProto::TStartEndpointRequest request;
+        SetDefaultHeaders(request);
+        request.SetUnixSocketPath(socketPath);
+        request.SetDiskId("testDiskId");
+        request.SetClientId(TestClientId);
+        request.SetIpcType(NProto::IPC_NBD);
+        request.SetNbdDeviceFile(devicePath);
+        request.SetPersistent(true);
+
+        auto started = StartEndpoint(*manager, request).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(started), started.GetError());
+
+        auto failSocket = [&](const NBD::IDevicePtr& replacement) {
+            bootstrap.Executor->Execute([&, replacement] {
+                factory->Device = replacement;
+                auto handler = bootstrap.NbdErrorHandlerMap->Get(socketPath);
+                UNIT_ASSERT(handler);
+                handler->ProcessException({});
+            }).GetValue(5s);
+        };
+        auto runRecovery = [&] {
+            return bootstrap.Executor->Execute([&] {
+                bootstrap.Scheduler->RunAllScheduledTasks();
+            });
+        };
+
+        failSocket(interruptedDevice);
+        const auto firstRecovery = runRecovery();
+        interruptedStartEntered.GetFuture().GetValue(5s);
+
+        // Start issued by the first recovery is pending through the next one.
+        failSocket(recoveredDevice);
+        firstRecovery.GetValue(5s);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<bool>({false}),
+            interruptedDevice->Stops);
+
+        runRecovery().GetValue(5s);
+        UNIT_ASSERT_VALUES_EQUAL(3, factory->Devices.size());
+
+        auto stopped = StopEndpoint(*manager, socketPath).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(stopped), stopped.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<bool>({true}),
+            recoveredDevice->Stops);
     }
 
     Y_UNIT_TEST(ShouldRejectRefreshWhileNbdDeviceIsRestarting)

@@ -28,6 +28,7 @@ struct TTestDevice final
     TFuture<NProto::TError> StartResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> StopResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> ResizeResult = MakeFuture(NProto::TError());
+    TPromise<void> StopCalled = NewPromise<void>();
     TPromise<void> ResizeCalled = NewPromise<void>();
 
     explicit TTestDevice(TVector<TString>& events)
@@ -43,6 +44,7 @@ struct TTestDevice final
     TFuture<NProto::TError> Stop(bool deleteDevice) override
     {
         Events.push_back(deleteDevice ? "nbd-delete" : "nbd-stop");
+        StopCalled.TrySetValue();
         return StopResult;
     }
 
@@ -104,6 +106,7 @@ struct TTestMapper final
     TFuture<NProto::TError> SuspendResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> ResizeResult = MakeFuture(NProto::TError());
     TFuture<NProto::TError> ResumeResult = MakeFuture(NProto::TError());
+    TPromise<void> RemoveCalled = NewPromise<void>();
     TPromise<void> SuspendCalled = NewPromise<void>();
     TPromise<void> ResizeCalled = NewPromise<void>();
     TPromise<void> ResumeCalled = NewPromise<void>();
@@ -125,6 +128,7 @@ struct TTestMapper final
     {
         MappedPath = mappedPath;
         Events.push_back("dm-remove:" + mappedPath);
+        RemoveCalled.TrySetValue();
         return RemoveResult;
     }
 
@@ -220,11 +224,12 @@ struct TFixture
 
     void CheckEvents(std::initializer_list<TString> expected) const
     {
-        auto checked = Executor->Execute(
-            [this, expected = TVector<TString>(expected)] {
-                UNIT_ASSERT_VALUES_EQUAL(expected, Events);
-            });
-        checked.GetValue(TDuration::Seconds(5));
+        auto snapshot = Executor->Execute([this] {
+            return Events;
+        });
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<TString>(expected),
+            snapshot.GetValue(TDuration::Seconds(5)));
     }
 };
 
@@ -456,22 +461,28 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             f.Mapper->RemoveResult = removed.GetFuture();
             auto device = f.Create();
             auto started = device->Start();
-            UNIT_ASSERT(!started.IsReady());
+            if (nbdStatus != S_ALREADY) {
+                f.Mapper->RemoveCalled.GetFuture().GetValue(
+                    TDuration::Seconds(5));
+                f.CheckEvents(
+                    {"nbd-start",
+                     "dm-create:/dev/nbd7",
+                     "dm-remove:/dev/dm-nbd7"});
+                UNIT_ASSERT(!started.IsReady());
+                removed.SetValue({});
+            }
+
+            f.Nbd->StopCalled.GetFuture().GetValue(TDuration::Seconds(5));
             if (nbdStatus == S_ALREADY) {
                 f.CheckEvents({"nbd-start", "dm-create:/dev/nbd7", "nbd-stop"});
             } else {
                 f.CheckEvents(
                     {"nbd-start",
                      "dm-create:/dev/nbd7",
-                     "dm-remove:/dev/dm-nbd7"});
-                removed.SetValue({});
-                UNIT_ASSERT(!started.IsReady());
-                f.CheckEvents(
-                    {"nbd-start",
-                     "dm-create:/dev/nbd7",
                      "dm-remove:/dev/dm-nbd7",
                      "nbd-delete"});
             }
+            UNIT_ASSERT(!started.IsReady());
             stopped.SetValue({});
             UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, GetCode(started));
         }
