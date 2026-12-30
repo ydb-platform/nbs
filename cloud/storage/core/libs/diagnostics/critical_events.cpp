@@ -1,9 +1,9 @@
 #include "critical_events.h"
 
-#include "logging.h"
 #include "public.h"
 
 #include "critical_events_private.h"
+#include "logging.h"
 
 #include <cloud/storage/core/libs/common/timer.h>
 
@@ -19,7 +19,10 @@
 #include <util/system/guard.h>
 #include <util/system/spinlock.h>
 
+#include <memory>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace NCloud {
 
@@ -38,10 +41,9 @@ namespace {
 // first update at least InitialPublishDelay later. With zero delay, publish
 // them during root initialization.
 // Subsequent reports after initial publication increment counters immediately.
-// Access all fields under Lock.
+// Access only through GetCriticalEventsLocked() under CriticalEventsOwner.Lock.
 struct TCriticalEvents
 {
-    TAdaptiveLock Lock;
     // Monitoring tree owned by the module; null until counters are attached.
     TDynamicCountersPtr CountersRoot;
     // Event counts retained before initial publication, keyed by full event
@@ -57,14 +59,50 @@ struct TCriticalEvents
     // Clock used by publication checks; tests replace it before attaching
     // counters. Production time advances with CPU cycles.
     ITimerPtr Timer = CreateCpuCycleTimer();
+    // Destination of event messages; a null log writes to Cerr.
+    TLog Log;
 };
 
-TLog Log;
-
-TCriticalEvents& GetCriticalEvents()
+// Ownership and synchronization for process-wide reporting state.
+// The owner is constant-initialized and trivially destructible so shutdown
+// can be checked during static destruction.
+struct TCriticalEventsOwner
 {
-    static TCriticalEvents criticalEvents;
-    return criticalEvents;
+    TAdaptiveLock Lock;
+    TCriticalEvents* Events = nullptr;
+    bool Shutdown = false;
+};
+
+static_assert(std::is_trivially_destructible_v<TCriticalEventsOwner>);
+
+// Reporting state cleanup during static destruction.
+// State recreation is disabled before resources are released.
+struct TCriticalEventsDestroyer
+{
+    ~TCriticalEventsDestroyer()
+    {
+        NPrivate::ShutdownCriticalEventsReporting();
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+constinit TCriticalEventsOwner CriticalEventsOwner;
+
+TCriticalEventsDestroyer CriticalEventsDestroyer;
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Return reporting state, creating it on first use.
+// After shutdown, nullptr is returned.
+// CriticalEventsOwner.Lock must be held during the call and while using
+// the returned pointer.
+TCriticalEvents* GetCriticalEventsLocked()
+{
+    if (!CriticalEventsOwner.Events && !CriticalEventsOwner.Shutdown) {
+        CriticalEventsOwner.Events = new TCriticalEvents();
+    }
+    return CriticalEventsOwner.Events;
 }
 
 // Add pending counts and complete initial publication under the state lock.
@@ -84,34 +122,47 @@ void PublishInitialCriticalEvents(TCriticalEvents& criticalEvents)
 
 void SetCriticalEventsLog(TLog log)
 {
-    Log = std::move(log);
+    with_lock (CriticalEventsOwner.Lock) {
+        if (auto* criticalEvents = GetCriticalEventsLocked()) {
+            std::swap(criticalEvents->Log, log);
+        }
+    }
+    // The previous logger is released here, outside the lock, because errors
+    // while finishing queued writes may invoke HandleLogWriteError(), which
+    // reports a critical event.
 }
 
 void SetCriticalEventsInitialPublishDelay(TDuration initialPublishDelay)
 {
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        criticalEvents.InitialPublishDelay = initialPublishDelay;
+    with_lock (CriticalEventsOwner.Lock) {
+        if (auto* criticalEvents = GetCriticalEventsLocked()) {
+            criticalEvents->InitialPublishDelay = initialPublishDelay;
+        }
     }
 }
 
 TDuration GetCriticalEventsInitialPublishDelay()
 {
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        return criticalEvents.InitialPublishDelay;
+    with_lock (CriticalEventsOwner.Lock) {
+        if (auto* criticalEvents = GetCriticalEventsLocked()) {
+            return criticalEvents->InitialPublishDelay;
+        }
     }
+    return TDuration::Zero();
 }
 
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 {
-    auto& criticalEvents = GetCriticalEvents();
-    TGuard<TAdaptiveLock> guard(criticalEvents.Lock);
+    TGuard<TAdaptiveLock> guard(CriticalEventsOwner.Lock);
+    auto* criticalEvents = GetCriticalEventsLocked();
+    if (!criticalEvents) {
+        return;
+    }
 
-    criticalEvents.CountersRoot = std::move(counters);
+    criticalEvents->CountersRoot = std::move(counters);
 
 #define STORAGE_INIT_CRITICAL_EVENT_COUNTER(name)                              \
-    *criticalEvents.CountersRoot->GetCounter(                                  \
+    *criticalEvents->CountersRoot->GetCounter(                                 \
         GetCriticalEventFor##name(),                                           \
         true) = 0;                                                             \
     // STORAGE_INIT_CRITICAL_EVENT_COUNTER
@@ -120,7 +171,7 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 #undef STORAGE_INIT_CRITICAL_EVENT_COUNTER
 
 #define STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER(name)                            \
-    *criticalEvents.CountersRoot->GetCounter(                                  \
+    *criticalEvents->CountersRoot->GetCounter(                                 \
         GetImpossibleEventFor##name(),                                         \
         true) = 0;                                                             \
     // STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
@@ -128,38 +179,38 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
     STORAGE_IMPOSSIBLE_EVENTS(STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER)
 #undef STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
 
-    *criticalEvents.CountersRoot->GetCounter("PreconditionFailed", true) = 0;
+    *criticalEvents->CountersRoot->GetCounter("PreconditionFailed", true) = 0;
 
-    if (criticalEvents.InitialPublicationPending &&
-        criticalEvents.InitialPublishDelay == TDuration::Zero())
+    if (criticalEvents->InitialPublicationPending &&
+        criticalEvents->InitialPublishDelay == TDuration::Zero())
     {
-        PublishInitialCriticalEvents(criticalEvents);
+        PublishInitialCriticalEvents(*criticalEvents);
     }
 }
 
 void UpdateCriticalEventsCounters()
 {
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        if (!criticalEvents.InitialPublicationPending ||
-            !criticalEvents.CountersRoot)
+    with_lock (CriticalEventsOwner.Lock) {
+        auto* criticalEvents = GetCriticalEventsLocked();
+        if (!criticalEvents || !criticalEvents->InitialPublicationPending ||
+            !criticalEvents->CountersRoot)
         {
             return;
         }
 
         // Keep the full delay after updates start, even if root init was early.
-        const auto now = criticalEvents.Timer->Now();
-        if (!criticalEvents.InitialTime) {
-            criticalEvents.InitialTime = now;
+        const auto now = criticalEvents->Timer->Now();
+        if (!criticalEvents->InitialTime) {
+            criticalEvents->InitialTime = now;
             return;
         }
 
         if (now <
-            *criticalEvents.InitialTime + criticalEvents.InitialPublishDelay)
+            *criticalEvents->InitialTime + criticalEvents->InitialPublishDelay)
         {
             return;
         }
-        PublishInitialCriticalEvents(criticalEvents);
+        PublishInitialCriticalEvents(*criticalEvents);
     }
 }
 
@@ -167,24 +218,37 @@ void NPrivate::SetCriticalEventsTimer(ITimerPtr timer)
 {
     Y_ABORT_UNLESS(timer);
 
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        criticalEvents.Timer = std::move(timer);
+    with_lock (CriticalEventsOwner.Lock) {
+        if (auto* criticalEvents = GetCriticalEventsLocked()) {
+            criticalEvents->Timer.swap(timer);
+        }
     }
 }
 
 void NPrivate::ResetCriticalEventsReporting()
 {
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        criticalEvents.CountersRoot.Reset();
-        criticalEvents.Unpublished.clear();
-        criticalEvents.InitialPublishDelay = TDuration::Zero();
-        criticalEvents.InitialTime.reset();
-        criticalEvents.InitialPublicationPending = true;
-        criticalEvents.Timer = CreateCpuCycleTimer();
-        Log = TLog();
+    auto fresh = std::make_unique<TCriticalEvents>();
+    std::unique_ptr<TCriticalEvents> previous;
+    with_lock (CriticalEventsOwner.Lock) {
+        if (CriticalEventsOwner.Shutdown) {
+            return;
+        }
+        previous.reset(
+            std::exchange(CriticalEventsOwner.Events, fresh.release()));
     }
+    // The previous state is destroyed outside the lock because releasing its
+    // logger may report a critical event.
+}
+
+void NPrivate::ShutdownCriticalEventsReporting()
+{
+    std::unique_ptr<TCriticalEvents> previous;
+    with_lock (CriticalEventsOwner.Lock) {
+        CriticalEventsOwner.Shutdown = true;
+        previous.reset(std::exchange(CriticalEventsOwner.Events, nullptr));
+    }
+    // The previous state is destroyed outside the lock because releasing its
+    // logger may report a critical event.
 }
 
 // Keep only this definition weak so the test library can override it.
@@ -223,13 +287,17 @@ TString ReportCriticalEvent(
 
 void ReportCriticalEventWithoutLogging(const TString& sensorName)
 {
-    auto& criticalEvents = GetCriticalEvents();
-    with_lock (criticalEvents.Lock) {
-        if (criticalEvents.InitialPublicationPending) {
-            ++criticalEvents.Unpublished[sensorName];
+    with_lock (CriticalEventsOwner.Lock) {
+        auto* criticalEvents = GetCriticalEventsLocked();
+        if (!criticalEvents) {
+            // Ignore counter updates after reporting shutdown.
             return;
         }
-        criticalEvents.CountersRoot->GetCounter(sensorName, true)->Inc();
+        if (criticalEvents->InitialPublicationPending) {
+            ++criticalEvents->Unpublished[sensorName];
+            return;
+        }
+        criticalEvents->CountersRoot->GetCounter(sensorName, true)->Inc();
     }
 }
 
@@ -241,8 +309,22 @@ TString LogCriticalEvent(const TString& sensorName, const TString& message)
         fullMessage << ": " << message;
     }
 
-    if (Log.IsNotNullLog()) {
-        Log.AddLog("%s", fullMessage.c_str());
+    // Keep the logger alive while writing outside the lock, even if the
+    // configured logger is replaced or reporting state is destroyed.
+    std::optional<TLog> log;
+    with_lock (CriticalEventsOwner.Lock) {
+        if (auto* criticalEvents = GetCriticalEventsLocked()) {
+            log.emplace(criticalEvents->Log);
+        }
+    }
+    if (!log) {
+        // Skip logging after reporting shutdown because Cerr may already be
+        // destroyed.
+        return fullMessage;
+    }
+
+    if (log->IsNotNullLog()) {
+        log->AddLog("%s", fullMessage.c_str());
     } else {
         // Write message and \n in one call. This will reduce the chance of
         // shuffling with writings of other threads.

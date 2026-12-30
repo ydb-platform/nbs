@@ -5,12 +5,19 @@
 
 #include <cloud/storage/core/libs/common/scheduler_test.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events_private.h>
 #include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
+#include <library/cpp/logger/backend.h>
+#include <library/cpp/logger/log.h>
+#include <library/cpp/logger/record.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/vector.h>
+#include <util/system/event.h>
+
+#include <unistd.h>
 
 #include <atomic>
 #include <thread>
@@ -112,6 +119,88 @@ void TFixture::AdvanceTime(TDuration elapsed)
     Timer->AdvanceTime(elapsed);
     Scheduler->AdvanceTime(elapsed);
     Scheduler->RunAllScheduledTasksUntilNow();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Log backend for checking critical event reporting during destruction.
+class TReportingOnDestroyLogBackend final: public TLogBackend
+{
+public:
+    explicit TReportingOnDestroyLogBackend(
+        std::atomic<bool>* reportCompleted = nullptr)
+        : ReportCompleted(reportCompleted)
+    {}
+
+    ~TReportingOnDestroyLogBackend() override
+    {
+        ReportCriticalEventWithoutLogging(GetCriticalEventForLogWriteError());
+        if (ReportCompleted) {
+            ReportCompleted->store(true);
+        }
+    }
+
+    void WriteData(const TLogRecord&) override
+    {}
+
+    void ReopenLog() override
+    {}
+
+private:
+    // Optional completion flag for the report from this backend's destructor.
+    // The flag is not owned and must outlive the backend.
+    std::atomic<bool>* ReportCompleted;
+};
+
+// Log backend with a paused write for checking its lifetime across shutdown.
+class TBlockingLogBackend final: public TLogBackend
+{
+public:
+    TBlockingLogBackend(
+        TManualEvent& writeStarted,
+        TManualEvent& resumeWrite,
+        std::atomic<bool>& destroyed)
+        : WriteStarted(writeStarted)
+        , ResumeWrite(resumeWrite)
+        , Destroyed(destroyed)
+    {}
+
+    ~TBlockingLogBackend() override
+    {
+        Destroyed.store(true);
+    }
+
+    // Pause the write until the test allows it to finish.
+    void WriteData(const TLogRecord&) override
+    {
+        WriteStarted.Signal();
+        ResumeWrite.WaitI();
+    }
+
+    void ReopenLog() override
+    {}
+
+private:
+    // Notification that a write has reached the backend.
+    TManualEvent& WriteStarted;
+    // Permission to finish the paused write.
+    TManualEvent& ResumeWrite;
+    // Observation flag set when the backend is destroyed.
+    std::atomic<bool>& Destroyed;
+};
+
+// Wait for the reporter to complete at least 'count' iterations.
+// False is returned on timeout.
+bool WaitForReports(const std::atomic<ui64>& reports, ui64 count)
+{
+    const auto deadline = TInstant::Now() + TDuration::Seconds(5);
+    while (reports.load() < count) {
+        if (TInstant::Now() > deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
 }
 
 }   // namespace
@@ -360,7 +449,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
             workers.emplace_back(
                 [&]
                 {
-                    while (!start.load(std::memory_order_acquire)) {
+                    while (!start.load()) {
                         std::this_thread::yield();
                     }
                     for (ui32 j = 0; j != EventsPerProducer; ++j) {
@@ -368,7 +457,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
                     }
                 });
         }
-        start.store(true, std::memory_order_release);
+        start.store(true);
         AdvanceTime(TDuration::Seconds(2));
         for (auto& worker: workers) {
             worker.join();
@@ -384,6 +473,130 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
         UNIT_ASSERT_VALUES_EQUAL(
             1 + ProducerCount * EventsPerProducer,
             counter->Val());
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+Y_UNIT_TEST_SUITE(TCriticalEventsShutdownTest)
+{
+    // Check that reporting remains disabled after shutdown.
+    // Check that reporting from a logger destructor does not block shutdown.
+    SIMPLE_UNIT_FORKED_TEST(ShouldDropEventsAfterShutdown)
+    {
+        // Turn a hang into a failure within the test timeout.
+        alarm(10);
+
+        std::atomic<bool> reportCompleted = false;
+        TCriticalEventsReportingGuard criticalEventsTestGuard;
+
+        // Trigger a critical event from the logger destructor to detect
+        // cleanup under the reporting lock.
+        SetCriticalEventsLog(
+            TLog(MakeHolder<TReportingOnDestroyLogBackend>(&reportCompleted)));
+        NPrivate::ShutdownCriticalEventsReporting();
+        UNIT_ASSERT(reportCompleted.load());
+        NPrivate::ResetCriticalEventsReporting();
+
+        // Attempt to configure and use reporting after shutdown.
+        const auto sensor = GetCriticalEventForDynamicConfigError();
+        const auto root = MakeIntrusive<TDynamicCounters>();
+        SetCriticalEventsLog(TLog(MakeHolder<TReportingOnDestroyLogBackend>()));
+        SetCriticalEventsInitialPublishDelay(TDuration::Seconds(1));
+        ReportCriticalEvent(sensor, "after shutdown", false);
+        InitCriticalEventsCounter(root);
+        UpdateCriticalEventsCounters();
+
+        // Verify that reporting was not reenabled.
+        UNIT_ASSERT(!root->FindCounter(sensor));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Zero(),
+            GetCriticalEventsInitialPublishDelay());
+    }
+
+    // Check that a log write started before shutdown can finish after it.
+    // Check that the backend is destroyed only after the write finishes.
+    SIMPLE_UNIT_FORKED_TEST(ShouldFinishLogWriteAfterShutdown)
+    {
+        // Turn a hang into a failure within the test timeout.
+        alarm(10);
+
+        TManualEvent writeStarted;
+        TManualEvent resumeWrite;
+        std::atomic<bool> backendDestroyed = false;
+        TCriticalEventsReportingGuard criticalEventsTestGuard;
+
+        // Pause inside the backend while the reporter holds its logger copy.
+        SetCriticalEventsLog(TLog(
+            MakeHolder<TBlockingLogBackend>(
+                writeStarted,
+                resumeWrite,
+                backendDestroyed)));
+
+        std::thread reporter(
+            []
+            {
+                ReportCriticalEvent(
+                    GetCriticalEventForDynamicConfigError(),
+                    "unfinished write",
+                    false);
+            });
+
+        writeStarted.WaitI();
+
+        // Release reporting state while keeping the write unfinished.
+        NPrivate::ShutdownCriticalEventsReporting();
+        const bool destroyedDuringWrite = backendDestroyed.load();
+
+        // Finish the write and release the reporter's logger copy.
+        resumeWrite.Signal();
+        reporter.join();
+
+        // Check that the backend survived shutdown and was then released.
+        UNIT_ASSERT(!destroyedDuringWrite);
+        UNIT_ASSERT(backendDestroyed.load());
+    }
+
+    // Check that concurrent reporting and counter updates do not crash or hang
+    // at process exit.
+    SIMPLE_UNIT_FORKED_TEST(ShouldSurviveReportsDuringShutdown)
+    {
+        // Turn a hang into a failure within the test timeout.
+        alarm(10);
+
+        TCriticalEventsReportingGuard criticalEventsTestGuard;
+        SetCriticalEventsLog(TLog(MakeHolder<TReportingOnDestroyLogBackend>()));
+        InitCriticalEventsCounter(MakeIntrusive<TDynamicCounters>());
+
+        // Run the reporter concurrently with shutdown.
+        std::atomic<bool> stop = false;
+        std::atomic<ui64> reports = 0;
+        std::thread reporter(
+            [&]
+            {
+                const auto sensor = GetCriticalEventForDynamicConfigError();
+                while (!stop.load()) {
+                    ReportCriticalEvent(sensor, {}, false);
+                    UpdateCriticalEventsCounters();
+                    reports.fetch_add(1);
+                }
+            });
+
+        // Observe reporter progress before and after shutdown.
+        const bool reportedBeforeShutdown = WaitForReports(reports, 1000);
+
+        NPrivate::ShutdownCriticalEventsReporting();
+
+        const auto reportsAtShutdown = reports.load();
+        const bool reportedAfterShutdown =
+            WaitForReports(reports, reportsAtShutdown + 1000);
+
+        // Stop the reporter before the reporting guard resets state.
+        stop.store(true);
+        reporter.join();
+
+        UNIT_ASSERT(reportedBeforeShutdown);
+        UNIT_ASSERT(reportedAfterShutdown);
     }
 }
 
