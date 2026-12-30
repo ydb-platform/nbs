@@ -2545,6 +2545,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Nodes)
         UNIT_ASSERT_VALUES_EQUAL(2, response->Record.GetNodeRefs().size());
         UNIT_ASSERT_VALUES_EQUAL(0, response->Record.GetNextNodeId());
         UNIT_ASSERT_VALUES_EQUAL("", response->Record.GetNextCookie());
+
+        response = tablet.ReadNodeRefs(0, "", Max<ui32>());
+        UNIT_ASSERT_VALUES_EQUAL(5, response->Record.GetNodeRefs().size());
+        UNIT_ASSERT_VALUES_EQUAL(0, response->Record.GetNextNodeId());
+        UNIT_ASSERT_VALUES_EQUAL("", response->Record.GetNextCookie());
     }
 
     TABLET_TEST_4K_ONLY(ShouldHandleCommitIdOverflowUponRenameNode)
