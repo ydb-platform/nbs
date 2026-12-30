@@ -8,6 +8,7 @@ import subprocess
 import http.client
 import time
 import urllib.parse
+import zlib
 
 from pathlib import Path
 from typing import NamedTuple
@@ -31,6 +32,8 @@ _logger = logging.getLogger(__file__)
 _SNAPSHOT_STATUS_CREATING = 0
 _SNAPSHOT_STATUS_READY = 1
 _SNAPSHOT_STATUS_DELETING = 2
+
+_CHUNK_SIZE = 4 * 1024 * 1024
 
 
 def compute_checksum(file_path: str) -> str:
@@ -568,6 +571,53 @@ class _MigrationTestSetup:
             chunk_ids.update(self.list_s3_chunk_ids(s3))
 
         return sorted(chunk_id for chunk_id in chunk_ids if infix in chunk_id)
+
+    # The chunk gets other data with a matching checksum, so only the checksum
+    # of the whole snapshot shows the damage.
+    def corrupt_snapshot_chunk(self, port: int, snapshot_id: str, chunk_index: int):
+        [row] = self.select_from_ydb_with_retries(
+            port,
+            "SELECT chunk_id FROM `snapshot/chunk_map`"
+            f' WHERE snapshot_id = "{snapshot_id}" AND chunk_index = {chunk_index}',
+        )
+        chunk_id = row["chunk_id"]
+
+        data = b"a" * _CHUNK_SIZE
+        checksum = zlib.crc32(data)
+
+        s3 = self.src_s3 if port == self.ydb.mon_port else self.dst_s3
+        if s3 is None:
+            # The trailing select gives the query a result.
+            self.select_from_ydb(
+                port,
+                "UPDATE `snapshot/chunk_blobs` SET"
+                f' data = ListConcat(ListReplicate("a", {_CHUNK_SIZE})),'
+                f" checksum = {checksum}u,"
+                ' compression = ""u'
+                f' WHERE chunk_id = "{chunk_id}" AND referer = "";'
+                " SELECT 1;",
+            )
+            return
+
+        conn = http.client.HTTPConnection("localhost", s3.port)
+        conn.request(
+            "PUT",
+            f"/snapshot/snapshot/chunks/{urllib.parse.quote(chunk_id)}",
+            data,
+            {
+                # The S3 mock rejects requests to existing objects without it.
+                "Authorization": "AWS test",
+                "x-amz-meta-checksum": str(checksum),
+            },
+        )
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+
+        if response.status != http.client.OK:
+            raise RuntimeError(
+                f"S3 put failed with HTTP status {response.status}: {body[:1000]!r}",
+            )
 
     def check_snapshot_data_is_deleted(self, port: int, snapshot_id: str):
         assert self.get_snapshot_chunk_ids(port, snapshot_id) == []
@@ -1402,3 +1452,35 @@ def test_disk_manager_snapshot_database_migration_with_snapshots_deleted_during_
         for snapshot_id in deleted_snapshot_ids:
             setup.check_snapshot_is_collected_after_switch(snapshot_id)
         setup.check_snapshots_after_switch(checksums_by_snapshot_id, snapshot_size)
+
+
+@pytest.mark.parametrize("use_s3_as_dst", [False, True])
+def test_disk_manager_snapshot_migration_fails_on_corrupted_copy(use_s3_as_dst):
+    with _MigrationTestSetup(
+        use_s3_as_src=False,
+        use_s3_as_dst=use_s3_as_dst,
+        migrating_snapshots_inflight_limit=5,
+    ) as setup:
+        dst_port = setup.secondary_ydb.mon_port
+        snapshot_size = 16 * 1024 * 1024
+        snapshot_id = "snapshot"
+        corrupted_snapshot_id = "corrupted_snapshot"
+
+        checksum = setup.create_disk_with_snapshot("disk", snapshot_id, snapshot_size)
+        setup.create_disk_with_snapshot("corrupted_disk", corrupted_snapshot_id, snapshot_size)
+
+        # The copy is corrupted when nothing writes to it. The next migration
+        # of the snapshot finds the copy ready and compares the checksums.
+        setup.migrate_snapshot(corrupted_snapshot_id)
+        setup.corrupt_snapshot_chunk(dst_port, corrupted_snapshot_id, 0)
+
+        task_id = setup.schedule_snapshot_migration(snapshot_id)
+        corrupted_snapshot_task_id = setup.schedule_snapshot_migration(corrupted_snapshot_id)
+
+        assert setup.wait_for_task_to_end(task_id) == "finished"
+        assert setup.wait_for_task_to_end(corrupted_snapshot_task_id) == "cancelled"
+        error_message = setup.get_task(corrupted_snapshot_task_id)["error_message"]
+        assert f"checksum mismatch for snapshot {corrupted_snapshot_id}" in error_message
+
+        setup.switch_dataplane_to_new_db()
+        setup.check_snapshots_after_switch({snapshot_id: checksum}, snapshot_size)
