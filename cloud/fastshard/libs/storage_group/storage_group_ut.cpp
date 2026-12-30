@@ -580,7 +580,7 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldInitFromTheHeader)
     {
         TNonReplicatedFixture fx(false /* init */);
         fx[0].Reads.Response = PageResponse(0, NonReplicatedHeaderPage());
-        fx[0].Reads.Response.SetLastAckedLogSequenceNumber(7);
+        fx[0].Acquires.Response.MutableJournalState()->SetLastAckedLsn(7);
 
         const auto init = fx.Group->Init(Generation);
         ASSERT_EQ(S_OK, init.GetError().GetCode())
@@ -889,7 +889,7 @@ FIBER_TEST(QuorumGroupTest, ShouldNotRewriteExistingHeaderOnInit)
     TQuorumFixture fx(false /* init */);
     for (ui32 i = 0; i < DeviceCount; ++i) {
         fx[i].Reads.Response = PageResponse(0, HeaderPages()[i]);
-        fx[i].Reads.Response.SetLastAckedLogSequenceNumber(Lsn);
+        fx[i].Acquires.Response.MutableJournalState()->SetLastAckedLsn(Lsn);
     }
 
     const auto init = fx.Group->Init(Generation);
@@ -909,6 +909,16 @@ FIBER_TEST(QuorumGroupTest, ShouldFailInitOnErrors)
 
         auto error = fx.Group->Init(Generation).GetError();
         ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
+    }
+
+    // The device is acquired but not started, so it cannot be described.
+    {
+        TQuorumFixture fx(false /* init */);
+        *fx[2].DescribeDeviceResp.MutableError() =
+            MakeError(E_INVALID_STATE, "device is not started");
+
+        auto error = fx.Group->Init(Generation).GetError();
+        ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
     }
 
     // The header page cannot be read.
@@ -938,7 +948,7 @@ FIBER_TEST(QuorumGroupTest, ShouldFailInitOnErrors)
     {
         TQuorumFixture fx(false /* init */);
         auto response = PageResponse(0, HeaderPages()[0]);
-        response.SetLastAckedLogSequenceNumber(4);
+        fx[0].Acquires.Response.MutableJournalState()->SetLastAckedLsn(4);
         fx[0].Reads.ResponseQueue.push_back(response);
         *fx[0].ReadJournalTailResp.MutableError() =
             MakeError(E_ARGUMENT, "no journal");
@@ -1035,7 +1045,7 @@ FIBER_TEST(QuorumGroupTest, ShouldReplayTheJournalTailOnInit)
 {
     TQuorumFixture fx(false /* init */);
     auto response = PageResponse(0, HeaderPages()[0]);
-    response.SetLastAckedLogSequenceNumber(4);
+    fx[0].Acquires.Response.MutableJournalState()->SetLastAckedLsn(4);
     fx[0].Reads.ResponseQueue.push_back(response);
 
     for (ui64 lsn = 2; lsn <= 4; ++lsn) {
@@ -1085,7 +1095,7 @@ FIBER_TEST(QuorumGroupTest, ShouldFailIfReplayImpossible)
     {
         TQuorumFixture fx(false /* init */);
         auto response = PageResponse(0, headerPage);
-        response.SetLastAckedLogSequenceNumber(Lsn);
+        fx[0].Acquires.Response.MutableJournalState()->SetLastAckedLsn(Lsn);
         fx[0].Reads.ResponseQueue.push_back(response);
 
         auto error = fx.Group->Init(Generation).GetError();
@@ -1096,7 +1106,7 @@ FIBER_TEST(QuorumGroupTest, ShouldFailIfReplayImpossible)
     {
         TQuorumFixture fx(false /* init */);
         auto response = PageResponse(0, headerPage);
-        response.SetLastAckedLogSequenceNumber(4);
+        fx[0].Acquires.Response.MutableJournalState()->SetLastAckedLsn(4);
         fx[0].Reads.ResponseQueue.push_back(response);
         for (ui64 lsn = 2; lsn <= 4; ++lsn) {
             auto* record = fx[0].ReadJournalTailResp.AddRecords();

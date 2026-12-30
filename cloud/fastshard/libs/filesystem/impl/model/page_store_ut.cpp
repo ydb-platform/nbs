@@ -119,6 +119,26 @@ struct TTestStorageGroup: IStorageGroup
 
         return {};
     }
+
+    TResultOrError<EDeviceReplicationState> MigrateDevice(
+        const TString& sourceUUID,
+        TStorageDevice target) override
+    {
+        Y_UNUSED(sourceUUID, target);
+        return MakeError(E_NOT_IMPLEMENTED);
+    }
+
+    NProto::TError CompleteMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(E_NOT_IMPLEMENTED);
+    }
+
+    NProto::TError AbortMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(E_NOT_IMPLEMENTED);
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

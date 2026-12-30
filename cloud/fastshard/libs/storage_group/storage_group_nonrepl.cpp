@@ -47,7 +47,8 @@ public:
         State = std::make_shared<TGroupState>(
             std::move(config),
             std::move(timer),
-            std::move(devices));
+            std::move(devices),
+            NonReplicatedGroupMarker);
     }
 
     TResultOrError<ui64> Init(ui64 generation) override
@@ -156,20 +157,39 @@ public:
         return ShiftToClient(pageGroups);
     }
 
+    TResultOrError<EDeviceReplicationState> MigrateDevice(
+        const TString& sourceUUID,
+        TStorageDevice target) override
+    {
+        Y_UNUSED(sourceUUID, target);
+        return MakeError(E_NOT_IMPLEMENTED, "MigrateDevice is not implemented");
+    }
+
+    NProto::TError CompleteMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "CompleteMigration is not implemented");
+    }
+
+    NProto::TError AbortMigration(const TString& targetUUID) override
+    {
+        Y_UNUSED(targetUUID);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "AbortMigration is not implemented");
+    }
+
 private:
     TResultOrError<ui64> DoInit(TFastShardContext& ctx)
     {
-        auto error = AcquireDevice(ctx, *State);
+        auto error = InitDevices(ctx, *State);
         if (HasError(error)) {
             return error;
         }
 
         error = StartRenewSessionsLoop(State);
-        if (HasError(error)) {
-            return error;
-        }
-
-        error = ValidateDevices(ctx, *State, NonReplicatedGroupMarker);
         if (HasError(error)) {
             return error;
         }

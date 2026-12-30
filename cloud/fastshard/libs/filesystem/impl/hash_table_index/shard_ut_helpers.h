@@ -89,6 +89,12 @@ struct TInMemoryStorageGroup: IStorageGroup
         NCloud::NProto::TDeviceRequestHeaders headers,
         const TVector<TPageGroupRef>& pageGroupRefs,
         TVector<TPageGroup>* pageGroups) override;
+    TResultOrError<EDeviceReplicationState> MigrateDevice(
+        const TString& sourceUUID,
+        TStorageDevice target) override;
+    NCloud::NProto::TError CompleteMigration(
+        const TString& targetUUID) override;
+    NCloud::NProto::TError AbortMigration(const TString& targetUUID) override;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

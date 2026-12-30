@@ -146,6 +146,28 @@ NCloud::NProto::TError TInMemoryStorageGroup::ReadPages(
     return {};
 }
 
+TResultOrError<EDeviceReplicationState> TInMemoryStorageGroup::MigrateDevice(
+    const TString& sourceUUID,
+    TStorageDevice target)
+{
+    Y_UNUSED(sourceUUID, target);
+    return EDeviceReplicationState::Completed;
+}
+
+NCloud::NProto::TError TInMemoryStorageGroup::CompleteMigration(
+    const TString& targetUUID)
+{
+    Y_UNUSED(targetUUID);
+    return {};
+}
+
+NCloud::NProto::TError TInMemoryStorageGroup::AbortMigration(
+    const TString& targetUUID)
+{
+    Y_UNUSED(targetUUID);
+    return {};
+}
+
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////

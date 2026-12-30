@@ -37,6 +37,7 @@ private:
     const TStorageGroupConfig Config;
     const ITimerPtr Timer;
     silk::FiberSequencer Acked;
+    ui64 PageCount = 0;
 
 public:
     TDeviceProxy(
@@ -54,11 +55,21 @@ public:
         return DeviceUUID;
     }
 
-    NProto::TError Acquire(TFastShardContext& ctx, ui64 generation) override;
+    TResultOrError<NProto::TDeviceJournalState> Acquire(
+        TFastShardContext& ctx,
+        ui64 generation) override;
 
     NProto::TError Release(TFastShardContext& ctx, ui64 generation) override;
 
-    NProto::TError Init(TFastShardContext& ctx, ui32 groupType) override;
+    TResultOrError<NProto::TDeviceJournalState> Init(
+        TFastShardContext& ctx,
+        ui32 groupType,
+        ui64 generation) override;
+
+    ui64 GetPageCount() const override
+    {
+        return PageCount;
+    }
 
     ui64 GetLastAckedLsn() const override
     {
@@ -85,14 +96,46 @@ public:
         ui64 lsn) override;
 
 private:
+    NProto::TError ValidateHeader(
+        TFastShardContext& ctx,
+        ui32 groupType);
+
     NProto::TError WriteHeader(TFastShardContext& ctx, ui32 groupType);
+
+    NProto::TError Describe(TFastShardContext& ctx);
 
     NProto::TError MakeProxyError(
         const NProto::TError& error,
         TStringBuf what) const;
 };
 
-NProto::TError TDeviceProxy::Init(TFastShardContext& ctx, ui32 groupType)
+TResultOrError<NProto::TDeviceJournalState> TDeviceProxy::Init(
+    TFastShardContext& ctx,
+    ui32 groupType,
+    ui64 generation)
+{
+    auto journal = Acquire(ctx, generation);
+    if (HasError(journal)) {
+        return journal;
+    }
+
+    auto error = ValidateHeader(ctx, groupType);
+    if (HasError(error)) {
+        return error;
+    }
+
+    error = Describe(ctx);
+    if (HasError(error)) {
+        return error;
+    }
+
+    Acked.advance(journal.GetResult().GetLastAckedLsn());
+    return journal;
+}
+
+NProto::TError TDeviceProxy::ValidateHeader(
+    TFastShardContext& ctx,
+    ui32 groupType)
 {
     NProto::TReadPagesRequest request;
     FillHeaders(Config, request.MutableHeaders());
@@ -127,26 +170,77 @@ NProto::TError TDeviceProxy::Init(TFastShardContext& ctx, ui32 groupType)
     }
 
     if (IsAllZeroes(content.data(), content.size())) {
-        return WriteHeader(ctx, groupType);
+        error = WriteHeader(ctx, groupType);
+    } else {
+        TStorageGroupHeader header;
+        std::memcpy(&header, content.data(), sizeof(header));
+
+        TStorageGroupHeader expected = {
+            .MagicNumber = TStorageGroupHeader::Magic,
+            .Version = TStorageGroupHeader::CurrentVersion,
+            .GroupType = groupType,
+            .PageSize = Config.PageSize,
+            .DeviceUUIDHash = HashDeviceUUID(DeviceUUID),
+        };
+
+        if (header != expected) {
+            auto mismatch = MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "bad device header: " << header
+                    << ", expected: " << expected);
+            error = MakeProxyError(mismatch, "header check");
+        }
     }
 
+    return error;
+}
+
+NProto::TError TDeviceProxy::WriteHeader(
+    TFastShardContext& ctx,
+    ui32 groupType)
+{
     TStorageGroupHeader header;
-    std::memcpy(&header, content.data(), sizeof(header));
+    header.GroupType = groupType;
+    header.PageSize = Config.PageSize;
+    header.DeviceUUIDHash = HashDeviceUUID(DeviceUUID);
 
-    if (header.MagicNumber != TStorageGroupHeader::Magic ||
-        header.Version != TStorageGroupHeader::CurrentVersion ||
-        header.GroupType != groupType ||
-        header.PageSize != Config.PageSize ||
-        header.DeviceUUIDHash != HashDeviceUUID(DeviceUUID))
-    {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder()
-                << DeviceUUID << " header mismatch: " << header
-                << ", expected page size " << Config.PageSize);
+    NProto::TWriteLogRecordRequest request;
+    FillHeaders(Config, request.MutableHeaders());
+    request.SetLogSequenceNumber(1);
+
+    auto* pg = request.AddPageGroups();
+    pg->SetFirstPageNo(0);
+
+    auto& content = *pg->AddContent();
+    content.resize(Config.PageSize, '\0');
+    std::memcpy(content.begin(), &header, sizeof(header));
+
+    SILK_INFO("sg init: writing header to %s", DeviceUUID.c_str());
+
+    return Write(ctx, request);
+}
+
+NProto::TError TDeviceProxy::Describe(TFastShardContext& ctx)
+{
+    NProto::TDescribeDeviceRequest describe;
+    FillHeaders(Config, describe.MutableHeaders());
+    describe.SetDeviceUUID(DeviceUUID);
+
+    auto described = CallWithRetries(
+        ctx,
+        Config.RetryPolicy,
+        *Timer,
+        [&]
+        {
+            return StorageNode->DescribeDevice(ctx, describe);
+        });
+
+    if (HasError(described)) {
+        return MakeProxyError(described.GetError(), "describe");
     }
 
-    Acked.advance(response.GetLastAckedLogSequenceNumber());
+    PageCount = described.GetDevice().GetDataSize() / Config.PageSize;
     return {};
 }
 
@@ -259,7 +353,7 @@ NProto::TError TDeviceProxy::AdvanceLsnLowWatermark(
     return {};
 }
 
-NProto::TError TDeviceProxy::Acquire(
+TResultOrError<NProto::TDeviceJournalState> TDeviceProxy::Acquire(
     TFastShardContext& ctx,
     ui64 generation)
 {
@@ -282,7 +376,7 @@ NProto::TError TDeviceProxy::Acquire(
         return MakeProxyError(response.GetError(), "acquire");
     }
 
-    return {};
+    return response.GetJournalState();
 }
 
 NProto::TError TDeviceProxy::Release(
@@ -309,31 +403,6 @@ NProto::TError TDeviceProxy::Release(
     }
 
     return {};
-}
-
-NProto::TError TDeviceProxy::WriteHeader(
-    TFastShardContext& ctx,
-    ui32 groupType)
-{
-    TStorageGroupHeader header;
-    header.GroupType = groupType;
-    header.PageSize = Config.PageSize;
-    header.DeviceUUIDHash = HashDeviceUUID(DeviceUUID);
-
-    NProto::TWriteLogRecordRequest request;
-    FillHeaders(Config, request.MutableHeaders());
-    request.SetLogSequenceNumber(1);
-
-    auto* pg = request.AddPageGroups();
-    pg->SetFirstPageNo(0);
-
-    auto& content = *pg->AddContent();
-    content.resize(Config.PageSize, '\0');
-    std::memcpy(content.begin(), &header, sizeof(header));
-
-    SILK_INFO("sg init: writing header to %s", DeviceUUID.c_str());
-
-    return Write(ctx, request);
 }
 
 NProto::TError TDeviceProxy::MakeProxyError(
