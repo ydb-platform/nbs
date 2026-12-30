@@ -389,19 +389,6 @@ void TIndexTabletActor::StartSyncShardSessions(
     TVector<TString> shardIds,
     TRequestInfoPtr requestInfo)
 {
-    if (SyncSessionsInProgress) {
-        // The syncs don't overlap. A periodic one is skipped: the timer is
-        // set again when the running sync completes.
-        if (requestInfo->Sender != SelfId()) {
-            using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
-            auto response = std::make_unique<TResponse>(MakeError(
-                E_TRY_AGAIN,
-                "sync of the shard sessions is in progress"));
-            NCloud::Reply(ctx, *requestInfo, std::move(response));
-        }
-        return;
-    }
-
     SyncSessionsInProgress = true;
 
     auto actor = std::make_unique<TSyncShardSessionsActor>(
@@ -416,11 +403,11 @@ void TIndexTabletActor::StartSyncShardSessions(
     WorkerActors.insert(actorId);
 }
 
-void TIndexTabletActor::RequestSyncSessions(const TActorContext& ctx)
+void TIndexTabletActor::StartSyncSessions(const TActorContext& ctx)
 {
     if (SyncSessionsInProgress) {
-        // The running sync might have already processed some shards, so one
-        // more is started when it completes.
+        // The running sync might have already processed some shards, so the
+        // new one is postponed until it completes.
         SyncSessionsPostponed = true;
         return;
     }

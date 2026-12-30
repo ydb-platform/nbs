@@ -267,11 +267,27 @@ public:
     // see LazyShardSessionsEnabled
     //
 
-    // The shards may learn about the request from the sync of the shard
-    // sessions, after the client gets the response: it doesn't change what a
-    // shard decides by - the latest seqno of the session and the latest one
-    // which writes (TSubSessions::ReadyToDestroy) - or the mode of a
-    // subsession. CreateSession changes nothing else which a shard needs.
+    // CreateSession can be synced lazily if it leaves the parameters of the
+    // session as they are. The request changes them if it brings
+    // * a new MaxSeqNo, the latest seqno: e.g. a VM is being migrated, its
+    //   source has seqno 5, and the target connects with seqno 6;
+    // * a new MaxRwSeqNo, the latest seqno which writes: e.g. the target,
+    //   which has connected as read-only, switches to read-write;
+    // * another mode of a subsession: e.g. the one with seqno 5 connects
+    //   again as read-only.
+    //
+    // A tablet decides by the parameters how to modify the session later:
+    // e.g. DestroySession of a subsession destroys the whole session with
+    // its handles if the subsession has both MaxSeqNo and MaxRwSeqNo, see
+    // TSubSessions::ReadyToDestroy. A shard which doesn't know seqno 6 would
+    // do it when the source disconnects. So a request which changes the
+    // parameters goes to all the shards before the client gets the response.
+    //
+    // A request which doesn't change them changes none of these decisions:
+    // e.g. a client connects again with the same seqno and mode after a
+    // restart of vhost or of the tablet. A shard which has the session can
+    // ignore such a request, and a shard which doesn't have the session yet
+    // gets it from the sync of the shard sessions.
     bool CanBeSyncedLazily(
         const NProto::TCreateSessionInternalRequest& request) const;
 

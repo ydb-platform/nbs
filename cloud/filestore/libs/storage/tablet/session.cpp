@@ -10,19 +10,19 @@ bool TSession::CanBeSyncedLazily(
     const ui64 seqNo = request.GetMountSeqNumber();
     const bool readOnly = request.GetReadOnly();
 
-    // a new latest seqno, e.g. a VM is being migrated
+    // a new MaxSeqNo
     if (seqNo > GetMaxSeqNo()) {
         return false;
     }
 
-    // the subsession starts to write
+    // a new MaxRwSeqNo
     if (!readOnly && seqNo > GetMaxRwSeqNo()) {
         return false;
     }
 
-    // Any other change of the mode of the subsession. If there is no such
-    // subsession, the client connects again, e.g. after a tablet restart:
-    // nothing changes.
+    // Another mode of the subsession. If there is no subsession with this
+    // seqno, the client connects again, e.g. after a tablet restart: the
+    // parameters don't change.
     const auto subSession = SubSessions.GetSubSessionBySeqNo(seqNo);
     return !subSession || subSession->ReadOnly == readOnly;
 }

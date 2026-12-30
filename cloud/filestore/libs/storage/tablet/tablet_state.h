@@ -990,7 +990,6 @@ public:
         const NActors::TActorId& owner,
         const NProto::TSessionOptions& sessionOptions);
 
-    // the session which CreateOrRecoverSession would recover, if any
     TSession* FindSessionToRecover(
         const NProto::TCreateSessionInternalRequest& request) const;
 

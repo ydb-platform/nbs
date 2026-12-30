@@ -375,7 +375,7 @@ private:
         const NActors::TActorContext& ctx,
         TVector<TString> shardIds,
         TRequestInfoPtr requestInfo);
-    void RequestSyncSessions(const NActors::TActorContext& ctx);
+    void StartSyncSessions(const NActors::TActorContext& ctx);
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     // Destroys the sessions via DestroySessionInternal.
     template <typename TResponse>
