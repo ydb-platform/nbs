@@ -32,6 +32,7 @@
 #include <library/cpp/testing/unittest/tests_data.h>
 
 #include <util/generic/scope.h>
+#include <util/generic/size_literals.h>
 #include <util/system/mutex.h>
 
 #include <poll.h>
@@ -1374,10 +1375,79 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
             fixture.Service->GetError().GetCode());
     }
 
+    Y_UNIT_TEST(ZeroDisablesEachOutgoingInflightLimitIndependently)
+    {
+        if (!HasIoUring(ut_context)) {
+            return;
+        }
+
+        for (const auto& [requests, bytes]:
+             {std::pair{0, 0_B}, std::pair{1, 0_B}, std::pair{0, 4_KB}})
+        {
+            TFixture server;
+            auto done =
+                NThreading::NewPromise<NProto::TWriteBlocksLocalResponse>();
+            server.DataService->WriteBlocksLocalHandler = [done]   //
+                (std::shared_ptr<NProto::TWriteBlocksLocalRequest> request)
+            {
+                if (!request->GetStartIndex()) {
+                    return done.GetFuture();
+                }
+                return NThreading::MakeFuture<
+                    NProto::TWriteBlocksLocalResponse>();
+            };
+            server.Start();
+
+            TFixture client;
+            auto config = MakeConfig();
+            config.SetCellId("cell-1");
+            auto& peer = *config.MutableCells(0);
+            peer.SetCellId("cell-2");
+            peer.SetIcV2Port(server.Service->GetAddress().GetPort());
+            config.MutableIcV2()->SetMaxOutgoingInflightRequests(requests);
+            config.MutableIcV2()->SetMaxOutgoingInflightBytes(bytes);
+            client.Start(std::move(config));
+
+            auto handler = std::make_shared<TDataConnectionHandler>();
+            auto [endpoint, error] = client.Service->CreateDataEndpoint(
+                "cell-2",
+                "127.0.0.1",
+                handler);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT(
+                handler->Connected.GetFuture().Wait(TDuration::Seconds(5)));
+
+            auto write = [&](ui64 index)
+            {
+                auto request = std::make_shared<NProto::TWriteBlocksRequest>();
+                request->SetDiskId("disk");
+                request->SetStartIndex(index);
+                request->SetBlockSize(4_KB);
+                request->MutableBlocks()->AddBuffers(TString(4_KB, 'w'));
+                request->MutableHeaders()->SetRequestTimeout(5000);
+                return endpoint->WriteBlocks(
+                    MakeIntrusive<TCallContext>(),
+                    std::move(request));
+            };
+            auto first = write(0);
+            auto second = write(1);
+            const auto counters = GetCellCounters(client.Counters, "cell-2");
+            const auto postponed =
+                counters->GetCounter("OutgoingPostponedRequests", true)->Val();
+            done.SetValue({});
+
+            UNIT_ASSERT_VALUES_EQUAL(requests || bytes ? 1 : 0, postponed);
+            UNIT_ASSERT(first.Wait(TDuration::Seconds(5)));
+            UNIT_ASSERT(second.Wait(TDuration::Seconds(5)));
+            UNIT_ASSERT(!HasError(first.GetValue()));
+            UNIT_ASSERT(!HasError(second.GetValue()));
+        }
+    }
+
     Y_UNIT_TEST(RejectsInvalidConfigurationBeforeEngineCreation)
     {
         TFixture fixture;
-        for (size_t variant = 0; variant < 14; ++variant) {
+        for (size_t variant = 0; variant < 12; ++variant) {
             auto config = MakeConfig();
             auto& icv2 = *config.MutableIcV2();
             switch (variant) {
@@ -1409,18 +1479,12 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                     icv2.SetMaxOutgoingConnections(0);
                     break;
                 case 9:
-                    icv2.SetMaxOutgoingInflightRequests(0);
-                    break;
-                case 10:
-                    icv2.SetMaxOutgoingInflightBytes(0);
-                    break;
-                case 11:
                     icv2.SetMaxIncomingInflightRequests(0);
                     break;
-                case 12:
+                case 10:
                     icv2.SetMaxIncomingInflightBytes(0);
                     break;
-                case 13:
+                case 11:
                     icv2.SetMaxTotalOutputQueueBytes(0);
                     break;
             }

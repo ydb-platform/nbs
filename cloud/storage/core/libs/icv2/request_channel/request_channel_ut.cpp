@@ -967,21 +967,16 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
     Y_UNIT_TEST(ClosedChannelRejectsUnsentRequests)
     {
         auto queue = std::make_shared<TManualTaskQueue>();
-        auto config = Config;
-        config.MaxPendingRequests = 1;
         TFixture fixture(
             [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-            config,
+            Config,
             queue);
         UNIT_ASSERT(fixture.Channel->Activate());
 
         auto pending = fixture.Request();
         UNIT_ASSERT_VALUES_EQUAL(
-            WaitResponse(fixture.Request()).GetError().GetCode(),
-            E_REJECTED);
-        UNIT_ASSERT_VALUES_EQUAL(
-            fixture.Transport->Connection->TakeSent().size(),
-            1);
+            1,
+            fixture.Transport->Connection->TakeSent().size());
 
         fixture.Channel->Close({});
         UNIT_ASSERT(!pending.HasValue());
@@ -998,36 +993,6 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             WaitResponse(fixture.Request()).GetError().GetCode());
-    }
-
-    Y_UNIT_TEST(RequestAdmissionLimitIsSharedAcrossEventTypes)
-    {
-        auto config = MultiConfig;
-        config.MaxPendingRequests = 1;
-        TFixture fixture(
-            [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-            config);
-        fixture.Channel->Activate();
-        auto first = fixture.Request();
-        auto rejected = fixture.Channel->Request(
-            MakePayload<TOtherRequest>("other"),
-            TDuration::Seconds(5));
-        UNIT_ASSERT_VALUES_EQUAL(
-            WaitResponse(rejected).GetError().GetCode(),
-            E_REJECTED);
-        auto sent = fixture.Transport->Connection->TakeSent();
-        UNIT_ASSERT_VALUES_EQUAL(sent.size(), 1);
-        fixture.Transport->Connection->Receive(
-            MakeResponse(sent[0]->Cookie, "ping"));
-        UNIT_ASSERT_VALUES_EQUAL(GetPayload(first), "ping");
-        auto second = fixture.Channel->Request(
-            MakePayload<TOtherRequest>("other"),
-            TDuration::Seconds(5));
-        sent = fixture.Transport->Connection->TakeSent();
-        UNIT_ASSERT_VALUES_EQUAL(sent.size(), 1);
-        fixture.Transport->Connection->Receive(
-            MakeResponse<TOtherResponse>(sent[0]->Cookie, "other"));
-        UNIT_ASSERT_VALUES_EQUAL(GetPayload<TOtherResponse>(second), "other");
     }
 
     Y_UNIT_TEST(SchedulerCanCloseChannelBeforeSend)
@@ -1076,11 +1041,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
     Y_UNIT_TEST(ReusesTimerAcrossSequentialRequests)
     {
         for (auto sendResult: {ESendResult::Accepted, ESendResult::QueueFull}) {
-            auto config = Config;
-            config.MaxPendingRequests = 1;
-            TFixture fixture(
-                [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-                config);
+            TFixture fixture;
             UNIT_ASSERT(fixture.Channel->Activate());
 
             fixture.Transport->Connection->SendResult = sendResult;
@@ -1183,40 +1144,6 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
             WaitResponse(longRequest).GetError().GetCode(),
             E_TIMEOUT);
         UNIT_ASSERT_VALUES_EQUAL(fixture.Scheduler->Tasks.load(), 0);
-    }
-
-    Y_UNIT_TEST(RequestLimitIncludesQueuedCompletionsAndRecovers)
-    {
-        auto queue = std::make_shared<TManualTaskQueue>();
-        auto config = Config;
-        config.MaxPendingRequests = 1;
-        TFixture fixture(
-            [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-            config,
-            queue);
-        fixture.Channel->Activate();
-        auto first = fixture.Request();
-        auto sent = fixture.Transport->Connection->TakeSent();
-        fixture.Transport->Connection->Receive(
-            MakeResponse(sent[0]->Cookie, "reply"));
-        UNIT_ASSERT(!first.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(
-            WaitResponse(fixture.Request()).GetError().GetCode(),
-            E_REJECTED);
-        UNIT_ASSERT(fixture.Transport->Connection->TakeSent().empty());
-        queue->RunAll();
-        UNIT_ASSERT_VALUES_EQUAL(GetPayload(first), "reply");
-        auto second = fixture.Request();
-        UNIT_ASSERT_VALUES_EQUAL(
-            fixture.Transport->Connection->TakeSent().size(),
-            1);
-        fixture.Channel->Close({});
-        UNIT_ASSERT(!fixture.Channel->WhenClosed().HasValue());
-        queue->RunAll();
-        UNIT_ASSERT_VALUES_EQUAL(
-            WaitResponse(second).GetError().GetCode(),
-            E_REJECTED);
-        UNIT_ASSERT(fixture.Channel->WhenClosed().Wait(TDuration::Seconds(5)));
     }
 
     Y_UNIT_TEST(CloseCompletesIndependentRequestsOnSeparateWorkers)
@@ -1372,13 +1299,11 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         auto transport = std::make_shared<TTestTransport>();
         auto scheduler = std::make_shared<TCountingScheduler>();
         auto completions = std::make_shared<TManualTaskQueue>();
-        auto config = Config;
-        config.MaxPendingRequests = 1;
         auto [channel, error] = CreateRequestChannel(
             transport,
             CreateTestSocket(),
             {},
-            config,
+            Config,
             std::make_shared<TAdvancingTimer>(timeout),
             scheduler,
             completions,
@@ -1886,14 +1811,12 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         }
     }
 
-    Y_UNIT_TEST(ContinuationCanStartNextRequestAtAdmissionLimit)
+    Y_UNIT_TEST(ContinuationCanStartNextRequest)
     {
         auto queue = std::make_shared<TManualTaskQueue>();
-        auto config = Config;
-        config.MaxPendingRequests = 1;
         TFixture fixture(
             [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-            config,
+            Config,
             queue);
         fixture.Channel->Activate();
         auto first = fixture.Request("first");
@@ -1903,9 +1826,6 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         auto sent = fixture.Transport->Connection->TakeSent();
         fixture.Transport->Connection->Receive(
             MakeResponse(sent.at(0)->Cookie, "first"));
-        UNIT_ASSERT_VALUES_EQUAL(
-            WaitResponse(fixture.Request()).GetError().GetCode(),
-            E_REJECTED);
         queue->RunAll();
         sent = fixture.Transport->Connection->TakeSent();
         UNIT_ASSERT_VALUES_EQUAL(sent.size(), 1);
@@ -1916,7 +1836,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         UNIT_ASSERT_VALUES_EQUAL(GetPayload(second), "second");
     }
 
-    Y_UNIT_TEST(ConcurrentRequestsReuseAdmissionSlotsAfterCompletion)
+    Y_UNIT_TEST(ConcurrentRequestsCompleteOnWorkerPool)
     {
         constexpr ui32 WorkerCount = 4;
         auto completions = CreateThreadPool("ICV2TestResult", WorkerCount);
@@ -1925,11 +1845,9 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
         {
             completions->Stop();
         };
-        auto config = Config;
-        config.MaxPendingRequests = WorkerCount;
         TFixture fixture(
             [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-            config,
+            Config,
             completions);
         fixture.Channel->Activate();
         fixture.Transport->Connection->OnSend =
@@ -2287,11 +2205,7 @@ Y_UNIT_TEST_SUITE(TIcV2RequestChannelTest)
     {
         for (auto sendResult: {ESendResult::QueueFull, ESendResult::NotActive})
         {
-            auto config = Config;
-            config.MaxPendingRequests = 1;
-            TFixture fixture(
-                [](IIncomingRequestPtr request) { Y_UNUSED(request); },
-                config);
+            TFixture fixture;
             UNIT_ASSERT(fixture.Channel->Activate());
             fixture.Transport->Connection->SendResult = sendResult;
             auto rejected = WaitResponse(fixture.Request());

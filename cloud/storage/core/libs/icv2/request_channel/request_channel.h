@@ -25,8 +25,6 @@ struct TRequestChannelConfig
     // At least one pair; each event type must be nonzero and occur only once.
     TVector<TRequestEventTypes> EventTypes;
     bool SendPings = false;
-    // Maximum requests awaiting result delivery.
-    ui32 MaxPendingRequests = 1024;
 };
 
 using TResponseResult = TResultOrError<std::unique_ptr<NActors::IEventHandle>>;

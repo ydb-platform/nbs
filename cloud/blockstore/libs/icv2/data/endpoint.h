@@ -10,9 +10,11 @@ namespace NCloud::NBlockStore::NIcV2 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Use for reads, writes and zeroes. Set a positive Headers.RequestTimeout
-// in milliseconds. Reuse write buffers after the call returns. For
-// ReadBlocksLocal, keep buffers valid until the result is ready or close
+// Reads and writes share the endpoint's byte budget. Requests wait in FIFO
+// order for capacity. A request larger than the budget fails with E_REJECTED.
+// Set a positive Headers.RequestTimeout in milliseconds for the channel.
+// Reuse write buffers after the call returns. For ReadBlocksLocal,
+// keep buffers valid until the result is ready or close
 // their Sglist before reuse. Call Stop() outside callbacks. Keep callbacks
 // non-throwing. Requests already sent may still run after timeout or shutdown.
 struct IDataEndpoint: public IBlockStore

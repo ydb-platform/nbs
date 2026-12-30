@@ -1,6 +1,6 @@
 #include "endpoint.h"
 
-#include "request_tracker.h"
+#include "request_queue.h"
 
 #include <cloud/blockstore/libs/common/iovector.h>
 #include <cloud/blockstore/libs/service/context.h>
@@ -203,19 +203,20 @@ TResponse DecodeResponse(const TRequest& request, const TDataResponse& reply)
 
 class TDataEndpoint final: public TBlockStoreImpl<TDataEndpoint, IDataEndpoint>
 {
-    const IDataRequestSenderPtr Sender;
     const TDataPlaneCounters Counters;
-    const std::shared_ptr<TRequestTracker> Tracker;
-    NThreading::TPromise<void> Closed = NThreading::NewPromise<void>();
+    const std::shared_ptr<TRequestQueue> Queue;
 
 public:
     TDataEndpoint(
         IDataRequestSenderPtr sender,
         TDataConfig config,
         TDataPlaneCounters counters)
-        : Sender(std::move(sender))
-        , Counters(std::move(counters))
-        , Tracker(std::make_shared<TRequestTracker>(config, Counters.Tracker))
+        : Counters(std::move(counters))
+        , Queue(
+              std::make_shared<TRequestQueue>(
+                  std::move(sender),
+                  config,
+                  Counters.Tracker))
     {}
 
     ~TDataEndpoint() override
@@ -223,29 +224,19 @@ public:
         RequestStop();
     }
 
+    // IDataEndpoint implementation
     void Start() override
     {}
 
     NThreading::TFuture<void> RequestStop() override
     {
-        auto closed = Closed;
-        const auto tracker = Tracker;
-        const auto sender = Sender;
-        const auto requestsClosed = tracker->RequestStop();
-        const auto senderClosed = sender->Close();
-        NThreading::WaitAll(requestsClosed, senderClosed)
-            .Subscribe(
-                [closed](const NThreading::TFuture<void>& completed) mutable
-                {
-                    Y_UNUSED(completed);
-                    closed.TrySetValue();
-                });
-        return closed.GetFuture();
+        const auto keepAlive = Queue;
+        return keepAlive->RequestStop();
     }
 
     NThreading::TFuture<void> WhenClosed() const override
     {
-        return Closed.GetFuture();
+        return Queue->WhenClosed();
     }
 
     void Stop() override
@@ -269,7 +260,6 @@ public:
         return ExecuteDataRequest<NProto::TReadBlocksResponse>(
             std::move(context),
             std::move(request),
-            0,
             bytes,
             Counters.Read);
     }
@@ -283,7 +273,6 @@ public:
         return ExecuteDataRequest<NProto::TReadBlocksLocalResponse>(
             std::move(context),
             std::move(request),
-            0,
             bytes,
             Counters.Read);
     }
@@ -307,7 +296,6 @@ public:
             std::move(context),
             std::move(request),
             bytes,
-            bytes,
             Counters.Write);
     }
 
@@ -330,7 +318,6 @@ public:
             std::move(context),
             std::move(request),
             bytes,
-            bytes,
             Counters.Write);
     }
 
@@ -341,7 +328,6 @@ public:
         return ExecuteDataRequest<NProto::TZeroBlocksResponse>(
             std::move(context),
             std::move(request),
-            0,
             0,
             Counters.Zero);
     }
@@ -360,60 +346,43 @@ public:
     }
 
 private:
-    // Reads carry no payload but return data: admittedBytes are reserved,
-    // dataBytes are reported.
     template <typename TResponse, typename TRequest>
     NThreading::TFuture<TResponse> ExecuteDataRequest(
         TCallContextPtr context,
         std::shared_ptr<TRequest> request,
-        ui64 admittedBytes,
-        ui64 dataBytes,
+        ui64 bytes,
         TRequestCountersPtr requestCounters)
     {
         Y_DEBUG_ABORT_UNLESS(request && context);
 
         ++*requestCounters->Requests;
+        const auto queue = Queue;
+        if (auto error = queue->CheckRequest(bytes); HasError(error)) {
+            return Fail<TResponse>(*requestCounters, error);
+        }
 
-        auto [reservation, error] = Tracker->Acquire(admittedBytes);
+        // The caller may reuse write buffers as soon as this call returns.
+        auto [event, error] = CreateRequest(*request);
         if (HasError(error)) {
             return Fail<TResponse>(*requestCounters, error);
         }
-        auto [event, preparationError] = CreateRequest(*request);
-        if (HasError(preparationError)) {
-            return Fail<TResponse>(*requestCounters, preparationError);
-        }
+
         const auto timeout =
             TDuration::MilliSeconds(request->GetHeaders().GetRequestTimeout());
-        return Sender->Request(std::move(event), timeout)
-            .Apply(
-                [reservation = std::move(reservation),
-                 request = std::move(request),
-                 context = std::move(context),
-                 counters = std::move(requestCounters),
-                 dataBytes]   //
-                (TDataResponseFuture future) mutable
-                {
-                    auto response = SafeExecute<TResponse>(
-                        [&]() -> TResponse
-                        {
-                            auto result = future.ExtractValue();
-                            if (HasError(result.GetError())) {
-                                return TErrorResponse(result.GetError());
-                            }
-                            auto response = DecodeResponse<TResponse>(
-                                *request,
-                                result.GetResult());
-                            ProcessThrottleTime(context, response);
-                            return response;
-                        });
-                    if (HasError(response.GetError())) {
-                        CountError(*counters, response.GetError());
-                    } else {
-                        CountBytes(*counters, dataBytes);
-                    }
-                    reservation.reset();
-                    return response;
-                });
+        return queue->Submit<TResponse>(
+            {
+                .Bytes = bytes,
+                .Event = std::move(event),
+                .Timeout = timeout,
+                .Counters = std::move(requestCounters),
+            },
+            [request = std::move(request), context = std::move(context)]   //
+            (const TDataResponse& reply)
+            {
+                auto response = DecodeResponse<TResponse>(*request, reply);
+                ProcessThrottleTime(context, response);
+                return response;
+            });
     }
 };
 
