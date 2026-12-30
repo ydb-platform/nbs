@@ -189,9 +189,9 @@ private:
     bool EnqueueBlobIndexOpIfNeededScheduled = false;
 
     // TSyncShardSessionsActor is running
-    bool SyncSessionsInProgress = false;
+    bool SyncShardSessionsInProgress = false;
     // a sync was requested meanwhile: it starts when the running one completes
-    bool SyncSessionsPostponed = false;
+    bool SyncShardSessionsPostponed = false;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 

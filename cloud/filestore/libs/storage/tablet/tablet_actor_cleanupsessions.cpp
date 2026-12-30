@@ -430,7 +430,7 @@ void TIndexTabletActor::HandleSyncSessions(
         return;
     }
 
-    if (SyncSessionsInProgress) {
+    if (SyncShardSessionsInProgress) {
         // The syncs don't overlap. A periodic one is skipped: the timer is
         // set again when the running sync completes.
         using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
@@ -491,13 +491,13 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         msg->ShardSessionsInfos.size());
 
     WorkerActors.erase(ev->Sender);
-    SyncSessionsInProgress = false;
+    SyncShardSessionsInProgress = false;
 
     // the next periodic sync
     ScheduleSyncSessions(ctx);
 
-    if (SyncSessionsPostponed) {
-        SyncSessionsPostponed = false;
+    if (SyncShardSessionsPostponed) {
+        SyncShardSessionsPostponed = false;
         StartSyncShardSessions(ctx);
     }
 }

@@ -388,14 +388,14 @@ void TIndexTabletActor::StartSyncShardSessions(
     const TActorContext& ctx,
     TRequestInfoPtr requestInfo)
 {
-    if (SyncSessionsInProgress) {
+    if (SyncShardSessionsInProgress) {
         // The running sync might have already processed some shards, so the
         // new one is postponed until it completes.
-        SyncSessionsPostponed = true;
+        SyncShardSessionsPostponed = true;
         return;
     }
 
-    SyncSessionsInProgress = true;
+    SyncShardSessionsInProgress = true;
 
     if (!requestInfo) {
         // the tablet starts the sync itself: nobody waits for the response
