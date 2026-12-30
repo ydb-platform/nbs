@@ -39,8 +39,8 @@ everything else that needs the real silk runtime.
  * `--timing` - print connect and round trip times (in ms) to stderr. The
    connection is opened lazily inside the call, so the round trip excludes
    the connect time
- * `--acquire` - every command with a device: not `AcquireDevices`,
-   `ReleaseDevices` or `ListDevices`;
+ * `--acquire` - every command with a device: not `AcquireDevice`,
+   `ReleaseDevice` or `ListDevices`;
    acquire the device of the request (with the same headers and generation
    0) before sending it and release it afterwards. If the acquire fails the
    request is not sent; the release is attempted even when the request
@@ -56,16 +56,17 @@ The exit code is 0 when the response carries no error and 1 otherwise. Outside
 
 ## Commands
 
-### AcquireDevices
+### AcquireDevice
 
- * `--device-uuid` - device to acquire; **mandatory**, may be repeated
+ * `--device-uuid` - device to acquire; **mandatory**
  * `--generation` - writer generation; defaults to 0
 
-Prints `OK`.
+Prints `OK`, then `MaxSeenLsn`, `LsnLowWatermark` and `LastAckedLsn` of the
+device journal.
 
-### ReleaseDevices
+### ReleaseDevice
 
- * `--device-uuid` - device to release; **mandatory**, may be repeated
+ * `--device-uuid` - device to release; **mandatory**
 
 Prints `OK`.
 
@@ -138,9 +139,8 @@ Reads the page data from input and writes it past the journal; prints `OK`.
 
  * `--device-uuid` - device to describe; **mandatory**
 
-Prints `DataPageCount` - the number of pages that hold user data, without the
-journal parts - and `JournalPageCount` - the number of pages that the
-journal takes - then `MaxSeenLsn`, `LsnLowWatermark` and `LastAckedLsn`.
+Prints the `DeviceUUID`, the `BlockSize` and the `LogMetaSize`, `LogDataSize`
+and `DataSize` of the device parts, all in bytes.
 
 ## Examples
 
@@ -157,14 +157,14 @@ blockstore-client executeaction --action diskregistrydescribedisk \
 DEV=<DeviceUUID from the output above>
 
 # take the device, write two 4K pages at page 10 and read them back
-fastshard-client acquiredevices --port 29900 --client-id tool --device-uuid $DEV --generation 1
+fastshard-client acquiredevice --port 29900 --client-id tool --device-uuid $DEV --generation 1
 head -c 8192 /dev/urandom > pages.bin
 fastshard-client writelogrecord --port 29900 --client-id tool --device-uuid $DEV \
     --first-page-no 10 --lsn 1 --input pages.bin
 fastshard-client readpages --port 29900 --client-id tool --device-uuid $DEV \
     --first-page-no 10 --page-count 2 --output readback.bin
 cmp pages.bin readback.bin
-fastshard-client releasedevices --port 29900 --client-id tool --device-uuid $DEV
+fastshard-client releasedevice --port 29900 --client-id tool --device-uuid $DEV
 
 # the same read as protobuf text
 printf 'DeviceUUID: "%s"\nPageGroupRefs { FirstPageNo: 10 PageCount: 2 PageSize: 4096 }\n' "$DEV" \

@@ -260,14 +260,14 @@ int TCommand::FiberMain(TFiberParams* params) noexcept
 
 NProto::TError TCommand::AcquireDevice(const TString& deviceUUID)
 {
-    NProto::TAcquireDevicesRequest request;
+    NProto::TAcquireDeviceRequest request;
     PrepareHeaders(*request.MutableHeaders());
-    request.AddDeviceUUIDs(deviceUUID);
+    request.SetDeviceUUID(deviceUUID);
     request.SetGeneration(AcquireGeneration);
     request.SetAccessMode(AcquireAccessMode);
     request.SetFastshardId(AcquireFastshardId);
 
-    auto response = Client->AcquireDevices(Context, std::move(request));
+    auto response = Client->AcquireDevice(Context, std::move(request));
     if (HasError(response)) {
         auto error = response.GetError();
         error.SetMessage(TStringBuilder()
@@ -280,13 +280,13 @@ NProto::TError TCommand::AcquireDevice(const TString& deviceUUID)
 
 void TCommand::ReleaseDevice(const TString& deviceUUID)
 {
-    NProto::TReleaseDevicesRequest request;
+    NProto::TReleaseDeviceRequest request;
     PrepareHeaders(*request.MutableHeaders());
-    request.AddDeviceUUIDs(deviceUUID);
+    request.SetDeviceUUID(deviceUUID);
     request.SetGeneration(AcquireGeneration);
     request.SetFastshardId(AcquireFastshardId);
 
-    auto response = Client->ReleaseDevices(Context, std::move(request));
+    auto response = Client->ReleaseDevice(Context, std::move(request));
     if (HasError(response)) {
         STORAGE_ERROR(
             "failed to release device " << deviceUUID << ": "

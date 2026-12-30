@@ -142,7 +142,7 @@ struct TFixture: public NUnitTest::TBaseFixture
 
 Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
 {
-    Y_UNIT_TEST_F(ShouldForwardAcquireDevices, TFixture)
+    Y_UNIT_TEST_F(ShouldForwardAcquireDevice, TFixture)
     {
         const std::pair<NCloud::NProto::EAccessMode, NProto::EVolumeAccessMode>
             accessModes[]{
@@ -153,16 +153,15 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
             };
 
         for (const auto& [accessMode, volumeAccessMode]: accessModes) {
-            NCloud::NProto::TAcquireDevicesRequest request;
+            NCloud::NProto::TAcquireDeviceRequest request;
             request.MutableHeaders()->SetClientId(ClientId);
             request.MutableHeaders()->SetRequestTimeout(1000);
-            *request.MutableDeviceUUIDs()->Add() = "uuid-1";
-            *request.MutableDeviceUUIDs()->Add() = "uuid-2";
+            request.SetDeviceUUID("uuid-1");
             request.SetAccessMode(accessMode);
             request.SetFastshardId("fastshard-id");
             request.SetGeneration(42);
 
-            auto future = DeviceManager->AcquireDevices(request);
+            auto future = DeviceManager->AcquireDevice(request);
 
             const auto record = ReplyToDiskAgentRequest<
                 TEvDiskAgent::TEvAcquireDevicesRequest,
@@ -175,9 +174,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 1000,
                 record.GetHeaders().GetRequestTimeout());
-            UNIT_ASSERT_VALUES_EQUAL(2, record.DeviceUUIDsSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, record.DeviceUUIDsSize());
             UNIT_ASSERT_VALUES_EQUAL("uuid-1", record.GetDeviceUUIDs(0));
-            UNIT_ASSERT_VALUES_EQUAL("uuid-2", record.GetDeviceUUIDs(1));
             UNIT_ASSERT_EQUAL(volumeAccessMode, record.GetAccessMode());
 
             // The disk agent orders the writers of a fastshard by its
@@ -197,17 +195,16 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
         }
     }
 
-    Y_UNIT_TEST_F(ShouldForwardReleaseDevices, TFixture)
+    Y_UNIT_TEST_F(ShouldForwardReleaseDevice, TFixture)
     {
-        NCloud::NProto::TReleaseDevicesRequest request;
+        NCloud::NProto::TReleaseDeviceRequest request;
         request.MutableHeaders()->SetClientId(ClientId);
         request.MutableHeaders()->SetRequestTimeout(1000);
-        *request.MutableDeviceUUIDs()->Add() = "uuid-1";
-        *request.MutableDeviceUUIDs()->Add() = "uuid-2";
+        request.SetDeviceUUID("uuid-1");
         request.SetFastshardId("fastshard-id");
         request.SetGeneration(42);
 
-        auto future = DeviceManager->ReleaseDevices(request);
+        auto future = DeviceManager->ReleaseDevice(request);
 
         const auto record = ReplyToDiskAgentRequest<
             TEvDiskAgent::TEvReleaseDevicesRequest,
@@ -216,9 +213,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
 
         UNIT_ASSERT_VALUES_EQUAL(ClientId, record.GetHeaders().GetClientId());
         UNIT_ASSERT_VALUES_EQUAL(1000, record.GetHeaders().GetRequestTimeout());
-        UNIT_ASSERT_VALUES_EQUAL(2, record.DeviceUUIDsSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, record.DeviceUUIDsSize());
         UNIT_ASSERT_VALUES_EQUAL("uuid-1", record.GetDeviceUUIDs(0));
-        UNIT_ASSERT_VALUES_EQUAL("uuid-2", record.GetDeviceUUIDs(1));
         UNIT_ASSERT_VALUES_EQUAL("fastshard-id", record.GetDiskId());
         UNIT_ASSERT_VALUES_EQUAL(42, record.GetVolumeGeneration());
 
@@ -233,13 +229,13 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceManagerTest)
             static_cast<NCloud::NProto::EAccessMode>(42);
 
         {
-            NCloud::NProto::TAcquireDevicesRequest request;
+            NCloud::NProto::TAcquireDeviceRequest request;
             request.MutableHeaders()->SetClientId(ClientId);
-            *request.MutableDeviceUUIDs()->Add() = DeviceUUID;
+            request.SetDeviceUUID(DeviceUUID);
             request.SetAccessMode(unknownAccessMode);
 
             const auto response =
-                Wait(DeviceManager->AcquireDevices(std::move(request)));
+                Wait(DeviceManager->AcquireDevice(std::move(request)));
             UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, response.GetError().GetCode());
         }
 

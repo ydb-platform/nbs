@@ -69,7 +69,7 @@ struct TFixture
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-// Storage node whose AcquireDevices parks the calling fiber on a gate until
+// Storage node whose AcquireDevice parks the calling fiber on a gate until
 // the test opens it. Used to prove that Shutdown returns from a hung request.
 
 struct TBlockingStorageNode: public TFakeStorageNode
@@ -77,13 +77,13 @@ struct TBlockingStorageNode: public TFakeStorageNode
     silk::FiberEvent Gate;
     std::atomic<bool> Completed{false};
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext& ctx,
-        NProto::TAcquireDevicesRequest request) override
+        NProto::TAcquireDeviceRequest request) override
     {
         Gate.wait();
         Completed.store(true);
-        return TFakeStorageNode::AcquireDevices(ctx, std::move(request));
+        return TFakeStorageNode::AcquireDevice(ctx, std::move(request));
     }
 };
 
@@ -92,14 +92,14 @@ struct TBlockingStorageNode: public TFakeStorageNode
 TEST(TFastShardClientTest, ShouldListEveryStorageNodeMethod)
 {
     const TVector<TString> expected = {
-        "acquiredevices",
+        "acquiredevice",
         "advancelsnlowwatermark",
         "describedevice",
         "formatdevice",
         "listdevices",
         "readjournaltail",
         "readpages",
-        "releasedevices",
+        "releasedevice",
         "writelogrecord",
         "writepages",
     };
@@ -110,32 +110,38 @@ TEST(TFastShardClientTest, ShouldListEveryStorageNodeMethod)
     EXPECT_FALSE(GetCommand("nosuchcommand"));
 }
 
-TEST(TFastShardClientTest, ShouldAcquireDevices)
+TEST(TFastShardClientTest, ShouldAcquireDevice)
 {
     TFixture f;
+    auto& journal = *f.Storage->AcquireResp.MutableJournalState();
+    journal.SetMaxSeenLsn(44);
+    journal.SetLsnLowWatermark(42);
+    journal.SetLastAckedLsn(43);
+
     EXPECT_TRUE(f.Run(
-        "acquiredevices",
-        {"--device-uuid", "d1", "--device-uuid", "d2", "--generation", "7",
-         "--access-mode", "ro", "--fastshard-id", "fs", "--client-id", "cli",
-         "--request-timeout", "500"}));
+        "acquiredevice",
+        {"--device-uuid", "d1", "--generation", "7", "--access-mode", "ro",
+         "--fastshard-id", "fs", "--client-id", "cli", "--request-timeout",
+         "500"}));
 
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
     const auto& req = f.Storage->AcquireCalls[0];
-    ASSERT_EQ(2u, req.DeviceUUIDsSize());
-    EXPECT_EQ("d1", req.GetDeviceUUIDs(0));
-    EXPECT_EQ("d2", req.GetDeviceUUIDs(1));
+    EXPECT_EQ("d1", req.GetDeviceUUID());
     EXPECT_EQ(7u, req.GetGeneration());
     EXPECT_EQ(NProto::ACCESS_READ_ONLY, req.GetAccessMode());
     EXPECT_EQ("fs", req.GetFastshardId());
     EXPECT_EQ("cli", req.GetHeaders().GetClientId());
     EXPECT_EQ(500u, req.GetHeaders().GetRequestTimeout());
-    EXPECT_EQ("OK\n", f.Output->Str());
+    EXPECT_EQ(
+        "OK\n"
+        "MaxSeenLsn: 44 LsnLowWatermark: 42 LastAckedLsn: 43\n",
+        f.Output->Str());
 }
 
-TEST(TFastShardClientTest, ShouldAcquireDevicesForWritingByDefault)
+TEST(TFastShardClientTest, ShouldAcquireDeviceForWritingByDefault)
 {
     TFixture f;
-    EXPECT_TRUE(f.Run("acquiredevices", {"--device-uuid", "d1"}));
+    EXPECT_TRUE(f.Run("acquiredevice", {"--device-uuid", "d1"}));
 
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
     const auto& req = f.Storage->AcquireCalls[0];
@@ -147,23 +153,22 @@ TEST(TFastShardClientTest, ShouldRejectUnknownAccessMode)
 {
     TFixture f;
     EXPECT_THROW(
-        f.Run("acquiredevices", {"--device-uuid", "d1", "--access-mode", "x"}),
+        f.Run("acquiredevice", {"--device-uuid", "d1", "--access-mode", "x"}),
         NLastGetopt::TUsageException);
     EXPECT_TRUE(f.Storage->AcquireCalls.empty());
 }
 
-TEST(TFastShardClientTest, ShouldReleaseDevices)
+TEST(TFastShardClientTest, ShouldReleaseDevice)
 {
     TFixture f;
     EXPECT_TRUE(f.Run(
-        "releasedevices",
+        "releasedevice",
         {"--device-uuid", "d1", "--generation", "7", "--fastshard-id", "fs"}));
 
     ASSERT_EQ(1u, f.Storage->ReleaseCalls.size());
     EXPECT_EQ(7u, f.Storage->ReleaseCalls[0].GetGeneration());
     EXPECT_EQ("fs", f.Storage->ReleaseCalls[0].GetFastshardId());
-    ASSERT_EQ(1u, f.Storage->ReleaseCalls[0].DeviceUUIDsSize());
-    EXPECT_EQ("d1", f.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", f.Storage->ReleaseCalls[0].GetDeviceUUID());
     EXPECT_EQ("OK\n", f.Output->Str());
 }
 
@@ -270,23 +275,20 @@ TEST(TFastShardClientTest, ShouldAdvanceLsnLowWatermark)
 TEST(TFastShardClientTest, ShouldDescribeDevice)
 {
     TFixture f;
-    auto& resp = f.Storage->DescribeDeviceResp;
-    resp.SetDataPageCount(6000);
-    resp.SetJournalPageCount(1600);
-    resp.SetMaxSeenLsn(44);
-    resp.SetLsnLowWatermark(42);
-    resp.SetLastAckedLsn(43);
+    auto& device = *f.Storage->DescribeDeviceResp.MutableDevice();
+    device.SetDeviceUUID("d1");
+    device.SetBlockSize(4096);
+    device.SetLogMetaSize(1024 * 4096);
+    device.SetLogDataSize(2048 * 4096);
+    device.SetDataSize(8192 * 4096);
 
     EXPECT_TRUE(f.Run("describedevice", {"--device-uuid", "d1"}));
 
     ASSERT_EQ(1u, f.Storage->DescribeDeviceCalls.size());
     EXPECT_EQ("d1", f.Storage->DescribeDeviceCalls[0].GetDeviceUUID());
     EXPECT_EQ(
-        "DataPageCount: 6000\n"
-        "JournalPageCount: 1600\n"
-        "MaxSeenLsn: 44\n"
-        "LsnLowWatermark: 42\n"
-        "LastAckedLsn: 43\n",
+        "DeviceUUID: d1 BlockSize: 4096 LogMetaSize: 4194304 "
+        "LogDataSize: 8388608 DataSize: 33554432\n",
         f.Output->Str());
 }
 
@@ -351,8 +353,7 @@ TEST(TFastShardClientTest, ShouldAcquireAndReleaseDeviceAroundRequest)
 
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
     const auto& acquire = f.Storage->AcquireCalls[0];
-    ASSERT_EQ(1u, acquire.DeviceUUIDsSize());
-    EXPECT_EQ("d1", acquire.GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", acquire.GetDeviceUUID());
     EXPECT_EQ("cli", acquire.GetHeaders().GetClientId());
     EXPECT_EQ(7u, acquire.GetGeneration());
     EXPECT_EQ(NProto::ACCESS_READ_WRITE, acquire.GetAccessMode());
@@ -362,8 +363,7 @@ TEST(TFastShardClientTest, ShouldAcquireAndReleaseDeviceAroundRequest)
 
     ASSERT_EQ(1u, f.Storage->ReleaseCalls.size());
     const auto& release = f.Storage->ReleaseCalls[0];
-    ASSERT_EQ(1u, release.DeviceUUIDsSize());
-    EXPECT_EQ("d1", release.GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", release.GetDeviceUUID());
     EXPECT_EQ("cli", release.GetHeaders().GetClientId());
     EXPECT_EQ(7u, release.GetGeneration());
     EXPECT_EQ("fs", release.GetFastshardId());
@@ -443,10 +443,10 @@ TEST(TFastShardClientTest, ShouldTakeAcquiredDeviceFromProtoRequest)
         "DeviceUUID: \"d1\"\n"));
 
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
-    EXPECT_EQ("d1", f.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", f.Storage->AcquireCalls[0].GetDeviceUUID());
     EXPECT_EQ(1u, f.Storage->ReadJournalTailCalls.size());
     ASSERT_EQ(1u, f.Storage->ReleaseCalls.size());
-    EXPECT_EQ("d1", f.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", f.Storage->ReleaseCalls[0].GetDeviceUUID());
 }
 
 TEST(TFastShardClientTest, ShouldNotSendRequestIfAcquireFails)
@@ -485,7 +485,7 @@ TEST(TFastShardClientTest, ShouldFailIfReleaseFails)
 
 TEST(TFastShardClientTest, ShouldNotOfferAcquireForAcquireAndRelease)
 {
-    for (const char* name: {"acquiredevices", "releasedevices"}) {
+    for (const char* name: {"acquiredevice", "releasedevice"}) {
         TFixture f;
         EXPECT_THROW(
             f.Run(name, {"--acquire", "--device-uuid", "d1"}),
@@ -520,7 +520,7 @@ TEST(TFastShardClientTest, ShouldFailOnErrorResponse)
     *f.Storage->AcquireResp.MutableError() =
         MakeError(E_ARGUMENT, "bad device");
 
-    EXPECT_FALSE(f.Run("acquiredevices", {"--device-uuid", "d1"}));
+    EXPECT_FALSE(f.Run("acquiredevice", {"--device-uuid", "d1"}));
     EXPECT_EQ(1u, f.Storage->AcquireCalls.size());
     EXPECT_EQ("", f.Output->Str());
 }
@@ -534,18 +534,17 @@ TEST(TFastShardClientTest, ShouldSpeakProtoText)
     // the request comes from input; the whole response goes to output
     // even when it carries an error
     EXPECT_FALSE(f.Run(
-        "acquiredevices",
+        "acquiredevice",
         {"--proto", "--client-id", "cli"},
-        "DeviceUUIDs: \"d1\"\nGeneration: 3\n"));
+        "DeviceUUID: \"d1\"\nGeneration: 3\n"));
 
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
     const auto& req = f.Storage->AcquireCalls[0];
-    ASSERT_EQ(1u, req.DeviceUUIDsSize());
-    EXPECT_EQ("d1", req.GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", req.GetDeviceUUID());
     EXPECT_EQ(3u, req.GetGeneration());
     EXPECT_EQ("cli", req.GetHeaders().GetClientId());
 
-    NProto::TAcquireDevicesResponse resp;
+    NProto::TAcquireDeviceResponse resp;
     ParseFromTextFormat(*f.Output, resp);
     EXPECT_EQ(E_REJECTED, resp.GetError().GetCode());
 }
@@ -569,7 +568,7 @@ TEST(TFastShardClientTest, ShouldWritePages)
     EXPECT_EQ("cd", write.GetPageGroups(0).GetContent(1));
     EXPECT_EQ("OK\n", f.Output->Str());
     ASSERT_EQ(1u, f.Storage->AcquireCalls.size());
-    EXPECT_EQ("d1", f.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
+    EXPECT_EQ("d1", f.Storage->AcquireCalls[0].GetDeviceUUID());
     EXPECT_EQ(1u, f.Storage->ReleaseCalls.size());
 
     TFixture g;
@@ -579,11 +578,11 @@ TEST(TFastShardClientTest, ShouldWritePages)
 TEST(TFastShardClientTest, ShouldReturnOnShutdownWhileRequestIsInFlight)
 {
     auto storage = std::make_shared<TBlockingStorageNode>();
-    auto command = GetCommand("acquiredevices", storage);
+    auto command = GetCommand("acquiredevice", storage);
     ASSERT_TRUE(command);
     command->SetOutputStream(std::make_shared<TStringStream>());
 
-    const char* argv[] = {"acquiredevices", "--device-uuid", "d1"};
+    const char* argv[] = {"acquiredevice", "--device-uuid", "d1"};
     bool result = true;
     std::thread runner([&] {
         command->ParseOpts(std::size(argv), argv);
@@ -608,12 +607,12 @@ TEST(TFastShardClientTest, ShouldReturnOnShutdownWhileRequestIsInFlight)
 TEST(TFastShardClientTest, ShouldGiveUpOnRequestTimeout)
 {
     auto storage = std::make_shared<TBlockingStorageNode>();
-    auto command = GetCommand("acquiredevices", storage);
+    auto command = GetCommand("acquiredevice", storage);
     ASSERT_TRUE(command);
     command->SetOutputStream(std::make_shared<TStringStream>());
 
     const char* argv[] = {
-        "acquiredevices",
+        "acquiredevice",
         "--device-uuid",
         "d1",
         "--request-timeout",

@@ -317,7 +317,7 @@ NProto::TError ForEachProxy(
     return {};
 }
 
-NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state)
+NProto::TError AcquireDevice(TFastShardContext& ctx, const TGroupState& state)
 {
     return ForEachProxy(
         ctx,
@@ -379,7 +379,7 @@ NProto::TError StartLowWatermarkLoop(const TGroupStatePtr& state)
     return {};
 }
 
-void ReleaseDevices(TGroupState& state)
+void ReleaseDevice(TGroupState& state)
 {
     state.Stop();
 

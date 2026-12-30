@@ -68,15 +68,15 @@ TString Pattern(char c, size_t len)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TEST(NaiveFileStorageNodeTest, AcquireDevicesReturnsSuccess)
+TEST(NaiveFileStorageNodeTest, AcquireDeviceReturnsSuccess)
 {
     const int r = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
             TFixture fx;
-            NProto::TAcquireDevicesRequest req;
-            req.AddDeviceUUIDs("dev-x");
-            auto resp = fx.Node->AcquireDevices(fx.Ctx, std::move(req));
+            NProto::TAcquireDeviceRequest req;
+            req.SetDeviceUUID("dev-x");
+            auto resp = fx.Node->AcquireDevice(fx.Ctx, std::move(req));
             EXPECT_FALSE(HasError(resp.GetError()));
             return 0;
         },
@@ -84,15 +84,15 @@ TEST(NaiveFileStorageNodeTest, AcquireDevicesReturnsSuccess)
     EXPECT_EQ(0, r);
 }
 
-TEST(NaiveFileStorageNodeTest, ReleaseDevicesReturnsSuccess)
+TEST(NaiveFileStorageNodeTest, ReleaseDeviceReturnsSuccess)
 {
     const int r = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
             TFixture fx;
-            NProto::TReleaseDevicesRequest req;
-            req.AddDeviceUUIDs("dev-x");
-            auto resp = fx.Node->ReleaseDevices(fx.Ctx, std::move(req));
+            NProto::TReleaseDeviceRequest req;
+            req.SetDeviceUUID("dev-x");
+            auto resp = fx.Node->ReleaseDevice(fx.Ctx, std::move(req));
             EXPECT_FALSE(HasError(resp.GetError()));
             return 0;
         },

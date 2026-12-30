@@ -140,9 +140,9 @@ struct TNullStorageNode final: IStorageNode
         return {};
     }
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext&,
-        NProto::TAcquireDevicesRequest) override
+        NProto::TAcquireDeviceRequest) override
     {
         return {};
     }
@@ -154,9 +154,9 @@ struct TNullStorageNode final: IStorageNode
         return {};
     }
 
-    NProto::TReleaseDevicesResponse ReleaseDevices(
+    NProto::TReleaseDeviceResponse ReleaseDevice(
         TFastShardContext&,
-        NProto::TReleaseDevicesRequest) override
+        NProto::TReleaseDeviceRequest) override
     {
         return {};
     }

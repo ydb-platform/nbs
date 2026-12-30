@@ -62,25 +62,25 @@ protected:
         const TString& uuid = DeviceUUID,
         NProto::EAccessMode accessMode = NProto::ACCESS_READ_WRITE)
     {
-        NProto::TAcquireDevicesRequest request;
+        NProto::TAcquireDeviceRequest request;
         request.MutableHeaders()->SetClientId(clientId);
-        request.AddDeviceUUIDs(uuid);
+        request.SetDeviceUUID(uuid);
         request.SetGeneration(generation);
         request.SetAccessMode(accessMode);
 
-        return Manager->AcquireDevices(std::move(request))
+        return Manager->AcquireDevice(std::move(request))
             .GetValueSync()
             .GetError();
     }
 
     NProto::TError Release(const TString& clientId, ui32 generation)
     {
-        NProto::TReleaseDevicesRequest request;
+        NProto::TReleaseDeviceRequest request;
         request.MutableHeaders()->SetClientId(clientId);
-        request.AddDeviceUUIDs(DeviceUUID);
+        request.SetDeviceUUID(DeviceUUID);
         request.SetGeneration(generation);
 
-        return Manager->ReleaseDevices(std::move(request))
+        return Manager->ReleaseDevice(std::move(request))
             .GetValueSync()
             .GetError();
     }
@@ -120,22 +120,22 @@ TEST_F(TSingleDeviceManagerTest, ShouldServeOnlyConfiguredDevice)
 
 TEST_F(TSingleDeviceManagerTest, ShouldRejectRequestsWithoutDevices)
 {
-    NProto::TAcquireDevicesRequest acquire;
+    NProto::TAcquireDeviceRequest acquire;
     acquire.MutableHeaders()->SetClientId("client-1");
     acquire.SetGeneration(1);
     EXPECT_EQ(
-        E_ARGUMENT,
-        Manager->AcquireDevices(acquire).GetValueSync().GetError().GetCode());
+        E_NOT_FOUND,
+        Manager->AcquireDevice(acquire).GetValueSync().GetError().GetCode());
     EXPECT_EQ(E_BS_INVALID_SESSION, Access("client-1").GetCode());
 
     EXPECT_EQ(S_OK, Acquire("client-1", 1).GetCode());
 
-    NProto::TReleaseDevicesRequest release;
+    NProto::TReleaseDeviceRequest release;
     release.MutableHeaders()->SetClientId("client-1");
     release.SetGeneration(1);
     EXPECT_EQ(
-        E_ARGUMENT,
-        Manager->ReleaseDevices(release).GetValueSync().GetError().GetCode());
+        E_NOT_FOUND,
+        Manager->ReleaseDevice(release).GetValueSync().GetError().GetCode());
     EXPECT_EQ(S_OK, Access("client-1").GetCode());
 }
 

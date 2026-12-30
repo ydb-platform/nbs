@@ -126,18 +126,18 @@ struct TParkingStorageNode: public TFakeStorageNode
     silk::FiberEvent Arrived;
     silk::FiberEvent Gate;
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext& ctx,
-        NProto::TAcquireDevicesRequest request) override
+        NProto::TAcquireDeviceRequest request) override
     {
         Arrived.set();
         Gate.wait();
-        return TFakeStorageNode::AcquireDevices(ctx, std::move(request));
+        return TFakeStorageNode::AcquireDevice(ctx, std::move(request));
     }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-// Fires Count concurrent AcquireDevices calls on `client` from separate
+// Fires Count concurrent AcquireDevice calls on `client` from separate
 // fibers and returns the number of failed responses.
 
 struct TBurstParams
@@ -151,9 +151,9 @@ static_assert(sizeof(TBurstParams) <= silk::FIBER_PARAMETERS_SIZE);
 
 int BurstCallFiber(TBurstParams* params) noexcept
 {
-    NProto::TAcquireDevicesRequest req;
-    req.AddDeviceUUIDs("dev-burst");
-    auto resp = params->Client->AcquireDevices(*params->Ctx, std::move(req));
+    NProto::TAcquireDeviceRequest req;
+    req.SetDeviceUUID("dev-burst");
+    auto resp = params->Client->AcquireDevice(*params->Ctx, std::move(req));
     if (resp.GetError().GetCode()) {
         params->ErrorCount->fetch_add(1);
     }
@@ -190,36 +190,32 @@ ui32 RunBurst(IStorageNode& client, ui32 count)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-FIBER_TEST(ClientTest, AcquireDevicesRoundTrip)
+FIBER_TEST(ClientTest, AcquireDeviceRoundTrip)
 {
     TFixture fx;
 
-    NProto::TAcquireDevicesRequest req;
-    req.AddDeviceUUIDs("dev-a");
-    req.AddDeviceUUIDs("dev-b");
-    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDeviceRequest req;
+    req.SetDeviceUUID("dev-a");
+    auto resp = fx.Client->AcquireDevice(fx.Ctx, std::move(req));
 
     ASSERT_FALSE(resp.HasError() && resp.GetError().GetCode())
         << resp.GetError().GetMessage();
     ASSERT_EQ(1u, fx.Storage->AcquireCalls.size());
-    ASSERT_EQ(2u, fx.Storage->AcquireCalls[0].DeviceUUIDsSize());
-    ASSERT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-    ASSERT_EQ("dev-b", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(1));
+    ASSERT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUID());
     ASSERT_LT(0u, fx.Ctx.ExecCycles.load());
 }
 
-FIBER_TEST(ClientTest, ReleaseDevicesRoundTrip)
+FIBER_TEST(ClientTest, ReleaseDeviceRoundTrip)
 {
     TFixture fx;
 
-    NProto::TReleaseDevicesRequest req;
-    req.AddDeviceUUIDs("dev-x");
-    auto resp = fx.Client->ReleaseDevices(fx.Ctx, std::move(req));
+    NProto::TReleaseDeviceRequest req;
+    req.SetDeviceUUID("dev-x");
+    auto resp = fx.Client->ReleaseDevice(fx.Ctx, std::move(req));
 
     ASSERT_EQ(0u, resp.GetError().GetCode());
     ASSERT_EQ(1u, fx.Storage->ReleaseCalls.size());
-    ASSERT_EQ(1u, fx.Storage->ReleaseCalls[0].DeviceUUIDsSize());
-    ASSERT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
+    ASSERT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUID());
 }
 
 FIBER_TEST(ClientTest, ReadPagesRoundTrip)
@@ -312,9 +308,9 @@ FIBER_TEST(ClientTest, StorageErrorPassesThrough)
     *fx.Storage->AcquireResp.MutableError() =
         NCloud::MakeError(NCloud::E_FS_IO, "disk on fire");
 
-    NProto::TAcquireDevicesRequest req;
-    req.AddDeviceUUIDs("dev-a");
-    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDeviceRequest req;
+    req.SetDeviceUUID("dev-a");
+    auto resp = fx.Client->AcquireDevice(fx.Ctx, std::move(req));
 
     ASSERT_EQ(
         static_cast<ui32>(NCloud::E_FS_IO),
@@ -325,9 +321,9 @@ FIBER_TEST(ClientTest, ConnectFailureReturnsRejected)
 {
     TUnreachableFixture fx;
 
-    NProto::TAcquireDevicesRequest req;
-    req.AddDeviceUUIDs("dev-a");
-    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDeviceRequest req;
+    req.SetDeviceUUID("dev-a");
+    auto resp = fx.Client->AcquireDevice(fx.Ctx, std::move(req));
 
     ASSERT_EQ(
         static_cast<ui32>(NCloud::E_REJECTED),
@@ -427,9 +423,9 @@ FIBER_TEST(ClientTest, ReconnectsAfterServerRestart)
             server->Stop();
         };
 
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs("dev-before");
-        auto resp = client->AcquireDevices(ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID("dev-before");
+        auto resp = client->AcquireDevice(ctx, std::move(req));
         ASSERT_EQ(0u, resp.GetError().GetCode());
     }
 
@@ -439,9 +435,9 @@ FIBER_TEST(ClientTest, ReconnectsAfterServerRestart)
     //
 
     {
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs("dev-down");
-        auto resp = client->AcquireDevices(ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID("dev-down");
+        auto resp = client->AcquireDevice(ctx, std::move(req));
         ASSERT_EQ(
             static_cast<ui32>(NCloud::E_REJECTED),
             resp.GetError().GetCode());
@@ -460,9 +456,9 @@ FIBER_TEST(ClientTest, ReconnectsAfterServerRestart)
     };
 
     {
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs("dev-after");
-        auto resp = client->AcquireDevices(ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID("dev-after");
+        auto resp = client->AcquireDevice(ctx, std::move(req));
         ASSERT_EQ(0u, resp.GetError().GetCode());
     }
 }
@@ -478,16 +474,16 @@ FIBER_TEST(ClientTest, ReusesConnectionAcrossSequentialCalls)
     //
 
     for (ui32 i = 1; i <= 3; ++i) {
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs(TString("dev-") + ToString(i));
-        auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID(TString("dev-") + ToString(i));
+        auto resp = fx.Client->AcquireDevice(fx.Ctx, std::move(req));
         ASSERT_EQ(0u, resp.GetError().GetCode());
     }
 
     ASSERT_EQ(3u, fx.Storage->AcquireCalls.size());
-    ASSERT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-    ASSERT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUIDs(0));
-    ASSERT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUIDs(0));
+    ASSERT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUID());
+    ASSERT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUID());
+    ASSERT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUID());
 
     ASSERT_EQ(1u, fx.Metrics->ConnectionsCreated.load());
     ASSERT_EQ(1u, fx.Metrics->ConnectionsUsed.load());
@@ -535,11 +531,11 @@ FIBER_TEST(ClientTest, ShouldInterruptNetworkPollOnCtxCancel)
     }
 
     // connection should be dropped
-    NProto::TAcquireDevicesRequest req;
-    req.AddDeviceUUIDs("dev-a");
+    NProto::TAcquireDeviceRequest req;
+    req.SetDeviceUUID("dev-a");
 
     TFastShardContext ctx(1);
-    auto resp = client->AcquireDevices(ctx, std::move(req));
+    auto resp = client->AcquireDevice(ctx, std::move(req));
     ASSERT_EQ(0u, resp.GetError().GetCode());
     ASSERT_EQ(2u, metrics->ConnectionsCreated.load());
 }
@@ -563,9 +559,9 @@ FIBER_TEST(ClientTest, ShouldDropIdleConnectionClosedByServer)
             server->Stop();
         };
 
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs("dev-before");
-        auto resp = client->AcquireDevices(ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID("dev-before");
+        auto resp = client->AcquireDevice(ctx, std::move(req));
         ASSERT_EQ(0u, resp.GetError().GetCode());
     }
 
@@ -579,9 +575,9 @@ FIBER_TEST(ClientTest, ShouldDropIdleConnectionClosedByServer)
 
     // The next call must succeed over a new connection.
     {
-        NProto::TAcquireDevicesRequest req;
-        req.AddDeviceUUIDs("dev-after");
-        auto resp = client->AcquireDevices(ctx, std::move(req));
+        NProto::TAcquireDeviceRequest req;
+        req.SetDeviceUUID("dev-after");
+        auto resp = client->AcquireDevice(ctx, std::move(req));
         ASSERT_EQ(0u, resp.GetError().GetCode());
     }
 

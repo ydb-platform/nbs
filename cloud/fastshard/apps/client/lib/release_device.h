@@ -6,6 +6,6 @@ namespace NCloud::NFastShard::NClient {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCommandPtr NewReleaseDevicesCommand(IStorageNodePtr client);
+TCommandPtr NewReleaseDeviceCommand(IStorageNodePtr client);
 
 }   // namespace NCloud::NFastShard::NClient

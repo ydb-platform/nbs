@@ -183,19 +183,19 @@ class DeviceTcpClient:
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         self.close()
 
-    def acquire_device(self, client_id, device_uuids) -> device_pb2.TAcquireDevicesResponse:
+    def acquire_device(self, client_id, device_uuid) -> device_pb2.TAcquireDeviceResponse:
         request = device_pb2.TDeviceProtocolRequest(
             RequestId=next(self._request_ids),
-            AcquireDevices=device_pb2.TAcquireDevicesRequest(
+            AcquireDevice=device_pb2.TAcquireDeviceRequest(
                 Headers=self._make_headers(client_id),
-                DeviceUUIDs=device_uuids,
+                DeviceUUID=device_uuid,
             ),
         )
 
         response = self._exchange(request)
-        self._ensure_response_type(response, "AcquireDevices")
+        self._ensure_response_type(response, "AcquireDevice")
 
-        return response.AcquireDevices
+        return response.AcquireDevice
 
     def read_pages(
         self,
@@ -394,7 +394,7 @@ def test_journalled_devices(nbs, tcp_port):
 
     with DeviceTcpClient(tcp_port) as tcp:
 
-        resp = tcp.acquire_device(client_id, device_uuids=[device_uuid])
+        resp = tcp.acquire_device(client_id, device_uuid=device_uuid)
         assert resp.Error.Code == 0
 
         resp = tcp.write_log_record(

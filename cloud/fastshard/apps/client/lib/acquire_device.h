@@ -6,6 +6,6 @@ namespace NCloud::NFastShard::NClient {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCommandPtr NewAcquireDevicesCommand(IStorageNodePtr client);
+TCommandPtr NewAcquireDeviceCommand(IStorageNodePtr client);
 
 }   // namespace NCloud::NFastShard::NClient

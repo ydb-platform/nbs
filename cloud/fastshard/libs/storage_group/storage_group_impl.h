@@ -196,7 +196,7 @@ NProto::TError ForEachProxy(
     const TDeviceProxies& proxies,
     const TProxyCall& call);
 
-NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state);
+NProto::TError AcquireDevice(TFastShardContext& ctx, const TGroupState& state);
 
 NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state);
 
@@ -208,6 +208,6 @@ NProto::TError ValidateDevices(
 
 NProto::TError StartLowWatermarkLoop(const TGroupStatePtr& state);
 
-void ReleaseDevices(TGroupState& state);
+void ReleaseDevice(TGroupState& state);
 
 }   // namespace NCloud::NFastShard

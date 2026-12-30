@@ -263,11 +263,11 @@ NProto::TError TDeviceProxy::Acquire(
     TFastShardContext& ctx,
     ui64 generation)
 {
-    NProto::TAcquireDevicesRequest request;
+    NProto::TAcquireDeviceRequest request;
     FillHeaders(Config, request.MutableHeaders());
     request.SetFastshardId(Config.ClientId);
     request.SetGeneration(generation);
-    request.AddDeviceUUIDs(DeviceUUID);
+    request.SetDeviceUUID(DeviceUUID);
 
     auto response = CallWithRetries(
         ctx,
@@ -275,7 +275,7 @@ NProto::TError TDeviceProxy::Acquire(
         *Timer,
         [&]
         {
-            return StorageNode->AcquireDevices(ctx, request);
+            return StorageNode->AcquireDevice(ctx, request);
         });
 
     if (HasError(response)) {
@@ -289,11 +289,11 @@ NProto::TError TDeviceProxy::Release(
     TFastShardContext& ctx,
     ui64 generation)
 {
-    NProto::TReleaseDevicesRequest request;
+    NProto::TReleaseDeviceRequest request;
     FillHeaders(Config, request.MutableHeaders());
     request.SetFastshardId(Config.ClientId);
     request.SetGeneration(generation);
-    request.AddDeviceUUIDs(DeviceUUID);
+    request.SetDeviceUUID(DeviceUUID);
 
     auto response = CallWithRetries(
         ctx,
@@ -301,7 +301,7 @@ NProto::TError TDeviceProxy::Release(
         *Timer,
         [&]
         {
-            return StorageNode->ReleaseDevices(ctx, request);
+            return StorageNode->ReleaseDevice(ctx, request);
         });
 
     if (HasError(response)) {

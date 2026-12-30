@@ -13,8 +13,8 @@ matched by `RequestId`. The methods:
 
 | Method | Purpose |
 |--------|---------|
-| `AcquireDevices` | Lock devices for a writer. |
-| `ReleaseDevices` | Release the writer's lock. |
+| `AcquireDevice` | Lock the device for a writer. |
+| `ReleaseDevice` | Release the writer's lock. |
 | `ReadPages` | Read page groups (`FirstPageNo`, `PageCount`, `PageSize`). |
 | `WriteLogRecord` | Write one log record: several page groups plus a `LogSequenceNumber`. |
 | `ReadJournalTail` | Read the log records still kept in the journal - needed for storage group recovery. |

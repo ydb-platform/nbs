@@ -126,7 +126,7 @@ struct TServerFixture
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TEST(ServerTest, RoundTripsAcquireDevices)
+TEST(ServerTest, RoundTripsAcquireDevice)
 {
     const int r = FiberScheduler::run(
         +[](int*) noexcept -> int
@@ -138,19 +138,16 @@ TEST(ServerTest, RoundTripsAcquireDevices)
 
             TDeviceProtocolRequest req;
             req.SetRequestId(7);
-            auto* body = req.MutableAcquireDevices();
-            body->AddDeviceUUIDs("dev-a");
-            body->AddDeviceUUIDs("dev-b");
+            auto* body = req.MutableAcquireDevice();
+            body->SetDeviceUUID("dev-a");
             const auto resp = SendRecv(fd, req);
             ::close(fd);
 
             EXPECT_EQ(7u, resp.GetRequestId());
-            EXPECT_TRUE(resp.HasAcquireDevices());
+            EXPECT_TRUE(resp.HasAcquireDevice());
             EXPECT_FALSE(resp.HasProtocolError());
             EXPECT_EQ(1u, fx.Storage->AcquireCalls.size());
-            EXPECT_EQ(2u, fx.Storage->AcquireCalls[0].DeviceUUIDsSize());
-            EXPECT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-b", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(1));
+            EXPECT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUID());
 
             return 0;
         },
@@ -158,7 +155,7 @@ TEST(ServerTest, RoundTripsAcquireDevices)
     EXPECT_EQ(0, r);
 }
 
-TEST(ServerTest, RoundTripsReleaseDevices)
+TEST(ServerTest, RoundTripsReleaseDevice)
 {
     const int r = FiberScheduler::run(
         +[](int*) noexcept -> int
@@ -170,15 +167,14 @@ TEST(ServerTest, RoundTripsReleaseDevices)
 
             TDeviceProtocolRequest req;
             req.SetRequestId(11);
-            req.MutableReleaseDevices()->AddDeviceUUIDs("dev-x");
+            req.MutableReleaseDevice()->SetDeviceUUID("dev-x");
             const auto resp = SendRecv(fd, req);
             ::close(fd);
 
             EXPECT_EQ(11u, resp.GetRequestId());
-            EXPECT_TRUE(resp.HasReleaseDevices());
+            EXPECT_TRUE(resp.HasReleaseDevice());
             EXPECT_EQ(1u, fx.Storage->ReleaseCalls.size());
-            EXPECT_EQ(1u, fx.Storage->ReleaseCalls[0].DeviceUUIDsSize());
-            EXPECT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
+            EXPECT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUID());
 
             return 0;
         },
@@ -325,18 +321,18 @@ TEST(ServerTest, HandlesMultipleRequestsPerConnection)
             for (ui64 i = 1; i <= 3; ++i) {
                 TDeviceProtocolRequest req;
                 req.SetRequestId(i);
-                req.MutableAcquireDevices()->AddDeviceUUIDs(
+                req.MutableAcquireDevice()->SetDeviceUUID(
                     TStringBuilder() << "dev-" << i);
                 const auto resp = SendRecv(fd, req);
                 EXPECT_EQ(i, resp.GetRequestId());
-                EXPECT_TRUE(resp.HasAcquireDevices());
+                EXPECT_TRUE(resp.HasAcquireDevice());
             }
             ::close(fd);
 
             EXPECT_EQ(3u, fx.Storage->AcquireCalls.size());
-            EXPECT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUIDs(0));
+            EXPECT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUID());
+            EXPECT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUID());
+            EXPECT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUID());
 
             return 0;
         },

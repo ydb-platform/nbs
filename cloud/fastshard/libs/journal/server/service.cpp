@@ -92,6 +92,25 @@ NProto::TError ValidateReadPagesRequest(
     return {};
 }
 
+NProto::TDeviceInfo MakeDeviceInfo(const TJournalledDeviceConfig& config)
+{
+    const ui64 deviceSize = config.BlocksCount * config.BlockSize;
+    const ui64 journalSize = config.LogMetaSize + config.LogDataSize;
+
+    ui64 dataSize = 0;
+    if (journalSize < deviceSize) {
+        dataSize = deviceSize - journalSize;
+    }
+
+    NProto::TDeviceInfo info;
+    info.SetDeviceUUID(config.DeviceUUID);
+    info.SetBlockSize(config.BlockSize);
+    info.SetLogMetaSize(config.LogMetaSize);
+    info.SetLogDataSize(config.LogDataSize);
+    info.SetDataSize(dataSize);
+    return info;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TJournalledDeviceSpec
@@ -259,16 +278,29 @@ public:
         future.Wait();
     }
 
-    [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
-        NProto::TAcquireDevicesRequest request) final
+    [[nodiscard]] TFuture<NProto::TAcquireDeviceResponse> AcquireDevice(
+        NProto::TAcquireDeviceRequest request) final
     {
-        return DeviceManager->AcquireDevices(std::move(request));
+        const TString deviceUUID = request.GetDeviceUUID();
+        auto acquired = DeviceManager->AcquireDevice(std::move(request));
+        return acquired.Apply(
+            [weakSelf = weak_from_this(), deviceUUID](const auto& future)
+                -> TFuture<NProto::TAcquireDeviceResponse>
+            {
+                auto response = future.GetValue();
+                auto self = weakSelf.lock();
+                if (!self || HasError(response)) {
+                    return MakeFuture(std::move(response));
+                }
+
+                return self->AddJournalState(deviceUUID, std::move(response));
+            });
     }
 
-    [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
-        NProto::TReleaseDevicesRequest request) final
+    [[nodiscard]] TFuture<NProto::TReleaseDeviceResponse> ReleaseDevice(
+        NProto::TReleaseDeviceRequest request) final
     {
-        return DeviceManager->ReleaseDevices(std::move(request));
+        return DeviceManager->ReleaseDevice(std::move(request));
     }
 
     [[nodiscard]] TFuture<NProto::TFormatDeviceResponse> FormatDevice(
@@ -302,16 +334,7 @@ public:
         NProto::TListDevicesResponse response;
 
         for (const auto& device: SortedDevices) {
-            const auto& config = device->Config;
-            const ui64 deviceSize = config.BlocksCount * config.BlockSize;
-
-            auto& info = *response.AddDevices();
-            info.SetDeviceUUID(config.DeviceUUID);
-            info.SetBlockSize(config.BlockSize);
-            info.SetLogMetaSize(config.LogMetaSize);
-            info.SetLogDataSize(config.LogDataSize);
-            info.SetDataSize(
-                deviceSize - config.LogMetaSize - config.LogDataSize);
+            *response.AddDevices() = MakeDeviceInfo(device->Config);
         }
 
         return MakeFuture(std::move(response));
@@ -499,30 +522,36 @@ public:
                 TErrorResponse(std::move(error)));
         }
 
-        auto device = spec->GetDevice();
-        if (!device) {
+        // The config of a device that failed to start is not validated.
+        if (!spec->GetDevice()) {
             return MakeFuture<NProto::TDescribeDeviceResponse>(TErrorResponse(
                 E_INVALID_STATE,
                 TStringBuilder()
                     << "Device " << deviceUUID.Quote() << " is not started"));
         }
 
-        //
-        // Count the pages of the data part and of the journal apart: the
-        // journal parts do not hold user data
-        //
+        NProto::TDescribeDeviceResponse response;
+        *response.MutableDevice() = MakeDeviceInfo(spec->Config);
+        return MakeFuture(std::move(response));
+    }
 
-        const auto& config = spec->Config;
-        const ui64 deviceSize = config.BlocksCount * config.BlockSize;
-        const ui64 dataPageCount =
-            (deviceSize - config.LogMetaSize - config.LogDataSize) /
-            config.BlockSize;
-        const ui64 journalPageCount =
-            (config.LogMetaSize + config.LogDataSize) / config.BlockSize;
+private:
+    TFuture<NProto::TAcquireDeviceResponse> AddJournalState(
+        const TString& deviceUUID,
+        NProto::TAcquireDeviceResponse response)
+    {
+        IJournalledDevicePtr device;
+        if (auto* spec = DeviceSpecs.FindPtr(deviceUUID)) {
+            device = spec->GetDevice();
+        }
+
+        if (!device) {
+            return MakeFuture(std::move(response));
+        }
 
         return device->DescribeJournal().Apply(
-            [dataPageCount, journalPageCount](
-                const auto& future) -> NProto::TDescribeDeviceResponse
+            [response = std::move(response)](const auto& future) mutable
+                -> NProto::TAcquireDeviceResponse
             {
                 const auto& result = future.GetValue();
                 if (HasError(result)) {
@@ -531,17 +560,14 @@ public:
 
                 const auto& state = result.GetResult();
 
-                NProto::TDescribeDeviceResponse response;
-                response.SetDataPageCount(dataPageCount);
-                response.SetJournalPageCount(journalPageCount);
-                response.SetMaxSeenLsn(state.MaxSeenLsn);
-                response.SetLsnLowWatermark(state.LsnLowWatermark);
-                response.SetLastAckedLsn(state.LastAckedLsn);
-                return response;
+                auto& journal = *response.MutableJournalState();
+                journal.SetMaxSeenLsn(state.MaxSeenLsn);
+                journal.SetLsnLowWatermark(state.LsnLowWatermark);
+                journal.SetLastAckedLsn(state.LastAckedLsn);
+                return std::move(response);
             });
     }
 
-private:
     // Runs an operation on every device with at most |limit| of them in
     // flight: each device that completes lets the next one in.
     TFuture<void> RunOnDevices(ui32 limit, TDeviceOperation operation)

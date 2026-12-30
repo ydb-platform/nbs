@@ -22,7 +22,7 @@ struct TLoadTestConfig
     ui32 RequestTimeoutMs = 0;
     TString DeviceUUID;
     ui64 Generation = 0;
-    // Skip AcquireDevices / ReleaseDevices around the run.
+    // Skip AcquireDevice / ReleaseDevice around the run.
     bool NoAcquire = false;
 
     // Load shape.

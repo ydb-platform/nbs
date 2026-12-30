@@ -33,13 +33,13 @@ namespace {
 
 struct TTestBackend: public IServerBackend
 {
-    using TAcquireDevicesFunc =
-        std::function<TFuture<NProto::TAcquireDevicesResponse>(
-            NProto::TAcquireDevicesRequest)>;
+    using TAcquireDeviceFunc =
+        std::function<TFuture<NProto::TAcquireDeviceResponse>(
+            NProto::TAcquireDeviceRequest)>;
 
-    using TReleaseDevicesFunc =
-        std::function<TFuture<NProto::TReleaseDevicesResponse>(
-            NProto::TReleaseDevicesRequest)>;
+    using TReleaseDeviceFunc =
+        std::function<TFuture<NProto::TReleaseDeviceResponse>(
+            NProto::TReleaseDeviceRequest)>;
 
     using TFormatDeviceFunc =
         std::function<TFuture<NProto::TFormatDeviceResponse>(
@@ -72,8 +72,8 @@ struct TTestBackend: public IServerBackend
         std::function<TFuture<NProto::TDescribeDeviceResponse>(
             NProto::TDescribeDeviceRequest)>;
 
-    TAcquireDevicesFunc AcquireDevicesImpl;
-    TReleaseDevicesFunc ReleaseDevicesImpl;
+    TAcquireDeviceFunc AcquireDeviceImpl;
+    TReleaseDeviceFunc ReleaseDeviceImpl;
     TFormatDeviceFunc FormatDeviceImpl;
     TListDevicesFunc ListDevicesImpl;
     TReadPagesFunc ReadPagesImpl;
@@ -101,18 +101,18 @@ struct TTestBackend: public IServerBackend
         return MakeFuture(NProto::TError());
     }
 
-    [[nodiscard]] auto AcquireDevices(
-        NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] auto AcquireDevice(
+        NProto::TAcquireDeviceRequest request)
+        -> TFuture<NProto::TAcquireDeviceResponse> final
     {
-        return AcquireDevicesImpl(std::move(request));
+        return AcquireDeviceImpl(std::move(request));
     }
 
-    [[nodiscard]] auto ReleaseDevices(
-        NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] auto ReleaseDevice(
+        NProto::TReleaseDeviceRequest request)
+        -> TFuture<NProto::TReleaseDeviceResponse> final
     {
-        return ReleaseDevicesImpl(std::move(request));
+        return ReleaseDeviceImpl(std::move(request));
     }
 
     [[nodiscard]] auto FormatDevice(
@@ -323,27 +323,25 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
 
     Y_UNIT_TEST_F(ShouldDispatchRequestsToBackend, TFixture)
     {
-        const ui64 expectedAcquireDevicesRequestId = 10;
-        const ui64 expectedReleaseDevicesRequestId = 20;
+        const ui64 expectedAcquireDeviceRequestId = 10;
+        const ui64 expectedReleaseDeviceRequestId = 20;
         const ui64 expectedReadPagesRequestId = 30;
         const ui64 expectedWriteLogRecordRequestId = 40;
 
-        const auto expectedAcquireDevicesRequest = []
+        const auto expectedAcquireDeviceRequest = []
         {
-            NProto::TAcquireDevicesRequest proto;
+            NProto::TAcquireDeviceRequest proto;
 
             proto.MutableHeaders()->SetClientId("acquire");
             proto.MutableHeaders()->SetRequestTimeout(10'000);
-            proto.MutableDeviceUUIDs()->Add("uuid-1");
-            proto.MutableDeviceUUIDs()->Add("uuid-2");
-            proto.MutableDeviceUUIDs()->Add("uuid-3");
+            proto.SetDeviceUUID("uuid-1");
 
             return proto;
         }();
 
-        const auto expectedAcquireDevicesResponse = []
+        const auto expectedAcquireDeviceResponse = []
         {
-            NProto::TAcquireDevicesResponse proto;
+            NProto::TAcquireDeviceResponse proto;
 
             proto.MutableError()->SetCode(E_PRECONDITION_FAILED);
             proto.MutableError()->SetMessage("expected-acquire-device-error");
@@ -351,24 +349,20 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
             return proto;
         }();
 
-        const auto expectedReleaseDevicesRequest = []
+        const auto expectedReleaseDeviceRequest = []
         {
-            NProto::TReleaseDevicesRequest proto;
+            NProto::TReleaseDeviceRequest proto;
 
             proto.MutableHeaders()->SetClientId("release");
             proto.MutableHeaders()->SetRequestTimeout(1000);
-            proto.MutableDeviceUUIDs()->Add("uuid-4");
-            proto.MutableDeviceUUIDs()->Add("uuid-5");
-            proto.MutableDeviceUUIDs()->Add("uuid-6");
-            proto.MutableDeviceUUIDs()->Add("uuid-7");
-            proto.MutableDeviceUUIDs()->Add("uuid-8");
+            proto.SetDeviceUUID("uuid-4");
 
             return proto;
         }();
 
-        const auto expectedReleaseDevicesResponse = []
+        const auto expectedReleaseDeviceResponse = []
         {
-            NProto::TReleaseDevicesResponse proto;
+            NProto::TReleaseDeviceResponse proto;
 
             proto.MutableError()->SetCode(E_INVALID_STATE);
             proto.MutableError()->SetMessage("expected-release-device-error");
@@ -473,23 +467,23 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
         }();
 
         std::mutex mutex;
-        std::optional<NProto::TAcquireDevicesRequest> acquireDevicesRequest;
-        std::optional<NProto::TReleaseDevicesRequest> releaseDevicesRequest;
+        std::optional<NProto::TAcquireDeviceRequest> acquireDeviceRequest;
+        std::optional<NProto::TReleaseDeviceRequest> releaseDeviceRequest;
         std::optional<NProto::TReadPagesRequest> readPagesRequest;
         std::optional<NProto::TWriteLogRecordRequest> writeLogRecordRequest;
 
-        Backend->AcquireDevicesImpl = [&](auto request)
+        Backend->AcquireDeviceImpl = [&](auto request)
         {
             std::unique_lock lock(mutex);
-            acquireDevicesRequest = std::move(request);
-            return MakeFuture(expectedAcquireDevicesResponse);
+            acquireDeviceRequest = std::move(request);
+            return MakeFuture(expectedAcquireDeviceResponse);
         };
 
-        Backend->ReleaseDevicesImpl = [&](auto request)
+        Backend->ReleaseDeviceImpl = [&](auto request)
         {
             std::unique_lock lock(mutex);
-            releaseDevicesRequest = std::move(request);
-            return MakeFuture(expectedReleaseDevicesResponse);
+            releaseDeviceRequest = std::move(request);
+            return MakeFuture(expectedReleaseDeviceResponse);
         };
 
         Backend->ReadPagesImpl = [&](auto request)
@@ -510,17 +504,17 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
 
         {
             NProto::TDeviceProtocolRequest request;
-            request.SetRequestId(expectedAcquireDevicesRequestId);
-            request.MutableAcquireDevices()->CopyFrom(
-                expectedAcquireDevicesRequest);
+            request.SetRequestId(expectedAcquireDeviceRequestId);
+            request.MutableAcquireDevice()->CopyFrom(
+                expectedAcquireDeviceRequest);
             client.Send(request);
         }
 
         {
             NProto::TDeviceProtocolRequest request;
-            request.SetRequestId(expectedReleaseDevicesRequestId);
-            request.MutableReleaseDevices()->CopyFrom(
-                expectedReleaseDevicesRequest);
+            request.SetRequestId(expectedReleaseDeviceRequestId);
+            request.MutableReleaseDevice()->CopyFrom(
+                expectedReleaseDeviceRequest);
             client.Send(request);
         }
 
@@ -550,20 +544,20 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
             [](const auto& proto) { return proto.GetRequestId(); });
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedAcquireDevicesRequestId,
+            expectedAcquireDeviceRequestId,
             responses[0].GetRequestId());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedAcquireDevicesResponse.DebugString(),
-            responses[0].GetAcquireDevices().DebugString());
+            expectedAcquireDeviceResponse.DebugString(),
+            responses[0].GetAcquireDevice().DebugString());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedReleaseDevicesRequestId,
+            expectedReleaseDeviceRequestId,
             responses[1].GetRequestId());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedReleaseDevicesResponse.DebugString(),
-            responses[1].GetReleaseDevices().DebugString());
+            expectedReleaseDeviceResponse.DebugString(),
+            responses[1].GetReleaseDevice().DebugString());
 
         UNIT_ASSERT_VALUES_EQUAL(
             expectedReadPagesRequestId,
@@ -581,18 +575,18 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
             expectedWriteLogRecordResponse.DebugString(),
             responses[3].GetWriteLogRecord().DebugString());
 
-        UNIT_ASSERT(acquireDevicesRequest);
-        UNIT_ASSERT(releaseDevicesRequest);
+        UNIT_ASSERT(acquireDeviceRequest);
+        UNIT_ASSERT(releaseDeviceRequest);
         UNIT_ASSERT(readPagesRequest);
         UNIT_ASSERT(writeLogRecordRequest);
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedAcquireDevicesRequest.DebugString(),
-            acquireDevicesRequest->DebugString());
+            expectedAcquireDeviceRequest.DebugString(),
+            acquireDeviceRequest->DebugString());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            expectedReleaseDevicesRequest.DebugString(),
-            releaseDevicesRequest->DebugString());
+            expectedReleaseDeviceRequest.DebugString(),
+            releaseDeviceRequest->DebugString());
 
         UNIT_ASSERT_VALUES_EQUAL(
             expectedReadPagesRequest.DebugString(),
@@ -607,9 +601,9 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
     {
         const ui32 requestCount = 100;
 
-        Backend->AcquireDevicesImpl = [&](auto)
+        Backend->AcquireDeviceImpl = [&](auto)
         {
-            return MakeFuture(NProto::TAcquireDevicesResponse());
+            return MakeFuture(NProto::TAcquireDeviceResponse());
         };
 
         TTestClient client1{Port};
@@ -620,7 +614,7 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
             for (ui32 i = 0; i != requestCount; ++i) {
                 NProto::TDeviceProtocolRequest request;
                 request.SetRequestId(i);
-                request.MutableAcquireDevices();
+                request.MutableAcquireDevice();
                 client.Send(request);
             }
         };
@@ -675,11 +669,11 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
         std::mutex lock;
         std::set<std::thread::id> actualThreads;
 
-        Backend->AcquireDevicesImpl = [&](auto)
+        Backend->AcquireDeviceImpl = [&](auto)
         {
             std::lock_guard guard(lock);
             actualThreads.insert(std::this_thread::get_id());
-            return MakeFuture(NProto::TAcquireDevicesResponse());
+            return MakeFuture(NProto::TAcquireDeviceResponse());
         };
 
         for (ui32 i = 0; i != clientCount; ++i) {
@@ -689,14 +683,14 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
         for (ui32 i = 0; i != clientCount; ++i) {
             NProto::TDeviceProtocolRequest request;
             request.SetRequestId(i);
-            request.MutableAcquireDevices();
+            request.MutableAcquireDevice();
             Clients[i]->Send(request);
         }
 
         for (ui32 i = 0; i != clientCount; ++i) {
             const auto response = Clients[i]->Receive();
             UNIT_ASSERT_VALUES_EQUAL(i, response.GetRequestId());
-            UNIT_ASSERT(response.HasAcquireDevices());
+            UNIT_ASSERT(response.HasAcquireDevice());
         }
 
         //
@@ -880,26 +874,26 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
         {
             NProto::TDeviceProtocolRequest request;
             request.SetRequestId(requestId);
-            request.MutableAcquireDevices();
+            request.MutableAcquireDevice();
             client.Send(request);
 
             auto response = client.Receive();
 
             UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
-            return response.GetAcquireDevices().GetError();
+            return response.GetAcquireDevice().GetError();
         };
 
         auto release = [&]
         {
             NProto::TDeviceProtocolRequest request;
             request.SetRequestId(requestId);
-            request.MutableReleaseDevices();
+            request.MutableReleaseDevice();
             client.Send(request);
 
             auto response = client.Receive();
 
             UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
-            return response.GetReleaseDevices().GetError();
+            return response.GetReleaseDevice().GetError();
         };
 
         auto readPages = [&]
@@ -928,14 +922,14 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
             return response.GetWriteLogRecord().GetError();
         };
 
-        Backend->AcquireDevicesImpl =
-            [](auto) -> TFuture<NProto::TAcquireDevicesResponse>
+        Backend->AcquireDeviceImpl =
+            [](auto) -> TFuture<NProto::TAcquireDeviceResponse>
         {
             throw TServiceError(E_FAIL) << "acquire-inline-error";
         };
 
-        Backend->ReleaseDevicesImpl =
-            [](auto) -> TFuture<NProto::TReleaseDevicesResponse>
+        Backend->ReleaseDeviceImpl =
+            [](auto) -> TFuture<NProto::TReleaseDeviceResponse>
         {
             throw TServiceError(E_FAIL) << "release-inline-error";
         };
@@ -955,16 +949,16 @@ Y_UNIT_TEST_SUITE(TDeviceTCPServerTest)
         UNIT_ASSERT_VALUES_EQUAL(E_FAIL, readPages().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(E_FAIL, writeLogRecord().GetCode());
 
-        Backend->AcquireDevicesImpl = [](auto)
+        Backend->AcquireDeviceImpl = [](auto)
         {
-            return MakeErrorFuture<NProto::TAcquireDevicesResponse>(
+            return MakeErrorFuture<NProto::TAcquireDeviceResponse>(
                 std::make_exception_ptr(
                     TServiceError{E_ARGUMENT} << "acquire-async-error"));
         };
 
-        Backend->ReleaseDevicesImpl = [](auto)
+        Backend->ReleaseDeviceImpl = [](auto)
         {
-            return MakeErrorFuture<NProto::TReleaseDevicesResponse>(
+            return MakeErrorFuture<NProto::TReleaseDeviceResponse>(
                 std::make_exception_ptr(
                     TServiceError{E_ARGUMENT} << "release-async-error"));
         };
@@ -1006,28 +1000,24 @@ struct TInMemoryDeviceManager final: public IDeviceManager
     THashMap<TString, IDevicePtr> Devices;
     THashMap<TString, TString> Owners;   // device UUID -> client id
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] auto AcquireDevice(NProto::TAcquireDeviceRequest request)
+        -> TFuture<NProto::TAcquireDeviceResponse> final
     {
         std::lock_guard lock(Lock);
 
-        for (const auto& uuid: request.GetDeviceUUIDs()) {
-            Owners[uuid] = request.GetHeaders().GetClientId();
-        }
+        Owners[request.GetDeviceUUID()] = request.GetHeaders().GetClientId();
 
-        return MakeFuture<NProto::TAcquireDevicesResponse>();
+        return MakeFuture<NProto::TAcquireDeviceResponse>();
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] auto ReleaseDevice(NProto::TReleaseDeviceRequest request)
+        -> TFuture<NProto::TReleaseDeviceResponse> final
     {
         std::lock_guard lock(Lock);
 
-        for (const auto& uuid: request.GetDeviceUUIDs()) {
-            Owners.erase(uuid);
-        }
+        Owners.erase(request.GetDeviceUUID());
 
-        return MakeFuture<NProto::TReleaseDevicesResponse>();
+        return MakeFuture<NProto::TReleaseDeviceResponse>();
     }
 
     [[nodiscard]] NProto::TError AccessDevice(
@@ -1132,13 +1122,13 @@ struct TServiceFixture: public NUnitTest::TBaseFixture
     NProto::TError AcquireDevice(const TString& clientId)
     {
         NProto::TDeviceProtocolRequest request;
-        auto& proto = *request.MutableAcquireDevices();
+        auto& proto = *request.MutableAcquireDevice();
         proto.MutableHeaders()->SetClientId(clientId);
-        *proto.MutableDeviceUUIDs()->Add() = DeviceUUID;
+        proto.SetDeviceUUID(DeviceUUID);
 
         auto response = Execute(std::move(request));
-        UNIT_ASSERT(response.HasAcquireDevices());
-        return response.GetAcquireDevices().GetError();
+        UNIT_ASSERT(response.HasAcquireDevice());
+        return response.GetAcquireDevice().GetError();
     }
 
     NProto::TError WritePage(

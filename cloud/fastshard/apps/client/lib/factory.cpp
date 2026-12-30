@@ -1,13 +1,13 @@
 #include "factory.h"
 
-#include "acquire_devices.h"
+#include "acquire_device.h"
 #include "advance_lsn_low_watermark.h"
 #include "describe_device.h"
 #include "format_device.h"
 #include "list_devices.h"
 #include "read_journal_tail.h"
 #include "read_pages.h"
-#include "release_devices.h"
+#include "release_device.h"
 #include "write_log_record.h"
 #include "write_pages.h"
 

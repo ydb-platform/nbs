@@ -49,14 +49,13 @@ protected:
         }
 
         if (!Proto) {
-            auto& out = GetOutputStream();
-            out << "DataPageCount: " << response.GetDataPageCount() << Endl;
-            out << "JournalPageCount: "
-                << response.GetJournalPageCount() << Endl;
-            out << "MaxSeenLsn: " << response.GetMaxSeenLsn() << Endl;
-            out << "LsnLowWatermark: "
-                << response.GetLsnLowWatermark() << Endl;
-            out << "LastAckedLsn: " << response.GetLastAckedLsn() << Endl;
+            const auto& device = response.GetDevice();
+            GetOutputStream()
+                << "DeviceUUID: " << device.GetDeviceUUID()
+                << " BlockSize: " << device.GetBlockSize()
+                << " LogMetaSize: " << device.GetLogMetaSize()
+                << " LogDataSize: " << device.GetLogDataSize()
+                << " DataSize: " << device.GetDataSize() << Endl;
         }
         return true;
     }

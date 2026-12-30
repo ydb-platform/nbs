@@ -16,7 +16,7 @@ namespace NCloud::NFastShard::NJdServer {
  * The devices handed out are views of page ranges of |device|.
  *
  * A client acquires the device as its writer or as one of its readers,
- * according to the access mode, and holds it until ReleaseDevices. Only the
+ * according to the access mode, and holds it until ReleaseDevice. Only the
  * writer may write, only the writer and the readers may read. A writer with a
  * higher generation takes the device over; a writer with a lower generation
  * than the writer's last acquire or release is rejected, unless its

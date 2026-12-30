@@ -15,16 +15,6 @@ void OutHeaders(IOutputStream& out, const TRequest& request)
 }
 
 template <typename TRequest>
-void OutDeviceUUIDs(IOutputStream& out, const TRequest& request)
-{
-    out << ", devices: [";
-    for (size_t i = 0; i < request.DeviceUUIDsSize(); ++i) {
-        out << (i ? ", " : "") << request.GetDeviceUUIDs(i).Quote();
-    }
-    out << "]";
-}
-
-template <typename TRequest>
 void OutDeviceUUID(IOutputStream& out, const TRequest& request)
 {
     out << ", device: " << request.GetDeviceUUID().Quote();
@@ -46,20 +36,20 @@ void OutPageGroups(IOutputStream& out, const TRequest& request)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString DescribeRequest(const NProto::TAcquireDevicesRequest& request)
+TString DescribeRequest(const NProto::TAcquireDeviceRequest& request)
 {
     TStringBuilder out;
     OutHeaders(out.Out, request);
-    OutDeviceUUIDs(out.Out, request);
+    OutDeviceUUID(out.Out, request);
     out << ", generation: " << request.GetGeneration();
     return out;
 }
 
-TString DescribeRequest(const NProto::TReleaseDevicesRequest& request)
+TString DescribeRequest(const NProto::TReleaseDeviceRequest& request)
 {
     TStringBuilder out;
     OutHeaders(out.Out, request);
-    OutDeviceUUIDs(out.Out, request);
+    OutDeviceUUID(out.Out, request);
     return out;
 }
 

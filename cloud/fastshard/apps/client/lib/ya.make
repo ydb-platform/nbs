@@ -1,7 +1,7 @@
 LIBRARY()
 
 SRCS(
-    acquire_devices.cpp
+    acquire_device.cpp
     advance_lsn_low_watermark.cpp
     app.cpp
     command.cpp
@@ -11,7 +11,7 @@ SRCS(
     list_devices.cpp
     read_journal_tail.cpp
     read_pages.cpp
-    release_devices.cpp
+    release_device.cpp
     write_log_record.cpp
     write_pages.cpp
 )

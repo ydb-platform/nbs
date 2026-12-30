@@ -261,14 +261,14 @@ private:
             return true;
         }
 
-        NProto::TAcquireDevicesRequest request;
+        NProto::TAcquireDeviceRequest request;
         PrepareHeaders(*request.MutableHeaders());
-        request.AddDeviceUUIDs(Config.DeviceUUID);
+        request.SetDeviceUUID(Config.DeviceUUID);
         request.SetGeneration(Config.Generation);
         auto response =
-            Client->AcquireDevices(StoppableCtx, std::move(request));
+            Client->AcquireDevice(StoppableCtx, std::move(request));
         if (HasError(response)) {
-            SetupError = "AcquireDevices: " + FormatError(response.GetError());
+            SetupError = "AcquireDevice: " + FormatError(response.GetError());
             return false;
         }
         return true;
@@ -355,14 +355,14 @@ private:
             return;
         }
 
-        NProto::TReleaseDevicesRequest request;
+        NProto::TReleaseDeviceRequest request;
         PrepareHeaders(*request.MutableHeaders());
-        request.AddDeviceUUIDs(Config.DeviceUUID);
+        request.SetDeviceUUID(Config.DeviceUUID);
         auto response =
-            Client->ReleaseDevices(PersistentCtx, std::move(request));
+            Client->ReleaseDevice(PersistentCtx, std::move(request));
         if (HasError(response)) {
             SILK_ERROR(
-                "ReleaseDevices: %s",
+                "ReleaseDevice: %s",
                 FormatError(response.GetError()).c_str());
         }
     }

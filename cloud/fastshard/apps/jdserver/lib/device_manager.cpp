@@ -45,8 +45,8 @@ public:
 
     // IDeviceManager
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] auto AcquireDevice(NProto::TAcquireDeviceRequest request)
+        -> TFuture<NProto::TAcquireDeviceResponse> final
     {
         const auto& clientId = request.GetHeaders().GetClientId();
         const ui32 generation = request.GetGeneration();
@@ -54,8 +54,8 @@ public:
 
         std::lock_guard lock(Lock);
 
-        if (auto error = Lookup(request.GetDeviceUUIDs()); HasError(error)) {
-            return MakeFuture<NProto::TAcquireDevicesResponse>(
+        if (auto error = Lookup(request.GetDeviceUUID()); HasError(error)) {
+            return MakeFuture<NProto::TAcquireDeviceResponse>(
                 TErrorResponse(error));
         }
 
@@ -72,11 +72,11 @@ public:
                 if (auto error = CheckGeneration(clientId, generation);
                     HasError(error))
                 {
-                    return MakeFuture<NProto::TAcquireDevicesResponse>(
+                    return MakeFuture<NProto::TAcquireDeviceResponse>(
                         TErrorResponse(error));
                 }
                 if (Writer && *Writer != clientId && generation <= Generation) {
-                    return MakeFuture<NProto::TAcquireDevicesResponse>(
+                    return MakeFuture<NProto::TAcquireDeviceResponse>(
                         TErrorResponse(
                             E_BS_INVALID_SESSION,
                             TStringBuilder()
@@ -93,26 +93,26 @@ public:
                 break;
 
             default:
-                return MakeFuture<NProto::TAcquireDevicesResponse>(
+                return MakeFuture<NProto::TAcquireDeviceResponse>(
                     TErrorResponse(
                         E_ARGUMENT,
                         TStringBuilder() << "unknown access mode "
                                          << static_cast<int>(accessMode)));
         }
 
-        return MakeFuture<NProto::TAcquireDevicesResponse>();
+        return MakeFuture<NProto::TAcquireDeviceResponse>();
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] auto ReleaseDevice(NProto::TReleaseDeviceRequest request)
+        -> TFuture<NProto::TReleaseDeviceResponse> final
     {
         const auto& clientId = request.GetHeaders().GetClientId();
         const ui32 generation = request.GetGeneration();
 
         std::lock_guard lock(Lock);
 
-        if (auto error = Lookup(request.GetDeviceUUIDs()); HasError(error)) {
-            return MakeFuture<NProto::TReleaseDevicesResponse>(
+        if (auto error = Lookup(request.GetDeviceUUID()); HasError(error)) {
+            return MakeFuture<NProto::TReleaseDeviceResponse>(
                 TErrorResponse(error));
         }
 
@@ -123,7 +123,7 @@ public:
             if (auto error = CheckGeneration(clientId, generation);
                 HasError(error))
             {
-                return MakeFuture<NProto::TReleaseDevicesResponse>(
+                return MakeFuture<NProto::TReleaseDeviceResponse>(
                     TErrorResponse(error));
             }
             Writer.reset();
@@ -131,7 +131,7 @@ public:
         }
         Readers.erase(clientId);
 
-        return MakeFuture<NProto::TReleaseDevicesResponse>();
+        return MakeFuture<NProto::TReleaseDeviceResponse>();
     }
 
     [[nodiscard]] NProto::TError AccessDevice(
@@ -188,23 +188,6 @@ private:
                 E_NOT_FOUND,
                 TStringBuilder()
                     << "Device " << deviceUUID.Quote() << " not found");
-        }
-
-        return {};
-    }
-
-    // Checks that the request names the configured device and nothing else.
-    template <typename TDeviceUUIDs>
-    NProto::TError Lookup(const TDeviceUUIDs& deviceUUIDs) const
-    {
-        if (deviceUUIDs.empty()) {
-            return MakeError(E_ARGUMENT, "the request names no devices");
-        }
-
-        for (const auto& uuid: deviceUUIDs) {
-            if (auto error = Lookup(uuid); HasError(error)) {
-                return error;
-            }
         }
 
         return {};

@@ -114,29 +114,31 @@ struct TTestDeviceManager final: public IDeviceManager
     // The clients that have acquired the devices.
     THashSet<TString> Clients;
 
-    TVector<NProto::TAcquireDevicesRequest> AcquireDevicesRequests;
-    TVector<NProto::TReleaseDevicesRequest> ReleaseDevicesRequests;
+    TVector<NProto::TAcquireDeviceRequest> AcquireDeviceRequests;
+    TVector<NProto::TReleaseDeviceRequest> ReleaseDeviceRequests;
     TVector<TAccessDeviceCall> AccessDeviceCalls;
     TVector<TZeroPagesCall> ZeroPagesCalls;
 
     NProto::TError ZeroPagesError;
+    NProto::TError AcquireDeviceError =
+        MakeError(E_BS_INVALID_SESSION, "acquire");
 
-    [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
-        NProto::TAcquireDevicesRequest request) final
+    [[nodiscard]] TFuture<NProto::TAcquireDeviceResponse> AcquireDevice(
+        NProto::TAcquireDeviceRequest request) final
     {
-        AcquireDevicesRequests.push_back(std::move(request));
+        AcquireDeviceRequests.push_back(std::move(request));
 
-        NProto::TAcquireDevicesResponse response;
-        *response.MutableError() = MakeError(E_BS_INVALID_SESSION, "acquire");
+        NProto::TAcquireDeviceResponse response;
+        *response.MutableError() = AcquireDeviceError;
         return MakeFuture(std::move(response));
     }
 
-    [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
-        NProto::TReleaseDevicesRequest request) final
+    [[nodiscard]] TFuture<NProto::TReleaseDeviceResponse> ReleaseDevice(
+        NProto::TReleaseDeviceRequest request) final
     {
-        ReleaseDevicesRequests.push_back(std::move(request));
+        ReleaseDeviceRequests.push_back(std::move(request));
 
-        NProto::TReleaseDevicesResponse response;
+        NProto::TReleaseDeviceResponse response;
         *response.MutableError() = MakeError(E_REJECTED, "release");
         return MakeFuture(std::move(response));
     }
@@ -599,7 +601,7 @@ struct TFixture: public NUnitTest::TBaseFixture
     }
 
     // Sends each kind of request that reaches the journalled device, i.e.
-    // all of them but FormatDevice.
+    // all of them but FormatDevice and DescribeDevice.
     TResponses SendJournalledDeviceRequests(
         const TString& deviceUUID,
         const TString& clientId)
@@ -642,13 +644,6 @@ struct TFixture: public NUnitTest::TBaseFixture
                  .GetValueSync()
                  .GetError(),
              NProto::ACCESS_READ_WRITE},
-            {Service
-                 ->DescribeDevice(MakeRequest<NProto::TDescribeDeviceRequest>(
-                     deviceUUID,
-                     clientId))
-                 .GetValueSync()
-                 .GetError(),
-             NProto::ACCESS_READ_ONLY},
         };
     }
 
@@ -993,46 +988,46 @@ Y_UNIT_TEST_SUITE(TServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(0, Devices[0]->StopCount.load());
     }
 
-    Y_UNIT_TEST_F(ShouldForwardAcquireAndReleaseDevices, TFixture)
+    Y_UNIT_TEST_F(ShouldForwardAcquireAndReleaseDevice, TFixture)
     {
         {
-            NProto::TAcquireDevicesRequest request;
+            NProto::TAcquireDeviceRequest request;
             request.MutableHeaders()->SetClientId(ClientId);
-            *request.MutableDeviceUUIDs()->Add() = Configs[0].DeviceUUID;
+            request.SetDeviceUUID(Configs[0].DeviceUUID);
             request.SetFastshardId("fastshard-id");
             request.SetGeneration(42);
 
             const auto response =
-                Service->AcquireDevices(request).GetValueSync();
+                Service->AcquireDevice(request).GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL(
                 E_BS_INVALID_SESSION,
                 response.GetError().GetCode());
 
             UNIT_ASSERT_VALUES_EQUAL(
                 1,
-                DeviceManager->AcquireDevicesRequests.size());
+                DeviceManager->AcquireDeviceRequests.size());
             UNIT_ASSERT_VALUES_EQUAL(
                 request.DebugString(),
-                DeviceManager->AcquireDevicesRequests[0].DebugString());
+                DeviceManager->AcquireDeviceRequests[0].DebugString());
         }
 
         {
-            NProto::TReleaseDevicesRequest request;
+            NProto::TReleaseDeviceRequest request;
             request.MutableHeaders()->SetClientId(ClientId);
-            *request.MutableDeviceUUIDs()->Add() = Configs[0].DeviceUUID;
+            request.SetDeviceUUID(Configs[0].DeviceUUID);
             request.SetFastshardId("fastshard-id");
             request.SetGeneration(42);
 
             const auto response =
-                Service->ReleaseDevices(request).GetValueSync();
+                Service->ReleaseDevice(request).GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response.GetError().GetCode());
 
             UNIT_ASSERT_VALUES_EQUAL(
                 1,
-                DeviceManager->ReleaseDevicesRequests.size());
+                DeviceManager->ReleaseDeviceRequests.size());
             UNIT_ASSERT_VALUES_EQUAL(
                 request.DebugString(),
-                DeviceManager->ReleaseDevicesRequests[0].DebugString());
+                DeviceManager->ReleaseDeviceRequests[0].DebugString());
         }
     }
 
@@ -1614,17 +1609,52 @@ Y_UNIT_TEST_SUITE(TServiceTest)
         }
     }
 
-    Y_UNIT_TEST_F(ShouldDescribeDevice, TFixture)
+    Y_UNIT_TEST_F(ShouldReturnJournalStateOnAcquire, TFixture)
     {
         StartService();
 
+        // second device is stopped
+        DeviceManager->AcquireDeviceError = {};
         Devices[0]->JournalState = {
             .MaxSeenLsn = 9,
             .LsnLowWatermark = 5,
             .LastAckedLsn = 7,
         };
+        const auto stopped = StopDevice(Configs[1].DeviceUUID);
+        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, stopped.GetCode(), FormatError(stopped));
+
+        // first device: journal state in reply
+        NProto::TAcquireDeviceRequest request;
+        request.MutableHeaders()->SetClientId(ClientId);
+        request.SetDeviceUUID(Configs[0].DeviceUUID);
+
+        NProto::TAcquireDeviceResponse expected;
+        expected.MutableError();
+        auto& journal = *expected.MutableJournalState();
+        journal.SetMaxSeenLsn(9);
+        journal.SetLsnLowWatermark(5);
+        journal.SetLastAckedLsn(7);
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected.DebugString(),
+            Service->AcquireDevice(request).GetValueSync().DebugString());
+
+        // stopped device: no journal state
+        request.SetDeviceUUID(Configs[1].DeviceUUID);
+        expected.ClearJournalState();
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected.DebugString(),
+            Service->AcquireDevice(request).GetValueSync().DebugString());
+    }
+
+    Y_UNIT_TEST_F(ShouldDescribeDevice, TFixture)
+    {
+        StartService();
 
         const auto& config = Configs[0];
+
+        // the device is described as it is listed
+        const auto devices =
+            Service->ListDevices(NProto::TListDevicesRequest()).GetValueSync();
 
         const auto response =
             Service
@@ -1634,18 +1664,24 @@ Y_UNIT_TEST_SUITE(TServiceTest)
                 .GetValueSync();
         const auto& error = response.GetError();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(
+            devices.GetDevices(0).DebugString(),
+            response.GetDevice().DebugString());
 
-        // the journal parts are not counted: 1024 - 16 - 64
+        // stopped device: refused
+        const auto stopped = StopDevice(config.DeviceUUID);
+        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, stopped.GetCode(), FormatError(stopped));
 
-        UNIT_ASSERT_VALUES_EQUAL(944, response.GetDataPageCount());
-
-        // both parts of the journal are counted: 16 + 64
-
-        UNIT_ASSERT_VALUES_EQUAL(80, response.GetJournalPageCount());
-
-        UNIT_ASSERT_VALUES_EQUAL(9, response.GetMaxSeenLsn());
-        UNIT_ASSERT_VALUES_EQUAL(5, response.GetLsnLowWatermark());
-        UNIT_ASSERT_VALUES_EQUAL(7, response.GetLastAckedLsn());
+        const auto refused =
+            Service
+                ->DescribeDevice(MakeRequest<NProto::TDescribeDeviceRequest>(
+                    config.DeviceUUID,
+                    ClientId))
+                .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_INVALID_STATE,
+            refused.GetError().GetCode(),
+            FormatError(refused.GetError()));
     }
 
     Y_UNIT_TEST_F(ShouldListDevicesSortedByUUID, TFixture)
@@ -1682,6 +1718,28 @@ Y_UNIT_TEST_SUITE(TServiceTest)
                 Sprintf("uuid-%02u", i + 1),
                 response.GetDevices(i).GetDeviceUUID());
         }
+    }
+
+    Y_UNIT_TEST_F(ShouldListDeviceWithJournalLargerThanDevice, TFixture)
+    {
+        // the journal takes 17 blocks of a device of 16
+        auto service = CreateService(
+            Executor,
+            DeviceManager,
+            Factory,
+            {{.DeviceUUID = "uuid-small",
+              .BlocksCount = 16,
+              .BlockSize = DefaultBlockSize,
+              .LogMetaSize = DefaultBlockSize,
+              .LogDataSize = 16 * DefaultBlockSize}},
+            1);
+
+        const auto response =
+            service->ListDevices(NProto::TListDevicesRequest()).GetValueSync();
+
+        // the device is listed with no data
+        UNIT_ASSERT_VALUES_EQUAL(1, response.DevicesSize());
+        UNIT_ASSERT_VALUES_EQUAL(0, response.GetDevices(0).GetDataSize());
     }
 
     Y_UNIT_TEST_F(ShouldListDevicesWithoutAccessCheck, TFixture)

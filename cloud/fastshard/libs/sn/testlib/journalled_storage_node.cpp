@@ -58,6 +58,19 @@ NProto::TError CheckDeviceUUID(
     return {};
 }
 
+NProto::TDeviceInfo MakeDeviceInfo(
+    const TString& deviceUUID,
+    const TJournalledDeviceLayout& layout)
+{
+    NProto::TDeviceInfo info;
+    info.SetDeviceUUID(deviceUUID);
+    info.SetBlockSize(layout.PageSize);
+    info.SetLogMetaSize(layout.LogMetaPageCount * layout.PageSize);
+    info.SetLogDataSize(layout.LogDataPageCount * layout.PageSize);
+    info.SetDataSize(layout.DataPageCount * layout.PageSize);
+    return info;
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -119,19 +132,35 @@ void TJournalledStorageNode::Stop()
     Started = false;
 }
 
-NProto::TAcquireDevicesResponse TJournalledStorageNode::AcquireDevices(
+NProto::TAcquireDeviceResponse TJournalledStorageNode::AcquireDevice(
     TFastShardContext&,
-    NProto::TAcquireDevicesRequest)
+    NProto::TAcquireDeviceRequest)
 {
-    ++Counters.AcquireDevices;
-    return {};
+    ++Counters.AcquireDevice;
+    if (!Started) {
+        return {};
+    }
+
+    auto result = WaitInFiber(Device->DescribeJournal());
+    if (HasError(result)) {
+        return TErrorResponse(result.GetError());
+    }
+
+    const auto& state = result.GetResult();
+
+    NProto::TAcquireDeviceResponse response;
+    auto& journal = *response.MutableJournalState();
+    journal.SetMaxSeenLsn(state.MaxSeenLsn);
+    journal.SetLsnLowWatermark(state.LsnLowWatermark);
+    journal.SetLastAckedLsn(state.LastAckedLsn);
+    return response;
 }
 
-NProto::TReleaseDevicesResponse TJournalledStorageNode::ReleaseDevices(
+NProto::TReleaseDeviceResponse TJournalledStorageNode::ReleaseDevice(
     TFastShardContext&,
-    NProto::TReleaseDevicesRequest)
+    NProto::TReleaseDeviceRequest)
 {
-    ++Counters.ReleaseDevices;
+    ++Counters.ReleaseDevice;
     return {};
 }
 
@@ -150,12 +179,7 @@ NProto::TListDevicesResponse TJournalledStorageNode::ListDevices(
     ++Counters.ListDevices;
 
     NProto::TListDevicesResponse response;
-    auto& info = *response.AddDevices();
-    info.SetDeviceUUID(DeviceUUID);
-    info.SetBlockSize(Layout.PageSize);
-    info.SetLogMetaSize(Layout.LogMetaPageCount * Layout.PageSize);
-    info.SetLogDataSize(Layout.LogDataPageCount * Layout.PageSize);
-    info.SetDataSize(Layout.DataPageCount * Layout.PageSize);
+    *response.AddDevices() = MakeDeviceInfo(DeviceUUID, Layout);
     return response;
 }
 
@@ -287,20 +311,8 @@ NProto::TDescribeDeviceResponse TJournalledStorageNode::DescribeDevice(
         return TErrorResponse(E_INVALID_STATE, "not started");
     }
 
-    auto result = WaitInFiber(Device->DescribeJournal());
-    if (HasError(result)) {
-        return TErrorResponse(result.GetError());
-    }
-
-    const auto& state = result.GetResult();
-
     NProto::TDescribeDeviceResponse response;
-    response.SetDataPageCount(Layout.DataPageCount);
-    response.SetJournalPageCount(
-        Layout.LogMetaPageCount + Layout.LogDataPageCount);
-    response.SetMaxSeenLsn(state.MaxSeenLsn);
-    response.SetLsnLowWatermark(state.LsnLowWatermark);
-    response.SetLastAckedLsn(state.LastAckedLsn);
+    *response.MutableDevice() = MakeDeviceInfo(DeviceUUID, Layout);
     return response;
 }
 

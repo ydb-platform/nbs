@@ -104,7 +104,7 @@ TEST(TFastShardLoadTest, ShouldRunMixedLoadAgainstFakeStorageNode)
 
     // acquired once with the configured generation, released once
     ASSERT_EQ(1u, storage->AcquireCalls.size());
-    EXPECT_EQ("dev", storage->AcquireCalls[0].GetDeviceUUIDs(0));
+    EXPECT_EQ("dev", storage->AcquireCalls[0].GetDeviceUUID());
     EXPECT_EQ(7u, storage->AcquireCalls[0].GetGeneration());
     EXPECT_EQ(
         "fastshard-loadtest",

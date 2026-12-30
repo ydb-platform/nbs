@@ -10,8 +10,8 @@ namespace NCloud::NFastShard {
 ////////////////////////////////////////////////////////////////////////////////
 
 #define SN_METHODS(xxx, ...)                                                   \
-    xxx(AcquireDevices, __VA_ARGS__)                                           \
-    xxx(ReleaseDevices, __VA_ARGS__)                                           \
+    xxx(AcquireDevice, __VA_ARGS__)                                           \
+    xxx(ReleaseDevice, __VA_ARGS__)                                           \
     xxx(FormatDevice, __VA_ARGS__)                                             \
     xxx(ListDevices, __VA_ARGS__)                                              \
     xxx(ReadPages, __VA_ARGS__)                                                \
