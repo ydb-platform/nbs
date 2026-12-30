@@ -101,6 +101,7 @@ func RegisterForExecution(
 		err = taskRegistry.RegisterForExecution("dataplane.MigrateSnapshotTask", func() tasks.Task {
 			return &migrateSnapshotTask{
 				config:     config,
+				scheduler:  taskScheduler,
 				srcStorage: storage,
 				dstStorage: migrationDstStorage,
 				useS3:      useS3InMigration,
@@ -119,6 +120,22 @@ func RegisterForExecution(
 				scheduler:  taskScheduler,
 			}
 		})
+		if err != nil {
+			return err
+		}
+
+		// Reads the snapshot from the destination storage. It is a task type
+		// of its own, so only the nodes that have this storage execute it.
+		err = taskRegistry.RegisterForExecution(
+			"dataplane.ComputeDstSnapshotChecksum",
+			func() tasks.Task {
+				return &computeSnapshotChecksumTask{
+					config:            config,
+					performanceConfig: performanceConfig,
+					storage:           migrationDstStorage,
+				}
+			},
+		)
 		if err != nil {
 			return err
 		}
@@ -461,6 +478,7 @@ var newTaskByTaskType = map[string]func() tasks.Task{
 	"dataplane.TransferFromSnapshotToDisk":  func() tasks.Task { return &transferFromSnapshotToDiskTask{} },
 	"dataplane.TransferFromBackupToDisk":    func() tasks.Task { return &transferFromBackupToDiskTask{} },
 	"dataplane.ComputeSnapshotChecksum":     func() tasks.Task { return &computeSnapshotChecksumTask{} },
+	"dataplane.ComputeDstSnapshotChecksum":  func() tasks.Task { return &computeSnapshotChecksumTask{} },
 	"dataplane.TransferFromDiskToDisk":      func() tasks.Task { return &transferFromDiskToDiskTask{} },
 	"dataplane.ReplicateDisk":               func() tasks.Task { return &replicateDiskTask{} },
 	"dataplane.DeleteSnapshot":              func() tasks.Task { return &deleteSnapshotTask{} },
