@@ -70,7 +70,7 @@ Chunks of one blob have different uncompressed sizes because of this, so the met
 
 ### Coverage
 
-A range is rewritten only when Compaction selects it. 
+A range is rewritten only when Compaction selects it.
 
 A range with one blob and no garbage is never selected. A large file written once with large sequential writes leaves exactly one raw blob per range (the three-stage write puts one blob per 64-block window), so such data is not compressed by the first version unless a forced compaction (`filestore-client forcedcompaction`) is run. The sampling by `BlobCompressionRate` has the same bias: it measures only the blobs which Compaction writes. Closing this gap is listed in [Future work](#future-work).
 
