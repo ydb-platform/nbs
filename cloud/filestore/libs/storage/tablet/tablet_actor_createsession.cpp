@@ -421,16 +421,10 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         LogTag.c_str(),
         FormatError(args.Error).c_str());
 
-    if (Config->GetLazyShardSessionsEnabled()) {
-        // The request has a new session id if the session was found by the
-        // client id (RestoreClientSession). A shard which doesn't have the
-        // session yet would create it with that id, so it gets the real one.
-        // TODO(#8091): the same without the flag: a shard which has lost the
-        // session creates it with the id of the request.
-        args.Request.MutableHeaders()->SetSessionId(session->GetSessionId());
-        args.Request.SetRestoreClientSession(false);
-    }
-
+    // TODO(#8091): a shard which doesn't have the session creates it with
+    // the id of the request. It's not the id of the session if the main
+    // tablet has found the session by the client id (RestoreClientSession).
+    // With LazyShardSessionsEnabled a shard may not have the session yet.
     CreateSessionsInShards(
         ctx,
         std::move(args.RequestInfo),

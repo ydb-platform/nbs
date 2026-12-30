@@ -1095,6 +1095,9 @@ message TStorageConfig
     //   - Such a shard gets only the new subsession from CreateSession: the
     //     older ones get E_FS_INVALID_SESSION there, and the sync adds only
     //     a writer with a non-zero seqno.
+    //   - Such a shard creates the session with the id of the request, which
+    //     is not the id of the session if the main tablet has found it by
+    //     the client id (RestoreClientSession).
     //   - A shard which is behind may destroy the whole session upon
     //     DestroySession of an old subsession.
     // * The sync doesn't send the latest subsession if it only reads: e.g.

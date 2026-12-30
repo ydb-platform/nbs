@@ -936,43 +936,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
             0,      // offset
             GenerateValidateData(256_KB));
     }
-
-    Y_UNIT_TEST(ShouldSendSessionWithNewParametersToShardWithoutSession)
-    {
-        NProto::TStorageConfig config;
-        config.SetLazyShardSessionsEnabled(true);
-
-        TShardedFileSystemConfig fsConfig;
-        CREATE_ENV_AND_SHARDED_FILESYSTEM();
-
-        auto headers1 = service.InitSession(fsConfig.FsId, "client");
-        SyncSessions(env, nodeIdx, fsInfo.MainTabletId);
-
-        // shard 2 doesn't have the session, as if the sync hasn't reached it
-        DestroySessionInShard(env, nodeIdx, fsInfo.Shard2TabletId, headers1);
-
-        // The request has a new session id. The main tablet finds the session
-        // by the client id. Shard 2 can't, so it should get the id of the
-        // session, not the one of the request.
-        auto headers2 = RestoreSession(
-            service,
-            fsConfig.FsId,
-            "client",
-            1,      // seqNo
-            true);  // readOnly
-        UNIT_ASSERT_VALUES_EQUAL(headers1.SessionId, headers2.SessionId);
-
-        for (const auto& shardId: fsConfig.ShardIds()) {
-            const auto session = DescribeOnlyOneSession(service, shardId);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                headers1.SessionId,
-                session.GetSessionId(),
-                shardId);
-        }
-
-        // TODO(#8091): shard 2 has only seqno 1, so the requests with seqno 0
-        // fail there with E_FS_INVALID_SESSION.
-    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
