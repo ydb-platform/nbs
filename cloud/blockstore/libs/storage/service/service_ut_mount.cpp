@@ -1646,8 +1646,13 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         UNIT_ASSERT(response->GetStatus() == E_BS_MOUNT_CONFLICT);
     }
 
-    Y_UNIT_TEST(ShouldStopVolumeTabletAfterLocalStartBecauseOfTimedoutAddClient)
+    // Check that a remote mount returns the AddClient timeout error without
+    // starting or stopping a local tablet.
+    // Check that a later mount succeeds and permits reads when delivery
+    // resumes.
+    Y_UNIT_TEST(ShouldRejectRemoteMountAfterAddClientTimeoutWithoutLocalStart)
     {
+        // Create the service environment for a remote mount.
         TTestEnv env(1, 2);
         auto unmountClientsTimeout = TDuration::Seconds(10);
         ui32 nodeIdx1 = SetupTestEnvWithMultipleMount(
@@ -1655,6 +1660,8 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
             unmountClientsTimeout);
         auto& runtime = env.GetRuntime();
 
+        // Track local lifecycle events while the first AddClient request
+        // expires.
         ui32 numCalls = 0;
         ui32 stopSeen = 0;
         ui32 startSeen = 0;
@@ -1682,6 +1689,21 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         service1.CreateVolume();
         service1.AssignVolume(DefaultDiskId, "foo", "bar");
 
+        // Check that the timeout is returned without a local recovery cycle.
+        service1.SendMountVolumeRequest(
+            DefaultDiskId,
+            "foo",
+            "bar",
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_REMOTE);
+        auto timeoutResponse = service1.RecvMountVolumeResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, timeoutResponse->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(0, startSeen);
+        UNIT_ASSERT_VALUES_EQUAL(0, stopSeen);
+
+        // Retry after delivery resumes and check that the remote session
+        // permits reads.
         auto response1 = service1.MountVolume(
             DefaultDiskId,
             "foo",
@@ -1690,8 +1712,8 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
             NProto::VOLUME_ACCESS_READ_ONLY,
             NProto::VOLUME_MOUNT_REMOTE);
         TString sessionId1 = response1->Record.GetSessionId();
-        UNIT_ASSERT(startSeen == 1);
-        UNIT_ASSERT(stopSeen == 1);
+        UNIT_ASSERT_VALUES_EQUAL(0, startSeen);
+        UNIT_ASSERT_VALUES_EQUAL(0, stopSeen);
 
         service1.WaitForVolume(DefaultDiskId);
         service1.ReadBlocks(DefaultDiskId, 0, sessionId1);
@@ -3796,6 +3818,146 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
             service.WaitForVolume(DefaultDiskId);
             service.ReadBlocks(DefaultDiskId, 0, sessionId);
         }
+    }
+
+    // Check that local and remote mount requests with remote binding return the
+    // original AddClient timeout error without local starts, stops, or
+    // readiness waits. Check that mounting and reading recover without local
+    // starts when AddClient delivery resumes.
+    Y_UNIT_TEST(ShouldNotStartVolumeAfterAddClientTimeoutWithRemoteBinding)
+    {
+        // Establish a local mounter, then leave tablet placement to Hive.
+        NProto::TStorageServiceConfig storageConfig;
+        storageConfig.SetInitialAddClientTimeout(
+            TDuration::Seconds(2).MilliSeconds());
+        storageConfig.SetRejectMountOnAddClientTimeout(false);
+        storageConfig.SetLocalStartAddClientTimeout(
+            TDuration::Seconds(5).MilliSeconds());
+        storageConfig.SetBalancerActionDelayInterval(0);
+
+        TTestEnv env;
+        const ui32 nodeIdx = SetupTestEnv(env, storageConfig);
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.MountVolume();
+        service.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                DefaultDiskId,
+                EChangeBindingOp::RELEASE_TO_HIVE,
+                NProto::SOURCE_BALANCER));
+
+        auto bindingResponse =
+            service.RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+
+        UNIT_ASSERT_C(
+            !HasError(bindingResponse->GetError()),
+            bindingResponse->GetError());
+
+        // Keep the session alive after the tested client is removed on failure.
+        TServiceClient remoteReader(runtime, nodeIdx);
+        remoteReader.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_REMOTE);
+
+        // Make AddClient expire while the binding remains remote.
+        bool dropAddClient = true;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (dropAddClient &&
+                    event->GetTypeRewrite() == TEvVolume::EvAddClientRequest)
+                {
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        runtime.ClearCounters();
+
+        // Check that repeated timeouts do not start a local recovery cycle.
+        for (const auto mountMode:
+             {NProto::VOLUME_MOUNT_LOCAL, NProto::VOLUME_MOUNT_REMOTE})
+        {
+            auto request = service.CreateMountVolumeRequest();
+            request->Record.SetVolumeMountMode(mountMode);
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = service.RecvMountVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "Failed to deliver AddClient request to volume",
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                runtime.GetCounter(TEvServicePrivate::EvStopVolumeRequest));
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                runtime.GetCounter(TEvVolume::EvWaitReadyRequest));
+        }
+
+        // Restore delivery and wait for the remote tablet to become ready.
+        dropAddClient = false;
+        auto response = service.MountVolume();
+        service.WaitForVolume(DefaultDiskId);
+
+        // Check that the recovered remote session permits reads without local
+        // starts.
+        service.ReadBlocks(DefaultDiskId, 0, response->Record.GetSessionId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
+    }
+
+    // Check that local mounts recover from AddClient timeouts by starting the
+    // volume locally when timeout rejection is disabled.
+    // Check that the recovered session permits reads.
+    Y_UNIT_TEST(ShouldStartLocalVolumeAfterAddClientTimeout)
+    {
+        // Allow local recovery after the initial AddClient delivery expires.
+        NProto::TStorageServiceConfig storageConfig;
+        storageConfig.SetInitialAddClientTimeout(
+            TDuration::Seconds(2).MilliSeconds());
+        storageConfig.SetRejectMountOnAddClientTimeout(false);
+
+        TTestEnv env;
+        const ui32 nodeIdx = SetupTestEnv(env, storageConfig);
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+
+        // Restore AddClient delivery only after local recovery has started.
+        bool dropAddClient = true;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvVolume::EvAddClientRequest:
+                        if (dropAddClient) {
+                            return TTestActorRuntime::EEventAction::DROP;
+                        }
+                        break;
+                    case TEvServicePrivate::EvStartVolumeRequest:
+                        dropAddClient = false;
+                        break;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        runtime.ClearCounters();
+
+        // Check that local recovery yields a usable session.
+        auto response = service.MountVolume();
+        service.ReadBlocks(DefaultDiskId, 0, response->Record.GetSessionId());
+        UNIT_ASSERT(
+            runtime.GetCounter(TEvServicePrivate::EvStartVolumeRequest));
     }
 
     Y_UNIT_TEST(ShouldStopLocalTabletIfLocalMounterUnableToDescribeVolume)

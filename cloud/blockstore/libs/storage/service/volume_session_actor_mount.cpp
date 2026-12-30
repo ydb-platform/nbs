@@ -1020,7 +1020,11 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
     } else if (error.GetCode() == E_REJECTED) {
         NCloud::Send<TEvServicePrivate::TEvResetPipeClient>(ctx, Params.VolumeClient);
 
-        if (!Params.RejectOnAddClientTimeout) {
+        // Start locally only for VOLUME_MOUNT_LOCAL to avoid start and stop
+        // cycles for remote mounts.
+        if (!Params.RejectOnAddClientTimeout &&
+            MountMode == NProto::VOLUME_MOUNT_LOCAL)
+        {
             RequestVolumeStart(ctx);
             return;
         }
