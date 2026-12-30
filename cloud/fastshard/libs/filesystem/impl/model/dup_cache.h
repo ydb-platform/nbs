@@ -92,9 +92,11 @@ public:
      * which occupied its position and the entry of the same request.
      *
      * @param slot - The entry.
-     * @return - S_OK or E_ARGUMENT if the response can't be parsed.
+     * @param response - The response the entry was built from.
      */
-    [[nodiscard]] NProto::TError Add(const TDupCacheTableSlot& slot);
+    void Add(
+        const TDupCacheTableSlot& slot,
+        NFileStore::NProto::TCreateHandleResponse response);
 
     /**
      * Marks the entry as committed if it's still in the cache.

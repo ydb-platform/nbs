@@ -101,16 +101,18 @@ NProto::TError TDupCache::MakeEntry(
     return {};
 }
 
-NProto::TError TDupCache::Add(const TDupCacheTableSlot& slot)
+void TDupCache::Add(
+    const TDupCacheTableSlot& slot,
+    NFileStore::NProto::TCreateHandleResponse response)
 {
-    TDupCacheEntry entry;
-    auto error = ParseEntry(slot, &entry);
-    if (HasError(error)) {
-        return error;
-    }
-
-    Insert(slot.SessionKey, std::move(entry));
-    return {};
+    Insert(
+        slot.SessionKey,
+        {
+            .EntryId = slot.EntryId,
+            .SessionGeneration = slot.SessionGeneration,
+            .RequestId = slot.RequestId,
+            .Response = std::move(response),
+        });
 }
 
 void TDupCache::Commit(ui64 sessionKey, ui64 entryId)
