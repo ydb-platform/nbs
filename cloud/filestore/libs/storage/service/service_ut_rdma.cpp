@@ -796,7 +796,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         getNodeAttr.MutableNode()->SetSize(12345);
         env.Endpoint->SetResponse<TEvService::TGetNodeAttrMethod>(getNodeAttr);
 
-        // more than RdmaSerializedResponseThreshold
+        // larger than RdmaSerializedResponseThreshold
         const ui32 nameCount = 100;
         NProto::TListNodesResponse listNodes;
         for (ui32 i = 0; i < nameCount; ++i) {
@@ -840,7 +840,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
 
     Y_UNIT_TEST(ShouldGetResponsesWithDataParsedOverRdma)
     {
-        // more than RdmaSerializedResponseThreshold
+        // larger than RdmaSerializedResponseThreshold
         const auto data = GenerateValidateData(2 * DefaultBlockSize);
 
         {

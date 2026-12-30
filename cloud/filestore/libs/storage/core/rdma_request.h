@@ -24,10 +24,15 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// A response of more then this size is not parsed by the RDMA poller thread
+// The RDMA poller thread always parses the RDMA message of a response: its
+// header and the envelope. It also parses the protobuf record inside, unless
+// the response is larger than this variable.
 constexpr size_t RdmaSerializedResponseThreshold = 4_KB;
 
-// Data requests have nothing to parse
+// The records of the responses with file data are parsed by the poller
+// whatever their size. Most of such a record is the data, which the parser
+// copies as a whole and does not decode. Handing the record over serialized
+// would copy the data once more.
 template <typename TMethod>
 constexpr bool IsRdmaResponseWithData =
     std::is_same_v<TMethod, TEvService::TReadDataMethod> ||
@@ -91,9 +96,11 @@ void DeepCopyIovecsToPayload(TRequest& request)
 // Handles the responses to the requests of the method. Has no state, so one
 // handler serves all the requests of the method.
 //
-// The handler is called by the RDMA poller thread and parses the response. A
-// response more than RdmaSerializedResponseThreshold is not parsed: the sender
-// gets it serialized and parses it itself.
+// The handler is called by the RDMA poller thread. It parses the RDMA message
+// of the response and the protobuf record inside. The record of a response
+// larger than "RdmaSerializedResponseThreshold" is not parsed here: the sender
+// gets it serialized and parses it itself. The responses with file data are
+// the exception, see "IsRdmaResponseWithData".
 //
 // A request whose response did not fit the buffer is sent again
 // with a buffer twice as large, the largest buffer of the endpoint at most. If

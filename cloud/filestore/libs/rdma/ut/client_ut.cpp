@@ -28,6 +28,11 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr ui32 RequestMethodId = 100;
+constexpr ui32 ResponseMethodId = 101;
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TTestClientRequest final
     : public TClientRequest
 {
@@ -229,7 +234,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto [request, error] = AllocateRdmaTabletRequest(
             endpoint,
             handler,
-            100 /* methodId */,
+            RequestMethodId,
             MakeRecord("request"),
             TRope() /* payload */,
             1_KB);
@@ -248,7 +253,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         const auto* envelope =
             static_cast<const NProtoPrivate::TTabletRdmaRequest*>(
                 parsed.Proto.get());
-        UNIT_ASSERT_VALUES_EQUAL(100, envelope->GetMethodId());
+        UNIT_ASSERT_VALUES_EQUAL(RequestMethodId, envelope->GetMethodId());
 
         NProto::TError record;
         UNIT_ASSERT(
@@ -268,7 +273,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto [request, error] = AllocateRdmaTabletRequest(
             endpoint,
             std::make_shared<TTestResponseHandler>(),
-            100 /* methodId */,
+            RequestMethodId,
             record,
             payload,
             1_KB);
@@ -282,7 +287,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         const auto* envelope =
             static_cast<const NProtoPrivate::TTabletRdmaRequest*>(
                 parsed.Proto.get());
-        UNIT_ASSERT_VALUES_EQUAL(100, envelope->GetMethodId());
+        UNIT_ASSERT_VALUES_EQUAL(RequestMethodId, envelope->GetMethodId());
         UNIT_ASSERT_VALUES_EQUAL(7, envelope->GetPayloadSize());
 
         UNIT_ASSERT_VALUES_EQUAL(
@@ -293,11 +298,15 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldParseTypedResponse)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const size_t responseBytes = WriteResponse(
             request->ResponseBuffer,
-            101,
+            ResponseMethodId,
             MakeRecord("response"));
 
         NProto::TError record;
@@ -307,7 +316,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             responseBytes,
             &record);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
-        UNIT_ASSERT_VALUES_EQUAL(101, methodId);
+        UNIT_ASSERT_VALUES_EQUAL(ResponseMethodId, methodId);
         UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_IO), record.GetCode());
         UNIT_ASSERT_VALUES_EQUAL("response", record.GetMessage());
     }
@@ -315,11 +324,15 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldParseResponseAndLeaveRecordSerialized)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const auto record = MakeRecord("response");
         const size_t responseBytes =
-            WriteResponse(request->ResponseBuffer, 101, record);
+            WriteResponse(request->ResponseBuffer, ResponseMethodId, record);
 
         TStringBuf response;
         auto [methodId, error] = ParseRdmaTabletResponse(
@@ -328,7 +341,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             responseBytes,
             &response);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
-        UNIT_ASSERT_VALUES_EQUAL(101, methodId);
+        UNIT_ASSERT_VALUES_EQUAL(ResponseMethodId, methodId);
         UNIT_ASSERT_VALUES_EQUAL(record.SerializeAsString(), response);
         // no copy
         UNIT_ASSERT(response.data() >= request->ResponseBuffer.data());
@@ -384,7 +397,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             auto [clientRequest, allocationError] = AllocateRdmaTabletRequest(
                 endpoint,
                 std::make_shared<TTestResponseHandler>(),
-                100 /* methodId */,
+                RequestMethodId,
                 MakeRecord("request"),
                 TRope(TString("payload")),
                 1_KB);
@@ -407,7 +420,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
                 pipeServerId,
                 endpointHandler->PipeServerId);
             UNIT_ASSERT_VALUES_EQUAL(
-                100,
+                RequestMethodId,
                 requestHandler->Envelope.GetMethodId());
 
             NProto::TError requestRecord;
@@ -426,11 +439,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             NProto::TError record;
             auto [methodId, error] = exchange(
                 TTabletTransportResponse(
-                    101,
+                    ResponseMethodId,
                     std::make_unique<NProto::TError>(MakeRecord("response"))),
                 record);
             UNIT_ASSERT_C(!HasError(error), FormatError(error));
-            UNIT_ASSERT_VALUES_EQUAL(101, methodId);
+            UNIT_ASSERT_VALUES_EQUAL(ResponseMethodId, methodId);
             UNIT_ASSERT_VALUES_EQUAL("response", record.GetMessage());
         }
 
@@ -450,7 +463,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldReportTransportError)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const size_t responseBytes = SerializeError(
             E_TIMEOUT,
@@ -474,7 +491,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldReportThrottling)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const size_t responseBytes =
             SerializeError(E_REJECTED, "throttled", request->ResponseBuffer);
@@ -500,7 +521,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto [request, error] = AllocateRdmaTabletRequest(
             endpoint,
             std::make_shared<TTestResponseHandler>(),
-            100 /* methodId */,
+            RequestMethodId,
             MakeRecord("request"),
             TRope() /* payload */,
             1_KB);
@@ -513,7 +534,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldRejectMalformedResponse)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         NProto::TError record;
         auto [methodId, error] = ParseRdmaTabletResponse(
@@ -527,13 +552,17 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldRejectUnexpectedMessageId)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const size_t responseBytes = TProtoMessageSerializer::Serialize(
             request->ResponseBuffer,
             TTabletRdmaProtocol::TabletRequest,
             0,   // flags
-            MakeEnvelope(100));
+            MakeEnvelope(RequestMethodId));
 
         NProto::TError record;
         auto [methodId, error] = ParseRdmaTabletResponse(
@@ -549,10 +578,14 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldRejectMalformedResponseBody)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         NProtoPrivate::TTabletRdmaResponse envelope;
-        envelope.SetMethodId(101);
+        envelope.SetMethodId(ResponseMethodId);
 
         // a length-delimited field cut short
         const TString body = "\x12\x7F";
@@ -578,7 +611,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldNotReadPastResponseBuffer)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+        auto request = Allocate(
+            endpoint,
+            RequestMethodId,
+            MakeRecord("request"),
+            1_KB);
 
         const size_t bufferSize = request->ResponseBuffer.size();
 
@@ -586,7 +623,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         large.SetMessage(TString(bufferSize, 'a'));
 
         TString response(2 * bufferSize, 0);
-        const size_t responseBytes = WriteResponse(response, 101, large);
+        const size_t responseBytes =
+            WriteResponse(response, ResponseMethodId, large);
         UNIT_ASSERT(responseBytes > bufferSize);
 
         memcpy(
@@ -614,7 +652,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
 
         auto request = Allocate(
             endpoint,
-            100,
+            RequestMethodId,
             MakeRecord("request"),
             largest.ByteSizeLong());
 
@@ -639,7 +677,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
 
         auto request = Allocate(
             endpoint,
-            100,
+            RequestMethodId,
             MakeRecord("request"),
             GetMaxRdmaTabletResponseBytes(endpoint));
 
