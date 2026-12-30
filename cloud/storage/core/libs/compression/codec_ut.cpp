@@ -49,6 +49,9 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
         UNIT_ASSERT_VALUES_EQUAL(
             7,
             static_cast<int>(NProto::COMPRESSION_CODEC_ZSTD_7));
+        UNIT_ASSERT_VALUES_EQUAL(
+            8,
+            static_cast<int>(NProto::COMPRESSION_CODEC_LZ4_HC6_SAFE));
     }
 
     Y_UNIT_TEST(ShouldParseCodecNames)
@@ -76,7 +79,10 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
              NProto::COMPRESSION_CODEC_LZ4_HC_SAFE,
              "lz4-hc-safe"},
             {"zstd_6", NProto::COMPRESSION_CODEC_ZSTD_6, "zstd_6"},
-            {"zstd_7", NProto::COMPRESSION_CODEC_ZSTD_7, "zstd_7"}};
+            {"zstd_7", NProto::COMPRESSION_CODEC_ZSTD_7, "zstd_7"},
+            {"lz4-hc6-safe",
+             NProto::COMPRESSION_CODEC_LZ4_HC6_SAFE,
+             "lz4-hc6-safe"}};
 
         for (const auto& test: cases) {
             const auto codec = GetResultOrFail(ParseCompressionCodec(test.Name));
