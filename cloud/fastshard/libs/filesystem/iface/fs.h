@@ -61,6 +61,8 @@ struct TFileSystemShardStats
     ui64 UsedSessionCount = 0;
     ui64 UsedLockCount = 0;
     ui64 TotalLockCount = 0;
+    ui64 UsedDupCacheEntryCount = 0;
+    ui64 TotalDupCacheEntryCount = 0;
 };
 
 struct IFileSystemShard

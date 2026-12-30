@@ -98,3 +98,42 @@ TEST(DupCacheTableTest, ReplacesRingPositionAndDeletesSession)
     ASSERT_EQ(1U, entries.size());
     EXPECT_EQ(2U, entries[0].SessionKey);
 }
+
+TEST(DupCacheTableTest, CollectsStats)
+{
+    TFixture fx;
+
+    const auto stats = [&]
+    {
+        TFileSystemShardStats stats;
+        auto error = fx.Table.CollectStats(&stats);
+        Y_ABORT_UNLESS(!HasError(error), "%s", FormatError(error).c_str());
+        return stats;
+    };
+
+    EXPECT_EQ(0U, stats().UsedDupCacheEntryCount);
+    EXPECT_EQ(fx.Table.GetSlotCount(), stats().TotalDupCacheEntryCount);
+
+    auto error = fx.Put(1 /* sessionKey */, 1 /* entryId */, 100);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    error = fx.Put(1 /* sessionKey */, 2 /* entryId */, 101);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    error = fx.Put(2 /* sessionKey */, 1 /* entryId */, 200);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(3U, stats().UsedDupCacheEntryCount);
+
+    //
+    // The next lap of the ring replaces an entry.
+    //
+
+    error = fx.Put(1 /* sessionKey */, 1 + DupCacheEntriesPerSession, 102);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(3U, stats().UsedDupCacheEntryCount);
+
+    error = fx.Write(
+        [&](TWriteContext& wc)
+        { return fx.Table.DeleteSession(1 /* sessionKey */, wc); });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(1U, stats().UsedDupCacheEntryCount);
+    EXPECT_EQ(fx.Table.GetSlotCount(), stats().TotalDupCacheEntryCount);
+}

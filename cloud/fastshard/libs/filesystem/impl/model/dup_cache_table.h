@@ -4,6 +4,8 @@
 #include "page_store.h"
 #include "persistent_hash_table.h"
 
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <functional>
@@ -108,6 +110,16 @@ public:
      */
     [[nodiscard]] NProto::TError ForEachEntry(
         const std::function<void(const TDupCacheTableSlot&)>& fn) const;
+
+    /**
+     * Fills the dup cache entry counts of the stats from the committed state
+     * of the table.
+     *
+     * @param stats - (out) Stats.
+     * @return - S_OK or the error of a page read.
+     */
+    [[nodiscard]] NProto::TError CollectStats(
+        TFileSystemShardStats* stats) const;
 };
 
 }   // namespace NCloud::NFastShard
