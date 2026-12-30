@@ -371,11 +371,12 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    // Starts the sync of the sessions with all the shards. If a sync is
+    // running, the new one is postponed until it completes. requestInfo is
+    // the SyncSessions request to respond to, if there is one.
     void StartSyncShardSessions(
         const NActors::TActorContext& ctx,
-        TVector<TString> shardIds,
-        TRequestInfoPtr requestInfo);
-    void StartSyncSessions(const NActors::TActorContext& ctx);
+        TRequestInfoPtr requestInfo = {});
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     // Destroys the sessions via DestroySessionInternal.
     template <typename TResponse>

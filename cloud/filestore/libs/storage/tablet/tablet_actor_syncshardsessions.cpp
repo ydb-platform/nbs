@@ -386,24 +386,7 @@ STFUNC(TSyncShardSessionsActor::StateWork)
 
 void TIndexTabletActor::StartSyncShardSessions(
     const TActorContext& ctx,
-    TVector<TString> shardIds,
     TRequestInfoPtr requestInfo)
-{
-    SyncSessionsInProgress = true;
-
-    auto actor = std::make_unique<TSyncShardSessionsActor>(
-        LogTag,
-        ctx.SelfID,
-        std::move(shardIds),
-        Config->GetMaxSyncShardSessionsRequestsInFlight(),
-        Config->GetSyncShardSessionsRequestTimeout(),
-        std::move(requestInfo));
-
-    auto actorId = NCloud::Register(ctx, std::move(actor));
-    WorkerActors.insert(actorId);
-}
-
-void TIndexTabletActor::StartSyncSessions(const TActorContext& ctx)
 {
     if (SyncSessionsInProgress) {
         // The running sync might have already processed some shards, so the
@@ -412,17 +395,28 @@ void TIndexTabletActor::StartSyncSessions(const TActorContext& ctx)
         return;
     }
 
-    auto requestInfo = CreateRequestInfo(
-        SelfId(),
-        0,   // cookie
-        MakeIntrusive<TCallContext>());
-    requestInfo->StartedTs = ctx.Now();
+    SyncSessionsInProgress = true;
+
+    if (!requestInfo) {
+        // the tablet starts the sync itself: nobody waits for the response
+        requestInfo = CreateRequestInfo(
+            SelfId(),
+            0,   // cookie
+            MakeIntrusive<TCallContext>());
+        requestInfo->StartedTs = ctx.Now();
+    }
 
     const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
-    StartSyncShardSessions(
-        ctx,
+    auto actor = std::make_unique<TSyncShardSessionsActor>(
+        LogTag,
+        ctx.SelfID,
         TVector<TString>(shardIds.begin(), shardIds.end()),
+        Config->GetMaxSyncShardSessionsRequestsInFlight(),
+        Config->GetSyncShardSessionsRequestTimeout(),
         std::move(requestInfo));
+
+    auto actorId = NCloud::Register(ctx, std::move(actor));
+    WorkerActors.insert(actorId);
 }
 
 void TIndexTabletActor::HandlePrepareSyncShardSessions(

@@ -448,10 +448,7 @@ void TIndexTabletActor::HandleSyncSessions(
     requestInfo->StartedTs = ctx.Now();
 
     if (Config->GetLazyShardSessionsEnabled()) {
-        StartSyncShardSessions(
-            ctx,
-            std::move(shardIds),
-            std::move(requestInfo));
+        StartSyncShardSessions(ctx, std::move(requestInfo));
         return;
     }
 
@@ -501,7 +498,7 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
 
     if (SyncSessionsPostponed) {
         SyncSessionsPostponed = false;
-        StartSyncSessions(ctx);
+        StartSyncShardSessions(ctx);
     }
 }
 
