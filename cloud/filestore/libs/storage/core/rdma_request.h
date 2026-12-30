@@ -2,6 +2,8 @@
 
 #include <cloud/filestore/libs/rdma/client.h>
 #include <cloud/filestore/libs/storage/api/components.h>
+#include <cloud/filestore/libs/storage/api/service.h>
+#include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -9,12 +11,32 @@
 
 #include <contrib/ydb/library/actors/core/actor.h>
 #include <contrib/ydb/library/actors/core/actorsystem.h>
+#include <contrib/ydb/library/actors/core/event_load.h>
 #include <contrib/ydb/library/actors/core/log.h>
 #include <contrib/ydb/library/actors/util/rope.h>
 
+#include <util/generic/size_literals.h>
+
 #include <memory>
+#include <type_traits>
 
 namespace NCloud::NFileStore::NStorage {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The RDMA poller thread always parses the RDMA message of a response: its
+// header and the envelope. It also parses the protobuf record inside, unless
+// the response is larger than this variable.
+constexpr size_t RdmaSerializedResponseThreshold = 4_KB;
+
+// The records of the responses with file data are parsed by the poller
+// whatever their size. Most of such a record is the data, which the parser
+// copies as a whole and does not decode. Handing the record over serialized
+// would copy the data once more.
+template <typename TMethod>
+constexpr bool IsRdmaResponseWithData =
+    std::is_same_v<TMethod, TEvService::TReadDataMethod> ||
+    std::is_same_v<TMethod, TEvIndexTablet::TDescribeDataMethod>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -74,6 +96,12 @@ void DeepCopyIovecsToPayload(TRequest& request)
 // Handles the responses to the requests of the method. Has no state, so one
 // handler serves all the requests of the method.
 //
+// The handler is called by the RDMA poller thread. It parses the RDMA message
+// of the response and the protobuf record inside. The record of a response
+// larger than "RdmaSerializedResponseThreshold" is not parsed here: the sender
+// gets it serialized and parses it itself. The responses with file data are
+// the exception, see "IsRdmaResponseWithData".
+//
 // A request whose response did not fit the buffer is sent again
 // with a buffer twice as large, the largest buffer of the endpoint at most. If
 // the response does not fit the largest buffer, the endpoint is stopped: the
@@ -100,22 +128,15 @@ public:
     {
         auto& context = static_cast<TContext&>(*req->Context);
 
-        auto response = std::make_unique<TResponse>();
+        const bool serialized =
+            !IsRdmaResponseWithData<TMethod> &&
+            responseBytes > RdmaSerializedResponseThreshold;
 
-        auto [methodId, error] = ParseRdmaTabletResponse(
-            *req,
-            status,
-            responseBytes,
-            &response->Record);
-
-        if (!HasError(error) && methodId != TResponse::EventType) {
-            error = MakeError(
-                E_INVALID_STATE,
-                TStringBuilder() << "unexpected response " << methodId);
-        }
+        const auto error = serialized
+            ? ReplySerialized(*req, status, responseBytes)
+            : ReplyParsed(*req, status, responseBytes);
 
         if (!HasError(error)) {
-            Reply(context, NActors::TActorId(), std::move(response));
             return;
         }
 
@@ -169,6 +190,69 @@ public:
     }
 
 private:
+    static NProto::TError ReplyParsed(
+        const NCloud::NStorage::NRdma::TClientRequest& req,
+        ui32 status,
+        size_t responseBytes)
+    {
+        auto& context = static_cast<TContext&>(*req.Context);
+
+        auto response = std::make_unique<TResponse>();
+
+        auto [methodId, error] = ParseRdmaTabletResponse(
+            req,
+            status,
+            responseBytes,
+            &response->Record);
+
+        if (HasError(error)) {
+            return error;
+        }
+
+        if (methodId != TResponse::EventType) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder() << "unexpected response " << methodId);
+        }
+
+        Reply(context, NActors::TActorId(), std::move(response));
+        return {};
+    }
+
+    static NProto::TError ReplySerialized(
+        const NCloud::NStorage::NRdma::TClientRequest& req,
+        ui32 status,
+        size_t responseBytes)
+    {
+        auto& context = static_cast<TContext&>(*req.Context);
+
+        TStringBuf record;
+        auto [methodId, error] =
+            ParseRdmaTabletResponse(req, status, responseBytes, &record);
+
+        if (HasError(error)) {
+            return error;
+        }
+
+        if (methodId != TResponse::EventType) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder() << "unexpected response " << methodId);
+        }
+
+        // the response buffer of the request is not valid after the handler
+        context.ActorSystem->Send(new NActors::IEventHandle(
+            TResponse::EventType,
+            0 /* flags */,
+            context.Sender,
+            NActors::TActorId(),
+            MakeIntrusive<NActors::TEventSerializedData>(
+                TRope(TRcBuf::Copy(record.data(), record.size())),
+                NActors::TEventSerializationInfo{}),
+            context.Cookie));
+        return {};
+    }
+
     // Sends the request again with a response buffer twice as large
     static bool SendWithLargerBuffer(
         NCloud::NStorage::NRdma::TClientRequest& req,

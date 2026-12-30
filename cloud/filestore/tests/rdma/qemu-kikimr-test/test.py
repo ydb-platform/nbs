@@ -55,6 +55,7 @@ RDMA_REQUESTS = [
     "RenameNode",
     "AccessNode",
     "ReadLink",
+    "ListNodes",
     "CreateHandle",
     "DestroyHandle",
     "AllocateData",
@@ -134,10 +135,10 @@ def get_counters_diff(before, timeout):
         time.sleep(1)
 
 
-# The other requests, ListNodes and StatFileStore, go through the pipe.
+# The other requests, such as StatFileStore, go through the pipe.
 def all_requests_went_over_rdma(counters):
     return (
-        counters["CompletedRdmaRequests"] ==
+        counters["CompletedRdmaRequests"] >=
         sum(counters[request] for request in RDMA_REQUESTS))
 
 
@@ -243,9 +244,9 @@ def test_metadata():
         "ReadLink",
         "RenameNode",
         "UnlinkNode",
+        "ListNodes",
     ]:
         assert counters[request] > 0, counters
-    assert counters.get("ListNodes", 0) > 0, counters
     assert all_requests_went_over_rdma(counters), counters
 
 

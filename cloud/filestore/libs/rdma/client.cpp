@@ -110,6 +110,29 @@ TResultOrError<ui32> ParseRdmaTabletResponse(
     size_t responseBytes,
     google::protobuf::Message* response)
 {
+    TStringBuf record;
+    auto [methodId, error] =
+        ParseRdmaTabletResponse(request, status, responseBytes, &record);
+    if (HasError(error)) {
+        return error;
+    }
+
+    if (!response->ParseFromArray(record.data(), record.size())) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "malformed RDMA response body for method "
+                             << methodId);
+    }
+
+    return methodId;
+}
+
+TResultOrError<ui32> ParseRdmaTabletResponse(
+    const TClientRequest& request,
+    ui32 status,
+    size_t responseBytes,
+    TStringBuf* record)
+{
     const TStringBuf buffer = request.ResponseBuffer.Head(responseBytes);
 
     if (status == RDMA_PROTO_THROTTLED) {
@@ -136,13 +159,7 @@ TResultOrError<ui32> ParseRdmaTabletResponse(
         static_cast<const NProtoPrivate::TTabletRdmaResponse*>(
             parsed.Proto.get());
 
-    if (!response->ParseFromArray(parsed.Data.data(), parsed.Data.size())) {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder() << "malformed RDMA response body for method "
-                             << envelope->GetMethodId());
-    }
-
+    *record = parsed.Data;
     return envelope->GetMethodId();
 }
 

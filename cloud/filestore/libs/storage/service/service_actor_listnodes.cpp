@@ -25,6 +25,11 @@ namespace {
 
 const auto NoEnt = MAKE_FILESTORE_ERROR(NProto::E_FS_NOENT);
 
+// A page that does not fit is requested again with a larger buffer.
+constexpr size_t MaxRdmaListNodesResponseBytes = 2_MB;
+
+constexpr size_t MaxRdmaNodeAttrBytes = 128;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TListNodesActor final: public TActorBootstrapped<TListNodesActor>
@@ -33,6 +38,8 @@ private:
     // Original request
     const TRequestInfoPtr RequestInfo;
     NProto::TListNodesRequest ListNodesRequest;
+
+    const TTabletMultiTransportSender& TabletSender;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -61,6 +68,7 @@ public:
     TListNodesActor(
         TRequestInfoPtr requestInfo,
         NProto::TListNodesRequest listNodesRequest,
+        const TTabletMultiTransportSender& tabletSender,
         bool disableMultiTabletForwarding,
         bool useListNodesInternal,
         IRequestStatsPtr requestStats,
@@ -110,12 +118,14 @@ private:
 TListNodesActor::TListNodesActor(
         TRequestInfoPtr requestInfo,
         NProto::TListNodesRequest listNodesRequest,
+        const TTabletMultiTransportSender& tabletSender,
         bool disableMultiTabletForwarding,
         bool useListNodesInternal,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog)
     : RequestInfo(std::move(requestInfo))
     , ListNodesRequest(std::move(listNodesRequest))
+    , TabletSender(tabletSender)
     , LogTag(ListNodesRequest.GetFileSystemId())
     , DisableMultiTabletForwarding(disableMultiTabletForwarding)
     , UseListNodesInternal(useListNodesInternal)
@@ -148,8 +158,11 @@ void TListNodesActor::ListNodes(const TActorContext& ctx)
     auto request = std::make_unique<TEvService::TEvListNodesRequest>();
     request->Record = ListNodesRequest;
 
-    // forward request through tablet proxy
-    ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+    TabletSender.Send<TEvService::TListNodesMethod>(
+        ctx,
+        std::move(request),
+        0 /* cookie */,
+        MaxRdmaListNodesResponseBytes);
 }
 
 void TListNodesActor::ListNodesInternal(const TActorContext& ctx)
@@ -167,8 +180,11 @@ void TListNodesActor::ListNodesInternal(const TActorContext& ctx)
     *request->Record.MutableHeaders() = ListNodesRequest.GetHeaders();
     request->Record.SetFileSystemId(ListNodesRequest.GetFileSystemId());
 
-    // forward request through tablet proxy
-    ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+    TabletSender.Send<TEvIndexTablet::TListNodesInternalMethod>(
+        ctx,
+        std::move(request),
+        0 /* cookie */,
+        MaxRdmaListNodesResponseBytes);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -228,12 +244,15 @@ void TListNodesActor::GetNodeAttrsBatch(const TActorContext& ctx)
         Cookie2NodeIndices[cookie] = std::move(batch.NodeIndices);
         Cookie2ShardId[cookie] = request->Record.GetFileSystemId();
 
-        // forward request through tablet proxy
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0, // flags
-            cookie);
+        const size_t maxRdmaResponseBytes =
+            MaxRdmaMetadataResponseBytes +
+            MaxRdmaNodeAttrBytes * request->Record.NamesSize();
+
+        TabletSender.Send<TEvIndexTablet::TGetNodeAttrBatchMethod>(
+            ctx,
+            std::move(request),
+            cookie,
+            maxRdmaResponseBytes);
 
         ++cookie;
     }
@@ -447,12 +466,11 @@ void TListNodesActor::CheckNodeAttrs(const TActorContext& ctx)
         request->Record.SetNodeId(ListNodesRequest.GetNodeId());
         request->Record.SetName(name);
 
-        // forward request through tablet proxy
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0, // flags
-            cookie);
+        TabletSender.Send<TEvService::TGetNodeAttrMethod>(
+            ctx,
+            std::move(request),
+            cookie,
+            MaxRdmaMetadataResponseBytes);
     }
 
     Become(&TThis::StateCheck);
@@ -742,6 +760,7 @@ void TStorageServiceActor::HandleListNodes(
     auto actor = std::make_unique<TListNodesActor>(
         std::move(requestInfo),
         std::move(msg->Record),
+        TabletSender,
         disableMultiTabletForwarding,
         filestore.GetFeatures().GetUseListNodesInternal(),
         session->RequestStats,
