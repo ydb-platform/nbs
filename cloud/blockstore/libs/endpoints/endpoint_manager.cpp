@@ -1457,6 +1457,15 @@ NProto::TRefreshEndpointResponse TEndpointManager::RefreshEndpointImpl(
                              << ": NBD device is not ready, retry later");
     }
 
+    if (ipcType == NProto::IPC_NBD &&
+        endpoint->Request->GetNbdDeviceFile() &&
+        !endpoint->Device->SupportsOnlineResize())
+    {
+        return TErrorResponse(
+            E_PRECONDITION_FAILED,
+            "Online resize requires a mapped NBD device");
+    }
+
     endpoint->Volume.SetBlocksCount(sessionInfo.Volume.GetBlocksCount());
     endpoint->Volume.SetBlockSize(sessionInfo.Volume.GetBlockSize());
 

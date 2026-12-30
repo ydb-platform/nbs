@@ -2402,6 +2402,7 @@ func TestOnlineNodeExpandVolume(t *testing.T) {
 		filesystem  bool
 		blocksCount uint64
 		needResize  bool
+		refreshErr  error
 		wantCode    codes.Code
 	}{
 		{name: "block", blocksCount: 2},
@@ -2409,6 +2410,13 @@ func TestOnlineNodeExpandVolume(t *testing.T) {
 		{name: "filesystem already expanded", filesystem: true, blocksCount: 2},
 		{name: "larger disk", blocksCount: 3, wantCode: codes.InvalidArgument},
 		{name: "grow disk", blocksCount: 1},
+		{
+			name:        "raw NBD device",
+			filesystem:  true,
+			blocksCount: 1,
+			refreshErr:  &nbsclient.ClientError{Code: nbsclient.E_PRECONDITION_FAILED},
+			wantCode:    codes.FailedPrecondition,
+		},
 		{name: "VM", vmMode: true, blocksCount: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2438,7 +2446,7 @@ func TestOnlineNodeExpandVolume(t *testing.T) {
 				Return(&nbs.TDescribeVolumeResponse{Volume: &nbs.TVolume{
 					BlockSize: 4096, BlocksCount: tc.blocksCount, ConfigVersion: 42,
 				}}, nil).Once()
-			if tc.wantCode == codes.OK {
+			if tc.wantCode == codes.OK || tc.refreshErr != nil {
 				if !tc.vmMode {
 					nbsClient.On("ResizeVolume", ctx, &nbs.TResizeVolumeRequest{
 						DiskId: defaultDiskId, BlocksCount: 2, ConfigVersion: 42,
@@ -2451,11 +2459,13 @@ func TestOnlineNodeExpandVolume(t *testing.T) {
 				}
 				nbsClient.On("RefreshEndpoint", ctx, &nbs.TRefreshEndpointRequest{
 					UnixSocketPath: testCtx.nbsSocketPath,
-				}).Return(&nbs.TRefreshEndpointResponse{}, nil).Once()
+				}).Return(&nbs.TRefreshEndpointResponse{}, tc.refreshErr).Once()
 			}
 			volumePath := testCtx.targetPathBlockMode
 			if tc.filesystem {
 				volumePath = testCtx.targetPathMountMode
+			}
+			if tc.filesystem && tc.wantCode == codes.OK {
 				testCtx.mounter.On("NeedResize", "/dev/nbd0", volumePath).Return(tc.needResize, nil).Once()
 				if tc.needResize {
 					testCtx.mounter.On("Resize", "/dev/nbd0", volumePath).Return(true, nil).Once()
@@ -2476,9 +2486,13 @@ func TestOnlineNodeExpandVolume(t *testing.T) {
 			for _, client := range testCtx.nbsClients {
 				client.AssertExpectations(t)
 				client.AssertNotCalled(t, "StatVolume", mock.Anything, mock.Anything)
-				if tc.vmMode || tc.wantCode != codes.OK {
+				if tc.vmMode || (tc.wantCode != codes.OK && tc.refreshErr == nil) {
 					client.AssertNotCalled(t, "ResizeVolume", mock.Anything, mock.Anything)
 				}
+			}
+			if tc.refreshErr != nil {
+				testCtx.mounter.AssertNotCalled(t, "NeedResize", mock.Anything, mock.Anything)
+				testCtx.mounter.AssertNotCalled(t, "Resize", mock.Anything, mock.Anything)
 			}
 			testCtx.mounter.AssertExpectations(t)
 		})

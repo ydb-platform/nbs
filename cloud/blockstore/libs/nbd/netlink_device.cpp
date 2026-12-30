@@ -105,7 +105,6 @@ private:
     const TString DevicePrefix;
     const TDuration RequestTimeout;
     const TDuration ConnectionTimeout;
-    const ui64 DeviceSize;
 
     ui16 FamilyId = 0;
     TLog Log;
@@ -125,8 +124,7 @@ public:
         TString devicePrefix,
         TDuration requestTimeout,
         TDuration connectionTimeout,
-        ITaskQueuePtr executor,
-        ui64 deviceSize);
+        ITaskQueuePtr executor);
 
     ~TNetlinkDevice();
 
@@ -165,8 +163,7 @@ TNetlinkDevice::TNetlinkDevice(
         TString devicePrefix,
         TDuration requestTimeout,
         TDuration connectionTimeout,
-        ITaskQueuePtr executor,
-        ui64 deviceSize)
+        ITaskQueuePtr executor)
     : Executor(std::move(executor))
     , Logging(std::move(logging))
     , ConnectAddress(std::move(connectAddress))
@@ -174,7 +171,6 @@ TNetlinkDevice::TNetlinkDevice(
     , DevicePrefix(std::move(devicePrefix))
     , RequestTimeout(requestTimeout)
     , ConnectionTimeout(connectionTimeout)
-    , DeviceSize(deviceSize)
 {
     Log = Logging->CreateLog("BLOCKSTORE_NBD");
 }
@@ -266,9 +262,8 @@ TFuture<NProto::TError> TNetlinkDevice::ConnectOrReconfigure()
 
 TFuture<NProto::TError> TNetlinkDevice::Reconfigure()
 {
-    // kernel handles size changes before socket replacement, so queue freeze
-    // can block on io waiting for reconnect. reconnect first, then resize to
-    // apply size change that could have been missed due to restart
+    // only replace the socket. resizing drains the queue and can wait for io
+    // that can't complete without a new socket
     return NNetlink::Send(
             Executor,
             TNbdReconfigureRequest(
@@ -284,17 +279,9 @@ TFuture<NProto::TError> TNetlinkDevice::Reconfigure()
         .Apply([self = shared_from_this()](const auto& result) {
             result.TryRethrow();
             if (self->Stopping) {
-                return MakeFuture(
-                    MakeError(E_REJECTED, "NBD device is stopping"));
+                return MakeError(E_REJECTED, "NBD device is stopping");
             }
-            if (!self->DeviceSize) {
-                return MakeFuture(MakeError(S_ALREADY));
-            }
-            return self->Resize(self->DeviceSize)
-                .Apply([](const auto& result) {
-                    const auto& error = result.GetValue();
-                    return HasError(error) ? error : MakeError(S_ALREADY);
-                });
+            return MakeError(S_ALREADY);
         });
 }
 
@@ -482,6 +469,9 @@ public:
         ui64 blockCount,
         ui32 blockSize) override
     {
+        Y_UNUSED(blockCount);
+        Y_UNUSED(blockSize);
+
         return std::make_shared<TNetlinkDevice>(
             Logging,
             connectAddress,
@@ -489,8 +479,7 @@ public:
             "",
             RequestTimeout,
             ConnectionTimeout,
-            Executor,
-            blockCount * blockSize);
+            Executor);
     }
 
     IDevicePtr CreateFree(
@@ -499,6 +488,9 @@ public:
         ui64 blockCount,
         ui32 blockSize) override
     {
+        Y_UNUSED(blockCount);
+        Y_UNUSED(blockSize);
+
         return std::make_shared<TNetlinkDevice>(
             Logging,
             connectAddress,
@@ -506,8 +498,7 @@ public:
             std::move(devicePrefix),
             RequestTimeout,
             ConnectionTimeout,
-            Executor,
-            blockCount * blockSize);
+            Executor);
     }
 };
 
