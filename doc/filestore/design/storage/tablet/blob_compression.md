@@ -245,7 +245,7 @@ Blockstore is adding compression of merged blobs ([#7690](https://github.com/ydb
 | Chunk sizes stored | compressed and uncompressed size of every chunk | N-1 compressed sizes, no uncompressed size |
 | Remote readers | vhost, compression info in the DescribeData response | overlay disks ??? |
 
-The codec registry is common for filestore and blockstore and lives in `cloud/storage/core`: the persisted codec ids and their mapping to NBlockCodecs codecs. Blockstore's existing codec table moves there before its format reaches production, and `zstd_1` is added to it. Both services store the same id for the same codec, and a new codec is added in one place.
+The codec registry is common for filestore and blockstore and lives in `cloud/storage/core`: the persisted codec ids and their mapping to NBlockCodecs codecs. Blockstore's existing codec table moves there before its format reaches production, and `zstd_1` is added to it. Both services store the same id for the same codec, and a new codec is added in one place. The zstd ids are served by the `zstd_ctx_N` codecs of NBlockCodecs: the stored format is the same as of `zstd_N`, and the compression and decompression contexts are kept per thread.
 
 ## Implementation stages
 
