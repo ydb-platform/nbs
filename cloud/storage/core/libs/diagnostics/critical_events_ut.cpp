@@ -61,12 +61,13 @@ void ReportEvents(ui32 count)
 
 // Isolated reporting state with controlled time and ordinary stats updaters.
 // Create the fixture per test; release updater callbacks before clearing state.
-struct TFixture: public NUnitTest::TBaseFixture
+template <typename TReportingGuard>
+struct TFixtureBase: public NUnitTest::TBaseFixture
 {
     // Clock used by both the reporting state and test statistics scheduling.
     const std::shared_ptr<TTestTimer> Timer = std::make_shared<TTestTimer>();
     // Reporting cleanup after updater callbacks finish, using the test clock.
-    TCriticalEventsReportingGuard CriticalEventsTestGuard{Timer};
+    TReportingGuard CriticalEventsTestGuard{Timer};
     // Scheduler owned by this test; callbacks are drained during teardown.
     const std::shared_ptr<TTestScheduler> Scheduler =
         std::make_shared<TTestScheduler>(TInstant::Zero());
@@ -88,7 +89,11 @@ struct TFixture: public NUnitTest::TBaseFixture
     void AdvanceTime(TDuration elapsed);
 };
 
-void TFixture::SetUp(NUnitTest::TTestContext&)
+using TFixture = TFixtureBase<TCriticalEventsReportingGuard>;
+using TEarlyEventsFixture = TFixtureBase<TCriticalEventsEarlyAccumulationGuard>;
+
+template <typename TReportingGuard>
+void TFixtureBase<TReportingGuard>::SetUp(NUnitTest::TTestContext&)
 {
     // Application-specific families register their own sensors before core
     // init.
@@ -97,7 +102,8 @@ void TFixture::SetUp(NUnitTest::TTestContext&)
         /*derivative=*/true);
 }
 
-void TFixture::TearDown(NUnitTest::TTestContext&)
+template <typename TReportingGuard>
+void TFixtureBase<TReportingGuard>::TearDown(NUnitTest::TTestContext&)
 {
     // Invalidate weak callbacks; Stop alone does not cancel scheduled work.
     for (auto& updater: Updaters) {
@@ -107,14 +113,16 @@ void TFixture::TearDown(NUnitTest::TTestContext&)
     Scheduler->RunAllScheduledTasks();
 }
 
-void TFixture::StartUpdater()
+template <typename TReportingGuard>
+void TFixtureBase<TReportingGuard>::StartUpdater()
 {
     Updaters.push_back(
         CreateStatsUpdater(Timer, Scheduler, CreateStatsHandlerStub()));
     Updaters.back()->Start();
 }
 
-void TFixture::AdvanceTime(TDuration elapsed)
+template <typename TReportingGuard>
+void TFixtureBase<TReportingGuard>::AdvanceTime(TDuration elapsed)
 {
     Timer->AdvanceTime(elapsed);
     Scheduler->AdvanceTime(elapsed);
@@ -209,6 +217,23 @@ bool WaitForReports(const std::atomic<ui64>& reports, ui64 count)
 
 Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
 {
+    // Check that ordinary unit tests discard early events and count later
+    // reports.
+    Y_UNIT_TEST_F(ShouldIgnoreEarlyEventsInOrdinaryTests, TFixture)
+    {
+        // Report before attaching the root to exercise the unit-test default.
+        ReportEvents(2);
+        UpdateCriticalEventsCounters();
+
+        // Attach counters without publishing the discarded events.
+        InitCriticalEventsCounter(Root);
+        CheckCounters(Root, 0);
+
+        // Count reports made after root attachment.
+        ReportEvents(1);
+        CheckCounters(Root, 1);
+    }
+
     // Check eager registration and direct counting without a configured delay.
     Y_UNIT_TEST_F(ShouldInitializeKnownCountersAndCountEvents, TFixture)
     {
@@ -223,7 +248,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     }
 
     // Check that an event reported before monitoring is retained at root init.
-    Y_UNIT_TEST_F(ShouldKeepEarlyEventsUntilRootAttached, TFixture)
+    Y_UNIT_TEST_F(ShouldKeepEarlyEventsUntilRootAttached, TEarlyEventsFixture)
     {
         ReportEvents(2);
         UpdateCriticalEventsCounters();
@@ -238,7 +263,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     }
 
     // Check that explicitly disabling the delay publishes early events at init.
-    Y_UNIT_TEST_F(ShouldPublishImmediatelyWithZeroDelay, TFixture)
+    Y_UNIT_TEST_F(ShouldPublishImmediatelyWithZeroDelay, TEarlyEventsFixture)
     {
         SetCriticalEventsInitialPublishDelay(TDuration::Zero());
         ReportEvents(1);
@@ -279,7 +304,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
 
     // Check that startup time before the first update does not shorten the
     // publication delay.
-    Y_UNIT_TEST_F(ShouldMeasureDelayFromFirstStatsUpdate, TFixture)
+    Y_UNIT_TEST_F(ShouldMeasureDelayFromFirstStatsUpdate, TEarlyEventsFixture)
     {
         SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         ReportEvents(1);
@@ -325,7 +350,9 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     }
 
     // Check that multiple ordinary updaters add the initial counts only once.
-    Y_UNIT_TEST_F(ShouldPublishCountsOnceWithMultipleUpdaters, TFixture)
+    Y_UNIT_TEST_F(
+        ShouldPublishCountsOnceWithMultipleUpdaters,
+        TEarlyEventsFixture)
     {
         SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         ReportEvents(2);
@@ -383,7 +410,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     // publication deadline, then preserves direct counting after publication.
     Y_UNIT_TEST_F(
         ShouldKeepPendingEventsAndDeadlineOnReinitialization,
-        TFixture)
+        TEarlyEventsFixture)
     {
         // Start the delay with an event reported before root initialization.
         const auto sensor = GetCriticalEventForDynamicConfigError();
@@ -429,7 +456,9 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
     }
 
     // Check that reports concurrent with initial publication are counted once.
-    Y_UNIT_TEST_F(ShouldCountConcurrentEventsDuringInitialPublication, TFixture)
+    Y_UNIT_TEST_F(
+        ShouldCountConcurrentEventsDuringInitialPublication,
+        TEarlyEventsFixture)
     {
         SetCriticalEventsInitialPublishDelay(TDuration::Seconds(15));
         const auto sensor = GetCriticalEventForDynamicConfigError();

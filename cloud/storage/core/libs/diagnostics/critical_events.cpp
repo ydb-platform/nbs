@@ -71,6 +71,11 @@ struct TCriticalEventsOwner
     TAdaptiveLock Lock;
     TCriticalEvents* Events = nullptr;
     bool Shutdown = false;
+    // Event accumulation before root attachment.
+    // Enabled by default.
+    // Disabled by default in unit tests and preserved when reporting state is
+    // reset.
+    bool AccumulateEventsBeforeInit = true;
 };
 
 static_assert(std::is_trivially_destructible_v<TCriticalEventsOwner>);
@@ -214,6 +219,21 @@ void UpdateCriticalEventsCounters()
     }
 }
 
+void NPrivate::SetCriticalEventsAccumulationBeforeInit(bool enabled)
+{
+    with_lock (CriticalEventsOwner.Lock) {
+        if (CriticalEventsOwner.Shutdown) {
+            return;
+        }
+        CriticalEventsOwner.AccumulateEventsBeforeInit = enabled;
+        if (!enabled && CriticalEventsOwner.Events &&
+            !CriticalEventsOwner.Events->CountersRoot)
+        {
+            CriticalEventsOwner.Events->Unpublished.clear();
+        }
+    }
+}
+
 void NPrivate::SetCriticalEventsTimer(ITimerPtr timer)
 {
     Y_ABORT_UNLESS(timer);
@@ -294,7 +314,11 @@ void ReportCriticalEventWithoutLogging(const TString& sensorName)
             return;
         }
         if (criticalEvents->InitialPublicationPending) {
-            ++criticalEvents->Unpublished[sensorName];
+            if (criticalEvents->CountersRoot ||
+                CriticalEventsOwner.AccumulateEventsBeforeInit)
+            {
+                ++criticalEvents->Unpublished[sensorName];
+            }
             return;
         }
         criticalEvents->CountersRoot->GetCounter(sensorName, true)->Inc();

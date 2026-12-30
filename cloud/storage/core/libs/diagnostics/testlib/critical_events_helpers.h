@@ -42,6 +42,37 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// TCriticalEventsReportingGuard with event accumulation enabled before root
+// attachment.
+// The default 'false' set for tests by DisableEarlyCriticalEventsAccumulation
+// Y_TEST_HOOK is overridden. Accumulation is disabled at destruction.
+class TCriticalEventsEarlyAccumulationGuard
+{
+public:
+    // Enable early accumulation with the default CPU-cycle clock.
+    TCriticalEventsEarlyAccumulationGuard();
+
+    // Enable early accumulation with the supplied clock.
+    explicit TCriticalEventsEarlyAccumulationGuard(ITimerPtr timer);
+
+    TCriticalEventsEarlyAccumulationGuard(
+        const TCriticalEventsEarlyAccumulationGuard&) = delete;
+    TCriticalEventsEarlyAccumulationGuard& operator=(
+        const TCriticalEventsEarlyAccumulationGuard&) = delete;
+    TCriticalEventsEarlyAccumulationGuard(
+        TCriticalEventsEarlyAccumulationGuard&&) = delete;
+    TCriticalEventsEarlyAccumulationGuard& operator=(
+        TCriticalEventsEarlyAccumulationGuard&&) = delete;
+
+    // Disable early accumulation before reporting state is reset.
+    ~TCriticalEventsEarlyAccumulationGuard();
+
+private:
+    TCriticalEventsReportingGuard CriticalEventsTestGuard;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 // Test-only guard for tests that intentionally trigger impossible events.
 // Suppresses aborts while logging and counters remain active.
 // Reenables aborts when the last guard is destroyed.

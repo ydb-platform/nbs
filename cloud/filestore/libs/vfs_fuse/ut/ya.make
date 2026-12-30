@@ -22,6 +22,7 @@ PEERDIR(
     cloud/filestore/libs/diagnostics/metrics
     cloud/filestore/libs/vfs_fuse/vhost
     cloud/filestore/libs/vhost
+    cloud/storage/core/libs/diagnostics/testlib
 )
 
 END()

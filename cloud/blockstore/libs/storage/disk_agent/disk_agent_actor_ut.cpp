@@ -234,7 +234,6 @@ struct TFixture
     const TString CachedConfigPath = TempDir.Path() / "nbs-disk-agent.txt";
     const TDuration ReleaseInactiveSessionsTimeout = 10s;
 
-    TBlockstoreCriticalEventsReportingGuard CriticalEventsTestGuard;
     std::optional<TTestBasicRuntime> Runtime;
     NMonitoring::TDynamicCountersPtr Counters =
         MakeIntrusive<NMonitoring::TDynamicCounters>();
@@ -1624,8 +1623,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldRejectSecureEraseWhenInflightIosPresent)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         const TVector<TString> uuids = {"MemoryDevice1"};
@@ -1906,8 +1903,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     void DoShouldHandleSameRequestId(bool monitoringMode)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
         NMonitoring::TDynamicCountersPtr counters =
             new NMonitoring::TDynamicCounters();
@@ -4037,8 +4032,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldRejectIORequestsDuringSecureErase)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         NProto::TDeviceConfig device;
@@ -4845,8 +4838,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldDetectConfigMismatch)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         TTempDir tempDir;

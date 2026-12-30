@@ -22,6 +22,7 @@ ENDIF()
 
 PEERDIR(
     cloud/filestore/libs/diagnostics/metrics
+    cloud/storage/core/libs/diagnostics/testlib
     library/cpp/eventlog/dumper
 )
 

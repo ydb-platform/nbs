@@ -20,6 +20,7 @@ PEERDIR(
     cloud/blockstore/libs/storage/disk_agent/actors
     cloud/blockstore/libs/storage/testlib
     cloud/blockstore/libs/storage/volume/testlib
+    cloud/storage/core/libs/diagnostics/testlib
 )
 
 END()

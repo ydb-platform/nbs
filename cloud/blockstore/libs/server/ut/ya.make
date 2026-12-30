@@ -13,6 +13,7 @@ SRCS(
 
 PEERDIR(
     cloud/blockstore/libs/client
+    cloud/storage/core/libs/diagnostics/testlib
 )
 
 DATA(

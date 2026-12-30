@@ -19,6 +19,7 @@ SRCS(
 
 PEERDIR(
     cloud/storage/core/libs/aio
+    cloud/storage/core/libs/diagnostics/testlib
 
     library/cpp/testing/unittest
     library/cpp/threading/future

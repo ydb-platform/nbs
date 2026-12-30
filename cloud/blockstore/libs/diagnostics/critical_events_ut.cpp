@@ -129,8 +129,6 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 
     Y_UNIT_TEST(ShouldDisableImpossibleEventCrashesOnlyWithinTestScope)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
         {
@@ -164,8 +162,6 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 
     Y_UNIT_TEST(ShouldKeepAbortsDisabledUntilLastGuardIsDestroyed)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
 

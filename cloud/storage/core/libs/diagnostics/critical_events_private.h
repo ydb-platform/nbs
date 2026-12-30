@@ -6,7 +6,12 @@ namespace NCloud::NPrivate {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// All functions below are exposed for tests
+// All functions below are intended for tests
+
+// Set event accumulation before root attachment.
+// Pending events without a root are discarded when accumulation is disabled.
+// The setting is preserved when reporting state is reset.
+void SetCriticalEventsAccumulationBeforeInit(bool enabled);
 
 // Set a non-null clock before attaching the counter root.
 void SetCriticalEventsTimer(ITimerPtr timer);

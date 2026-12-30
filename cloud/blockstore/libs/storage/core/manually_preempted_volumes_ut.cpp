@@ -4,7 +4,6 @@
 
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
-#include <cloud/blockstore/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -108,7 +107,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
@@ -153,7 +151,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
@@ -186,7 +183,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
@@ -212,7 +208,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
         UNIT_ASSERT(!fpath.IsFile());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
@@ -237,7 +232,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
@@ -265,7 +259,6 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,

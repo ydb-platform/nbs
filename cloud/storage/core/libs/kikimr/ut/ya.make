@@ -8,6 +8,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
     library/cpp/testing/gmock_in_unittest
 )
 
