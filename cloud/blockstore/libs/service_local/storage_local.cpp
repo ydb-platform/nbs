@@ -280,9 +280,9 @@ void ProcessRequest(std::unique_ptr<TRequest> request)
     auto& service = *context->FileIOService;
     const ui64 offset = request->FileOffset + request->BytesTransferred;
     const auto buffer = request->GetNextBuffer();
-    const auto& file = context->File;
+    request->File = context->File;
 
-    TFileHandleRef handle(file);
+    TFileHandleRef handle(request->File);
 
     TRequest::TMethod::Execute(
         service,
@@ -342,6 +342,7 @@ struct TGenericRequest
     const ui64 TotalByteCount;
 
     ui64 BytesTransferred = 0;
+    TFile File{};
 };
 
 ////////////////////////////////////////////////////////////////////////////////
