@@ -1,5 +1,6 @@
 #include "service_ut.h"
 
+#include "cloud/blockstore/private/api/protos/volume.pb.h"
 #include "service_events_private.h"
 
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
@@ -11,7 +12,6 @@
 #include <cloud/blockstore/libs/storage/core/disk_counters.h>
 #include <cloud/blockstore/libs/storage/core/mount_token.h>
 #include <cloud/blockstore/libs/storage/volume/volume_events_private.h>
-#include "cloud/blockstore/private/api/protos/volume.pb.h"
 
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -19,6 +19,7 @@
 #include <contrib/ydb/core/testlib/actors/block_events.h>
 
 #include <util/generic/guid.h>
+#include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 #include <util/string/escape.h>
 #include <util/system/hostname.h>
@@ -2250,9 +2251,13 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         ShouldProperlyReactToAcquireDiskError(NProto::VOLUME_MOUNT_REMOTE);
     }
 
-    void DoTestShouldChangeVolumeBindingForMountedVolume(TTestEnv& env, ui32 nodeIdx)
+    void DoTestShouldChangeVolumeBindingForMountedVolume(
+        TTestEnv & env,
+        ui32 nodeIdx,
+        bool simulateAddClientTimeout)
     {
-        TServiceClient service(env.GetRuntime(), nodeIdx);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
         service.CreateVolume();
 
         TString sessionId;
@@ -2264,6 +2269,29 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         service.WaitForVolume(DefaultDiskId);
         service.ReadBlocks(DefaultDiskId, 0, sessionId);
 
+        // Restore delivery only after the timeout triggers local recovery.
+        bool dropAddClient = simulateAddClientTimeout;
+        auto observer = runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvVolume::EvAddClientRequest:
+                        if (dropAddClient) {
+                            return TTestActorRuntime::EEventAction::DROP;
+                        }
+                        break;
+                    case TEvServicePrivate::EvStartVolumeRequest:
+                        dropAddClient = false;
+                        break;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        Y_DEFER
+        {
+            runtime.SetObserverFunc(std::move(observer));
+        };
+        runtime.ClearCounters();
+
         {
             auto request = std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
                 DefaultDiskId,
@@ -2271,7 +2299,21 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
                 NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT);
             service.SendRequest(MakeStorageServiceId(), std::move(request));
             auto response = service.RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetError());
         }
+
+        // Check that the existing tablet is released without a new lock.
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            runtime.GetCounter(TEvServicePrivate::EvStartVolumeActorStopped));
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            runtime.GetCounter(TEvHiveProxy::EvUnlockTabletRequest));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            runtime.GetCounter(TEvHiveProxy::EvLockTabletRequest));
 
         service.WaitForVolume(DefaultDiskId);
         service.ReadBlocks(DefaultDiskId, 0, sessionId);
@@ -2284,7 +2326,29 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         TTestEnv env;
         ui32 nodeIdx = SetupTestEnv(env);
 
-        DoTestShouldChangeVolumeBindingForMountedVolume(env, nodeIdx);
+        DoTestShouldChangeVolumeBindingForMountedVolume(
+            env,
+            nodeIdx,
+            /*simulateAddClientTimeout=*/false);
+    }
+
+    // Check that releasing a local tablet recovers from an AddClient timeout.
+    // Check that the tablet is unlocked and the original session remains
+    // usable.
+    Y_UNIT_TEST(ShouldReleaseLocalTabletAfterAddClientTimeout)
+    {
+        NProto::TStorageServiceConfig storageConfig;
+        storageConfig.SetRejectMountOnAddClientTimeout(false);
+        storageConfig.SetInactiveClientsTimeout(
+            TDuration::Minutes(1).MilliSeconds());
+
+        TTestEnv env;
+        const ui32 nodeIdx = SetupTestEnv(env, storageConfig);
+
+        DoTestShouldChangeVolumeBindingForMountedVolume(
+            env,
+            nodeIdx,
+            /*simulateAddClientTimeout=*/true);
     }
 
     void DoTestShouldRejectChangeVolumeBindingForUnknownVolume(TTestEnv& env, ui32 nodeIdx)
