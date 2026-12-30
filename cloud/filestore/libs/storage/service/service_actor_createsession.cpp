@@ -494,6 +494,15 @@ void TCreateSessionActor::HandlePoisonPill(
         Become(&TThis::StateShutdown);
         Notify(ctx, MakeError(E_REJECTED, "request cancelled"), true);
     } else {
+        // The owner may stop us after a background notification has already
+        // been sent but before it learns about a CreateSession request that
+        // we accepted meanwhile. Complete that request instead of losing it.
+        if (RequestInfo) {
+            Notify(
+                ctx,
+                MakeError(E_REJECTED, "session actor stopped by owner"),
+                false);
+        }
         Die(ctx);
     }
 }
