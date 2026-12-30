@@ -332,12 +332,12 @@ STFUNC(TVolumeSessionActor::StateWork)
             HandleChangeVolumeBindingRequest);
 
         HFunc(
-            NCloud::NStorage::TEvHiveProxy::TEvUnlockTabletResponse,
-            HandleUnlockTabletResponse);
-
-        HFunc(
             TEvServicePrivate::TEvReleaseVolumeToHiveRequest,
             HandleReleaseVolumeToHiveRequest);
+
+        HFunc(
+            TEvServicePrivate::TEvReleaseVolumeToHiveResponse,
+            HandleReleaseVolumeToHiveResponse);
 
         IgnoreFunc(TEvService::TEvUnmountVolumeResponse);
 

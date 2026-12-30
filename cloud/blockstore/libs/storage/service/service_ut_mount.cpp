@@ -6817,8 +6817,6 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         TActorId localVolumeSysActor;
         bool pushStarted = false;
         bool localTabletDead = false;
-        bool holdRemoteBoots = false;
-        TVector<std::unique_ptr<IEventHandle>> heldRemoteBoots;
         ui32 startVolumeActorStoppedCount = 0;
 
         runtime.SetEventFilter(
@@ -6840,17 +6838,6 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
                         const auto* msg = ev->Get<TEvTablet::TEvRestored>();
                         if (!pushStarted && msg->TabletID == volumeTabletId) {
                             localVolumeSysActor = ev->Sender;
-                        }
-                        break;
-                    }
-                    case TEvLocal::EvBootTablet: {
-                        const auto* msg = ev->Get<TEvLocal::TEvBootTablet>();
-                        if (holdRemoteBoots &&
-                            msg->Record.GetInfo().GetTabletID() ==
-                                volumeTabletId)
-                        {
-                            heldRemoteBoots.emplace_back(ev.Release());
-                            return true;
                         }
                         break;
                     }
@@ -6877,9 +6864,17 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         UNIT_ASSERT(localVolumeSysActor);
 
         TBlockEvents<TEvHiveProxy::TEvUnlockTabletRequest> unlocks(runtime);
+        TBlockEvents<TEvLocal::TEvBootTablet> remoteBoots(
+            runtime,
+            [scenario, volumeTabletId](const auto& ev)
+            {
+                return scenario == EPushCase::AfterUnlock &&
+                       ev->Get()->Record.GetInfo().GetTabletID() ==
+                           volumeTabletId;
+            });
+
         const auto limit = TDuration::Seconds(10);
         pushStarted = true;
-        holdRemoteBoots = scenario == EPushCase::AfterUnlock;
         {
             auto request =
                 std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
@@ -6891,7 +6886,7 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         }
         runtime.WaitFor("unlock", [&] { return unlocks.size(); }, limit);
         const auto starter = unlocks.front()->Sender;
-        if (holdRemoteBoots) {
+        if (scenario == EPushCase::AfterUnlock) {
             unlocks.Unblock(1);
             runtime.DispatchEvents(
                 {.FinalEvents = {TEvHiveProxy::EvUnlockTabletResponse}});
@@ -6924,15 +6919,14 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         if (scenario == EPushCase::BootPending) {
             runtime.WaitFor("boot", [&] { return boots.size(); }, limit);
         }
-        unlocks.Unblock(1);
-        holdRemoteBoots = false;
-        for (auto& boot: heldRemoteBoots) {
-            runtime.Send(boot.release());
+        if (scenario != EPushCase::AfterUnlock) {
+            unlocks.Unblock(1);
         }
+        remoteBoots.Stop().Unblock();
 
-        runtime.DispatchEvents(
-            {.CustomFinalCondition = [&]
-             { return startVolumeActorStoppedCount > 0; }},
+        runtime.WaitFor(
+            "start volume actor stopped",
+            [&] { return startVolumeActorStoppedCount > 0; },
             TDuration::Seconds(30));
 
         boots.Unblock(scenario == EPushCase::BootPending ? 1 : 0);
