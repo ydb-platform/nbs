@@ -585,12 +585,12 @@ void TServer::HandleRequest(
     const ui64 requestId = request.GetRequestId();
 
     switch (request.GetRequestCase()) {
-        case ERequestCase::kAcquireDevices: {
-            ProcessRequest<TAcquireDevicesMethod>(conn, std::move(request));
+        case ERequestCase::kAcquireDevice: {
+            ProcessRequest<TAcquireDeviceMethod>(conn, std::move(request));
             break;
         }
-        case ERequestCase::kReleaseDevices: {
-            ProcessRequest<TReleaseDevicesMethod>(conn, std::move(request));
+        case ERequestCase::kReleaseDevice: {
+            ProcessRequest<TReleaseDeviceMethod>(conn, std::move(request));
             break;
         }
         case ERequestCase::kFormatDevice: {

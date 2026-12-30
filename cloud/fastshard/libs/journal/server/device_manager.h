@@ -18,31 +18,31 @@ struct IDeviceManager
     virtual ~IDeviceManager() = default;
 
     /**
-     * Acquires the devices for the client in the request, making the client
-     * a writer or a reader of each of them, according to the access mode.
+     * Acquires the device for the client in the request, making the client
+     * its writer or reader, according to the access mode.
      * The access mode is checked on every subsequent AccessDevice() call.
      *
-     * @param request - The client, the devices and the access mode.
+     * @param request - The client, the device and the access mode.
      *
-     * @return - The response, whose error is set if any device could not be
+     * @return - The response, whose error is set if the device could not be
      *           acquired.
      */
-    [[nodiscard]] virtual auto AcquireDevices(
-        NProto::TAcquireDevicesRequest request)
-        -> NThreading::TFuture<NProto::TAcquireDevicesResponse> = 0;
+    [[nodiscard]] virtual auto AcquireDevice(
+        NProto::TAcquireDeviceRequest request)
+        -> NThreading::TFuture<NProto::TAcquireDeviceResponse> = 0;
 
     /**
-     * Releases the devices acquired by the client in the request. After this
+     * Releases the device acquired by the client in the request. After this
      * the client's AccessDevice() calls fail.
      *
-     * @param request - The client and the devices.
+     * @param request - The client and the device.
      *
-     * @return - The response, whose error is set if any device could not be
+     * @return - The response, whose error is set if the device could not be
      *           released.
      */
-    [[nodiscard]] virtual auto ReleaseDevices(
-        NProto::TReleaseDevicesRequest request)
-        -> NThreading::TFuture<NProto::TReleaseDevicesResponse> = 0;
+    [[nodiscard]] virtual auto ReleaseDevice(
+        NProto::TReleaseDeviceRequest request)
+        -> NThreading::TFuture<NProto::TReleaseDeviceResponse> = 0;
 
     /**
      * Checks that the client may access the device in the given mode. Call it

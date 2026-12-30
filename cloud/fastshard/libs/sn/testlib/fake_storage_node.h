@@ -30,8 +30,8 @@ struct TFakeStorageNode: public IStorageNode
 {
     TAdaptiveLock Lock;
 
-    TVector<NProto::TAcquireDevicesRequest> AcquireCalls;
-    TVector<NProto::TReleaseDevicesRequest> ReleaseCalls;
+    TVector<NProto::TAcquireDeviceRequest> AcquireCalls;
+    TVector<NProto::TReleaseDeviceRequest> ReleaseCalls;
     TVector<NProto::TFormatDeviceRequest> FormatCalls;
     TVector<NProto::TListDevicesRequest> ListCalls;
     TVector<NProto::TReadPagesRequest> ReadCalls;
@@ -41,8 +41,8 @@ struct TFakeStorageNode: public IStorageNode
     TVector<NProto::TWritePagesRequest> WritePagesCalls;
     TVector<NProto::TDescribeDeviceRequest> DescribeDeviceCalls;
 
-    NProto::TAcquireDevicesResponse AcquireResp;
-    NProto::TReleaseDevicesResponse ReleaseResp;
+    NProto::TAcquireDeviceResponse AcquireResp;
+    NProto::TReleaseDeviceResponse ReleaseResp;
     NProto::TFormatDeviceResponse FormatResp;
     NProto::TListDevicesResponse ListResp;
     NProto::TReadPagesResponse ReadResp;
@@ -52,8 +52,8 @@ struct TFakeStorageNode: public IStorageNode
     NProto::TWritePagesResponse WritePagesResp;
     NProto::TDescribeDeviceResponse DescribeDeviceResp;
 
-    TDeque<NProto::TAcquireDevicesResponse> AcquireRespQueue;
-    TDeque<NProto::TReleaseDevicesResponse> ReleaseRespQueue;
+    TDeque<NProto::TAcquireDeviceResponse> AcquireRespQueue;
+    TDeque<NProto::TReleaseDeviceResponse> ReleaseRespQueue;
     TDeque<NProto::TFormatDeviceResponse> FormatRespQueue;
     TDeque<NProto::TListDevicesResponse> ListRespQueue;
     TDeque<NProto::TReadPagesResponse> ReadRespQueue;
@@ -62,13 +62,13 @@ struct TFakeStorageNode: public IStorageNode
     TDeque<NProto::TWritePagesResponse> WritePagesRespQueue;
     TDeque<NProto::TDescribeDeviceResponse> DescribeDeviceRespQueue;
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext&,
-        NProto::TAcquireDevicesRequest request) override;
+        NProto::TAcquireDeviceRequest request) override;
 
-    NProto::TReleaseDevicesResponse ReleaseDevices(
+    NProto::TReleaseDeviceResponse ReleaseDevice(
         TFastShardContext&,
-        NProto::TReleaseDevicesRequest request) override;
+        NProto::TReleaseDeviceRequest request) override;
 
     NProto::TFormatDeviceResponse FormatDevice(
         TFastShardContext&,

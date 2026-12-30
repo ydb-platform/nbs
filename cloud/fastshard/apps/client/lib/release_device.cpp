@@ -1,6 +1,6 @@
-#include "release_devices.h"
+#include "release_device.h"
 
-#include <util/generic/vector.h>
+#include <util/generic/string.h>
 
 namespace NCloud::NFastShard::NClient {
 
@@ -10,20 +10,20 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TReleaseDevicesCommand final: public TCommand
+class TReleaseDeviceCommand final: public TCommand
 {
 private:
-    TVector<TString> DeviceUUIDs;
+    TString DeviceUUID;
     ui32 Generation = 0;
     TString FastshardId;
 
 public:
-    explicit TReleaseDevicesCommand(IStorageNodePtr client)
+    explicit TReleaseDeviceCommand(IStorageNodePtr client)
         : TCommand(std::move(client))
     {
-        Opts.AddLongOption("device-uuid", "device to release (may be repeated)")
+        Opts.AddLongOption("device-uuid", "device to release")
             .RequiredArgument("STR")
-            .AppendTo(&DeviceUUIDs);
+            .StoreResult(&DeviceUUID);
 
         Opts.AddLongOption(
                 "generation",
@@ -34,7 +34,7 @@ public:
 
         Opts.AddLongOption(
                 "fastshard-id",
-                "fastshard the devices belong to")
+                "fastshard the device belongs to")
             .RequiredArgument("STR")
             .StoreResult(&FastshardId);
     }
@@ -42,26 +42,24 @@ public:
 protected:
     void CheckOpts() const override
     {
-        if (!Proto && DeviceUUIDs.empty()) {
+        if (!Proto && DeviceUUID.empty()) {
             ythrow TUsageException() << "--device-uuid is required";
         }
     }
 
     bool DoExecute() override
     {
-        NProto::TReleaseDevicesRequest request;
+        NProto::TReleaseDeviceRequest request;
         if (Proto) {
             ParseFromTextFormat(GetInputStream(), request);
         } else {
-            for (const auto& uuid: DeviceUUIDs) {
-                request.AddDeviceUUIDs(uuid);
-            }
+            request.SetDeviceUUID(DeviceUUID);
             request.SetGeneration(Generation);
             request.SetFastshardId(FastshardId);
         }
         PrepareHeaders(*request.MutableHeaders());
 
-        auto response = Call(&IStorageNode::ReleaseDevices, std::move(request));
+        auto response = Call(&IStorageNode::ReleaseDevice, std::move(request));
         if (!HandleResponse(response)) {
             return false;
         }
@@ -77,9 +75,9 @@ protected:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCommandPtr NewReleaseDevicesCommand(IStorageNodePtr client)
+TCommandPtr NewReleaseDeviceCommand(IStorageNodePtr client)
 {
-    return std::make_shared<TReleaseDevicesCommand>(std::move(client));
+    return std::make_shared<TReleaseDeviceCommand>(std::move(client));
 }
 
 }   // namespace NCloud::NFastShard::NClient

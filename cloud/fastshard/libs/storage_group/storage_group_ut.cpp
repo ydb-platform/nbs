@@ -140,7 +140,7 @@ struct TFakeDevice: TFakeStorageNode
     TCall<NProto::TWriteLogRecordRequest, NProto::TWriteLogRecordResponse>
         Writes;
     TCall<NProto::TReadPagesRequest, NProto::TReadPagesResponse> Reads;
-    TCall<NProto::TAcquireDevicesRequest, NProto::TAcquireDevicesResponse>
+    TCall<NProto::TAcquireDeviceRequest, NProto::TAcquireDeviceResponse>
         Acquires;
 
     TCall<
@@ -176,9 +176,9 @@ struct TFakeDevice: TFakeStorageNode
         return Writes.Call(std::move(request));
     }
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext&,
-        NProto::TAcquireDevicesRequest request) override
+        NProto::TAcquireDeviceRequest request) override
     {
         return Acquires.Call(std::move(request));
     }
@@ -557,8 +557,7 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldInit)
 
     ASSERT_EQ(1U, fx[0].Acquires.Requests.size());
     const auto& acquire = fx[0].Acquires.Requests[0];
-    ASSERT_EQ(1U, acquire.DeviceUUIDsSize());
-    ASSERT_EQ(fx.DeviceUUIDs[0], acquire.GetDeviceUUIDs(0));
+    ASSERT_EQ(fx.DeviceUUIDs[0], acquire.GetDeviceUUID());
     ASSERT_EQ(42U, acquire.GetGeneration());
     ASSERT_EQ("test-client", acquire.GetHeaders().GetClientId());
     ASSERT_EQ("test-client", acquire.GetFastshardId());
@@ -572,7 +571,7 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldInit)
 
     fx.Group->TearDown();
     ASSERT_EQ(1U, fx[0].ReleaseCalls.size());
-    ASSERT_EQ(fx.DeviceUUIDs[0], fx[0].ReleaseCalls[0].GetDeviceUUIDs(0));
+    ASSERT_EQ(fx.DeviceUUIDs[0], fx[0].ReleaseCalls[0].GetDeviceUUID());
 }
 
 FIBER_TEST(NonReplicatedGroupTest, ShouldInitFromTheHeader)
@@ -785,7 +784,7 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldRenewSessions)
 
     ASSERT_TRUE(WaitFor([&] { return fx[0].Acquires.Count() >= 2; }));
     const auto renewal = fx[0].Acquires.Last();
-    ASSERT_EQ(fx.DeviceUUIDs[0], renewal.GetDeviceUUIDs(0));
+    ASSERT_EQ(fx.DeviceUUIDs[0], renewal.GetDeviceUUID());
     ASSERT_EQ(42U, renewal.GetGeneration());
 
     // A retriable refusal waits for the next round.
@@ -846,10 +845,9 @@ FIBER_TEST(QuorumGroupTest, ShouldInit)
             ASSERT_EQ(1U, fx[i].Acquires.Requests.size());
 
             const auto& acquire = fx[i].Acquires.Requests[0];
-            ASSERT_EQ(1U, acquire.DeviceUUIDsSize());
             ASSERT_EQ(42U, acquire.GetGeneration());
             ASSERT_EQ("test-client", acquire.GetHeaders().GetClientId());
-            ASSERT_EQ(fx.DeviceUUIDs[i], acquire.GetDeviceUUIDs(0));
+            ASSERT_EQ(fx.DeviceUUIDs[i], acquire.GetDeviceUUID());
 
             ASSERT_EQ(1U, fx[i].Writes.Count());
 
@@ -864,7 +862,7 @@ FIBER_TEST(QuorumGroupTest, ShouldInit)
             ASSERT_EQ(1U, fx[i].ReleaseCalls.size());
             ASSERT_EQ(
                 fx.DeviceUUIDs[i],
-                fx[i].ReleaseCalls[0].GetDeviceUUIDs(0));
+                fx[i].ReleaseCalls[0].GetDeviceUUID());
         }
     }
 }
@@ -966,7 +964,7 @@ FIBER_TEST(QuorumGroupTest, ShouldAllowTearDownBeforeInit)
             ASSERT_EQ(1U, fx[i].ReleaseCalls.size());
             ASSERT_EQ(
                 fx.DeviceUUIDs[i],
-                fx[i].ReleaseCalls[0].GetDeviceUUIDs(0));
+                fx[i].ReleaseCalls[0].GetDeviceUUID());
         }
     }
 }
@@ -1480,8 +1478,7 @@ FIBER_TEST(QuorumGroupTest, ShouldRenewSessions)
     ASSERT_TRUE(reacquireStep(1));
     for (ui32 i = 0; i < DeviceCount; ++i) {
         const auto renewal = fx[i].Acquires.Last();
-        ASSERT_EQ(1U, renewal.DeviceUUIDsSize());
-        ASSERT_EQ(fx.DeviceUUIDs[i], renewal.GetDeviceUUIDs(0));
+        ASSERT_EQ(fx.DeviceUUIDs[i], renewal.GetDeviceUUID());
         ASSERT_EQ(42U, renewal.GetGeneration());
         ASSERT_EQ("test-client", renewal.GetHeaders().GetClientId());
     }

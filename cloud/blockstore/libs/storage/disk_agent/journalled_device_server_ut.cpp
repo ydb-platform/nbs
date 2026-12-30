@@ -304,16 +304,16 @@ void CheckServesOnlyClientsThatAcquiredDevice(TFixture& fixture)
 
     {
         NCloud::NProto::TDeviceProtocolRequest request;
-        auto& proto = *request.MutableAcquireDevices();
+        auto& proto = *request.MutableAcquireDevice();
         proto.MutableHeaders()->SetClientId(clientId);
-        *proto.MutableDeviceUUIDs()->Add() = uuid;
+        proto.SetDeviceUUID(uuid);
 
         auto response = exchange(std::move(request));
         UNIT_ASSERT_EQUAL(
-            NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevices,
+            NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevice,
             response.GetResponseCase());
 
-        const auto& error = response.GetAcquireDevices().GetError();
+        const auto& error = response.GetAcquireDevice().GetError();
         UNIT_ASSERT_VALUES_EQUAL_C(
             S_OK,
             error.GetCode(),
@@ -580,7 +580,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         }
     }
 
-    Y_UNIT_TEST_F(ShouldAcquireDevices, TFixture)
+    Y_UNIT_TEST_F(ShouldAcquireDevice, TFixture)
     {
         const TString clientId = "client-id";
         const ui64 requestId = 42;
@@ -596,9 +596,9 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         {
             NCloud::NProto::TDeviceProtocolRequest request;
             request.SetRequestId(requestId);
-            auto& proto = *request.MutableAcquireDevices();
+            auto& proto = *request.MutableAcquireDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            proto.MutableDeviceUUIDs()->Add("unknown");
+            proto.SetDeviceUUID("unknown");
             client.Send(request);
         }
 
@@ -606,10 +606,10 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
             auto response = ReceiveResponse(*Runtime, client);
             UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
             UNIT_ASSERT_EQUAL(
-                NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevices,
+                NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevice,
                 response.GetResponseCase());
 
-            const auto& error = response.GetAcquireDevices().GetError();
+            const auto& error = response.GetAcquireDevice().GetError();
 
             UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
         }
@@ -617,10 +617,9 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         {
             NCloud::NProto::TDeviceProtocolRequest request;
             request.SetRequestId(requestId);
-            auto& proto = *request.MutableAcquireDevices();
+            auto& proto = *request.MutableAcquireDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            *proto.MutableDeviceUUIDs()->Add() = FileDevices[0].GetDeviceId();
-            *proto.MutableDeviceUUIDs()->Add() = FileDevices[1].GetDeviceId();
+            proto.SetDeviceUUID(FileDevices[0].GetDeviceId());
             client.Send(request);
         }
 
@@ -628,10 +627,10 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
             auto response = ReceiveResponse(*Runtime, client);
             UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
             UNIT_ASSERT_EQUAL(
-                NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevices,
+                NProto::TDeviceProtocolResponse::ResponseCase::kAcquireDevice,
                 response.GetResponseCase());
 
-            const auto& error = response.GetAcquireDevices().GetError();
+            const auto& error = response.GetAcquireDevice().GetError();
 
             UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
         }
@@ -639,10 +638,9 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         {
             NCloud::NProto::TDeviceProtocolRequest request;
             request.SetRequestId(requestId);
-            auto& proto = *request.MutableReleaseDevices();
+            auto& proto = *request.MutableReleaseDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            *proto.MutableDeviceUUIDs()->Add() = FileDevices[0].GetDeviceId();
-            *proto.MutableDeviceUUIDs()->Add() = FileDevices[1].GetDeviceId();
+            proto.SetDeviceUUID(FileDevices[0].GetDeviceId());
             client.Send(request);
         }
 
@@ -650,10 +648,10 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
             auto response = ReceiveResponse(*Runtime, client);
             UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
             UNIT_ASSERT_EQUAL(
-                NProto::TDeviceProtocolResponse::ResponseCase::kReleaseDevices,
+                NProto::TDeviceProtocolResponse::ResponseCase::kReleaseDevice,
                 response.GetResponseCase());
 
-            const auto& error = response.GetReleaseDevices().GetError();
+            const auto& error = response.GetReleaseDevice().GetError();
 
             UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
         }
@@ -705,24 +703,24 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         const auto acquire = [&]
         {
             NCloud::NProto::TDeviceProtocolRequest request;
-            auto& proto = *request.MutableAcquireDevices();
+            auto& proto = *request.MutableAcquireDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            *proto.MutableDeviceUUIDs()->Add() = uuid;
+            proto.SetDeviceUUID(uuid);
 
             const auto error =
-                exchange(std::move(request)).GetAcquireDevices().GetError();
+                exchange(std::move(request)).GetAcquireDevice().GetError();
             UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
         };
 
         const auto release = [&]
         {
             NCloud::NProto::TDeviceProtocolRequest request;
-            auto& proto = *request.MutableReleaseDevices();
+            auto& proto = *request.MutableReleaseDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            *proto.MutableDeviceUUIDs()->Add() = uuid;
+            proto.SetDeviceUUID(uuid);
 
             const auto error =
-                exchange(std::move(request)).GetReleaseDevices().GetError();
+                exchange(std::move(request)).GetReleaseDevice().GetError();
             UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
         };
 
@@ -841,13 +839,13 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         {
             NCloud::NProto::TDeviceProtocolRequest request;
             request.SetRequestId(1);
-            auto& proto = *request.MutableAcquireDevices();
+            auto& proto = *request.MutableAcquireDevice();
             proto.MutableHeaders()->SetClientId(clientId);
-            *proto.MutableDeviceUUIDs()->Add() = uuid;
+            proto.SetDeviceUUID(uuid);
             client.Send(request);
 
             auto response = ReceiveResponse(*Runtime, client);
-            const auto& error = response.GetAcquireDevices().GetError();
+            const auto& error = response.GetAcquireDevice().GetError();
             UNIT_ASSERT_VALUES_EQUAL_C(
                 S_OK,
                 error.GetCode(),

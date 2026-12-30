@@ -307,7 +307,7 @@ public:
 
     void TearDown() override
     {
-        ReleaseDevices(*State);
+        ReleaseDevice(*State);
     }
 
     NProto::TError WriteLogRecord(
@@ -389,7 +389,7 @@ public:
 private:
     TResultOrError<ui64> DoInit(TFastShardContext& ctx)
     {
-        auto error = AcquireDevices(ctx, *State);
+        auto error = AcquireDevice(ctx, *State);
         if (HasError(error)) {
             return error;
         }

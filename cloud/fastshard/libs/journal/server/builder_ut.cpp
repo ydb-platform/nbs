@@ -43,16 +43,16 @@ struct TTestDeviceManager final: public IDeviceManager
 {
     TVector<TCreateDeviceCall> CreateDeviceCalls;
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest /*request*/)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] auto AcquireDevice(NProto::TAcquireDeviceRequest /*request*/)
+        -> TFuture<NProto::TAcquireDeviceResponse> final
     {
-        return MakeFuture<NProto::TAcquireDevicesResponse>();
+        return MakeFuture<NProto::TAcquireDeviceResponse>();
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest /*request*/)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] auto ReleaseDevice(NProto::TReleaseDeviceRequest /*request*/)
+        -> TFuture<NProto::TReleaseDeviceResponse> final
     {
-        return MakeFuture<NProto::TReleaseDevicesResponse>();
+        return MakeFuture<NProto::TReleaseDeviceResponse>();
     }
 
     [[nodiscard]] NProto::TError AccessDevice(

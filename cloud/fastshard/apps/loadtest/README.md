@@ -16,7 +16,7 @@ The binary is `cloud/fastshard/apps/loadtest/bin/fastshard-loadtest`.
 
 ## What a run does
 
-1. `AcquireDevices` for `--device-uuid` with `--client-id` and
+1. `AcquireDevice` for `--device-uuid` with `--client-id` and
    `--generation` (skipped with `--no-acquire`).
 2. `ReadJournalTail` to find the newest log sequence number the device
    holds, so written records continue the existing chain.
@@ -36,14 +36,14 @@ The binary is `cloud/fastshard/apps/loadtest/bin/fastshard-loadtest`.
    because a rejected record must not be skipped: once a later record
    lands, the records after the gap can never be chained, so the journal
    never flushes them and stays full.
-5. `ReleaseDevices`.
+5. `ReleaseDevice`.
 
 ## Options
 
  * `--host`, `--port` - storage node address; `--port` is **mandatory**
  * `--client-id`, `--request-timeout` - request headers
  * `--device-uuid` - device to load; **mandatory**
- * `--generation` - writer generation for `AcquireDevices`
+ * `--generation` - writer generation for `AcquireDevice`
  * `--no-acquire` - do not acquire / release the device around the run
  * `--iodepth` - requests in flight (default 1)
  * `--duration` - seconds to run; `--requests` - requests to issue; at

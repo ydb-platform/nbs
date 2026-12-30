@@ -190,17 +190,17 @@ public:
                                        << ::strerror(errno));
     }
 
-    NProto::TAcquireDevicesResponse AcquireDevices(
+    NProto::TAcquireDeviceResponse AcquireDevice(
         TFastShardContext&,
-        NProto::TAcquireDevicesRequest request) override
+        NProto::TAcquireDeviceRequest request) override
     {
         Y_UNUSED(request);
         return {};
     }
 
-    NProto::TReleaseDevicesResponse ReleaseDevices(
+    NProto::TReleaseDeviceResponse ReleaseDevice(
         TFastShardContext&,
-        NProto::TReleaseDevicesRequest request) override
+        NProto::TReleaseDeviceRequest request) override
     {
         Y_UNUSED(request);
         return {};

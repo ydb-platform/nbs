@@ -31,9 +31,9 @@ records. The server then listens for the device protocol and serves until
 `SIGINT` / `SIGTERM` (a second signal kills the process).
 
 Device ownership works as on a disk agent with `AcquireRequired`: a
-client acquires the device with `AcquireDevices` as its writer or as one
+client acquires the device with `AcquireDevice` as its writer or as one
 of its readers, according to the access mode, and holds it until
-`ReleaseDevices`. Only the writer may write, only the writer and the
+`ReleaseDevice`. Only the writer may write, only the writer and the
 readers may read. A writer with a higher generation takes the device
 over, a writer with a generation below the writer's last acquire or
 release is rejected (a zero generation is not checked); readers neither

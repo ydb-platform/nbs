@@ -44,7 +44,7 @@ void TOptions::Parse(int argc, const char* argv[])
         .RequiredArgument("STR")
         .StoreResult(&Test.DeviceUUID);
 
-    opts.AddLongOption("generation", "writer generation for AcquireDevices")
+    opts.AddLongOption("generation", "writer generation for AcquireDevice")
         .RequiredArgument("NUM")
         .StoreResult(&Test.Generation);
 

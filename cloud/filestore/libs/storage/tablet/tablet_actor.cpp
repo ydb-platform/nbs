@@ -1182,7 +1182,7 @@ void TIndexTabletActor::HandleLayoutChanged(
     // case we rely on the following safety measures:
     // * most likely the device will not be allocated to anything because
     //  SecureErase will never succeed as long as the current shard renews the
-    //  acquire lease (see AcquireDevices and RenewSessionLoop)
+    //  acquire lease (see AcquireDevice and RenewSessionLoop)
     // * even if it does succeed, then, again either the current shard is
     //  inactive and doesn't renew the acquire lease or it's active and then the
     //  new owner will fail to acquire the device and will report a mount error

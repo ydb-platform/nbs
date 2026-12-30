@@ -31,54 +31,69 @@ enum EAccessMode
     ACCESS_READ_ONLY = 1;
 }
 
-message TAcquireDevicesRequest
+message TAcquireDeviceRequest
 {
     // Headers.
     TDeviceRequestHeaders Headers = 1;
 
-    // List of device UUIDs to acquire.
-    repeated string DeviceUUIDs = 2;
+    // UUID of the device to acquire.
+    string DeviceUUID = 2;
 
     // Generation of the client. The storage node remembers the generation of
     // the last acquire or release per device and rejects a request from the
     // same client with a lower generation. 0 disables the check.
     uint32 Generation = 3;
 
-    // Identifier of the fastshard the devices belong to.
+    // Identifier of the fastshard the device belongs to.
     string FastshardId = 4;
 
     // Access mode.
     EAccessMode AccessMode = 5;
 }
 
-message TAcquireDevicesResponse
+message TDeviceJournalState
+{
+    // The highest lsn that the journal has seen.
+    uint64 MaxSeenLsn = 1;
+
+    // The log sequence number of the last acked record.
+    uint64 LastAckedLsn = 2;
+
+    // The current lsn low watermark of the journal.
+    uint64 LsnLowWatermark = 3;
+}
+
+message TAcquireDeviceResponse
 {
     // Headers.
     TDeviceResponseHeaders Headers = 1;
 
     // Optional error, set only if error happened.
     TError Error = 2;
+
+    // Journal state of the device upon acquire.
+    TDeviceJournalState JournalState = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // Release request/response.
 
-message TReleaseDevicesRequest
+message TReleaseDeviceRequest
 {
     // Headers.
     TDeviceRequestHeaders Headers = 1;
 
-    // List of device UUIDs to release.
-    repeated string DeviceUUIDs = 2;
+    // UUID of the device to release.
+    string DeviceUUID = 2;
 
     // Generation of the client.
     uint32 Generation = 3;
 
-    // Identifier of the fastshard the devices belong to.
+    // Identifier of the fastshard the device belongs to.
     string FastshardId = 4;
 }
 
-message TReleaseDevicesResponse
+message TReleaseDeviceResponse
 {
     // Headers.
     TDeviceResponseHeaders Headers = 1;
@@ -349,23 +364,8 @@ message TDescribeDeviceResponse
     // Optional error, set only if error happened.
     TError Error = 2;
 
-    // The number of pages that hold user data: the device without the
-    // journal parts.
-    uint64 DataPageCount = 3;
-
-    // The number of pages that the journal takes: its metadata and the data
-    // of its records.
-    uint64 JournalPageCount = 4;
-
-    // The highest lsn that the journal has seen. A new writer must start
-    // above it.
-    uint64 MaxSeenLsn = 5;
-
-    // The current lsn low watermark of the journal.
-    uint64 LsnLowWatermark = 6;
-
-    // The log sequence number of the last acked record.
-    uint64 LastAckedLsn = 7;
+    // The device info.
+    TDeviceInfo Device = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -377,8 +377,8 @@ message TDeviceProtocolRequest
     uint64 RequestId = 1;
 
     oneof Request {
-        TAcquireDevicesRequest AcquireDevices = 2;
-        TReleaseDevicesRequest ReleaseDevices = 3;
+        TAcquireDeviceRequest AcquireDevice = 2;
+        TReleaseDeviceRequest ReleaseDevice = 3;
         TReadPagesRequest ReadPages = 4;
         TWriteLogRecordRequest WriteLogRecord = 5;
         TReadJournalTailRequest ReadJournalTail = 6;
@@ -398,8 +398,8 @@ message TDeviceProtocolResponse
     oneof Response {
         NCloud.NProto.TError ProtocolError = 2;
 
-        TAcquireDevicesResponse AcquireDevices = 3;
-        TReleaseDevicesResponse ReleaseDevices = 4;
+        TAcquireDeviceResponse AcquireDevice = 3;
+        TReleaseDeviceResponse ReleaseDevice = 4;
         TReadPagesResponse ReadPages = 5;
         TWriteLogRecordResponse WriteLogRecord = 6;
         TReadJournalTailResponse ReadJournalTail = 7;

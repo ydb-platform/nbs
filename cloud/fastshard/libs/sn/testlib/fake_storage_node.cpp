@@ -22,9 +22,9 @@ TResponse PopResponse(TDeque<TResponse>& queue, const TResponse& canned)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TAcquireDevicesResponse TFakeStorageNode::AcquireDevices(
+NProto::TAcquireDeviceResponse TFakeStorageNode::AcquireDevice(
     TFastShardContext&,
-    NProto::TAcquireDevicesRequest request)
+    NProto::TAcquireDeviceRequest request)
 {
     with_lock (Lock) {
         AcquireCalls.push_back(std::move(request));
@@ -32,9 +32,9 @@ NProto::TAcquireDevicesResponse TFakeStorageNode::AcquireDevices(
     }
 }
 
-NProto::TReleaseDevicesResponse TFakeStorageNode::ReleaseDevices(
+NProto::TReleaseDeviceResponse TFakeStorageNode::ReleaseDevice(
     TFastShardContext&,
-    NProto::TReleaseDevicesRequest request)
+    NProto::TReleaseDeviceRequest request)
 {
     with_lock (Lock) {
         ReleaseCalls.push_back(std::move(request));

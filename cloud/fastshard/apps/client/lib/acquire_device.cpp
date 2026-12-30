@@ -1,7 +1,6 @@
-#include "acquire_devices.h"
+#include "acquire_device.h"
 
 #include <util/generic/string.h>
-#include <util/generic/vector.h>
 
 #include <optional>
 
@@ -26,21 +25,21 @@ std::optional<NProto::EAccessMode> ParseAccessMode(const TString& mode)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TAcquireDevicesCommand final: public TCommand
+class TAcquireDeviceCommand final: public TCommand
 {
 private:
-    TVector<TString> DeviceUUIDs;
+    TString DeviceUUID;
     ui32 Generation = 0;
     TString AccessMode;
     TString FastshardId;
 
 public:
-    explicit TAcquireDevicesCommand(IStorageNodePtr client)
+    explicit TAcquireDeviceCommand(IStorageNodePtr client)
         : TCommand(std::move(client))
     {
-        Opts.AddLongOption("device-uuid", "device to acquire (may be repeated)")
+        Opts.AddLongOption("device-uuid", "device to acquire")
             .RequiredArgument("STR")
-            .AppendTo(&DeviceUUIDs);
+            .StoreResult(&DeviceUUID);
 
         Opts.AddLongOption(
                 "generation",
@@ -56,7 +55,7 @@ public:
 
         Opts.AddLongOption(
                 "fastshard-id",
-                "fastshard the devices belong to")
+                "fastshard the device belongs to")
             .RequiredArgument("STR")
             .StoreResult(&FastshardId);
     }
@@ -64,7 +63,7 @@ public:
 protected:
     void CheckOpts() const override
     {
-        if (!Proto && DeviceUUIDs.empty()) {
+        if (!Proto && DeviceUUID.empty()) {
             ythrow TUsageException() << "--device-uuid is required";
         }
         if (!ParseAccessMode(AccessMode)) {
@@ -75,26 +74,31 @@ protected:
 
     bool DoExecute() override
     {
-        NProto::TAcquireDevicesRequest request;
+        NProto::TAcquireDeviceRequest request;
         if (Proto) {
             ParseFromTextFormat(GetInputStream(), request);
         } else {
-            for (const auto& uuid: DeviceUUIDs) {
-                request.AddDeviceUUIDs(uuid);
-            }
+            request.SetDeviceUUID(DeviceUUID);
             request.SetGeneration(Generation);
             request.SetAccessMode(*ParseAccessMode(AccessMode));
             request.SetFastshardId(FastshardId);
         }
         PrepareHeaders(*request.MutableHeaders());
 
-        auto response = Call(&IStorageNode::AcquireDevices, std::move(request));
+        auto response = Call(&IStorageNode::AcquireDevice, std::move(request));
         if (!HandleResponse(response)) {
             return false;
         }
 
         if (!Proto) {
-            GetOutputStream() << "OK" << Endl;
+            auto& out = GetOutputStream();
+            out << "OK" << Endl;
+            if (response.HasJournalState()) {
+                const auto& journal = response.GetJournalState();
+                out << "MaxSeenLsn: " << journal.GetMaxSeenLsn()
+                    << " LsnLowWatermark: " << journal.GetLsnLowWatermark()
+                    << " LastAckedLsn: " << journal.GetLastAckedLsn() << Endl;
+            }
         }
         return true;
     }
@@ -104,9 +108,9 @@ protected:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCommandPtr NewAcquireDevicesCommand(IStorageNodePtr client)
+TCommandPtr NewAcquireDeviceCommand(IStorageNodePtr client)
 {
-    return std::make_shared<TAcquireDevicesCommand>(std::move(client));
+    return std::make_shared<TAcquireDeviceCommand>(std::move(client));
 }
 
 }   // namespace NCloud::NFastShard::NClient

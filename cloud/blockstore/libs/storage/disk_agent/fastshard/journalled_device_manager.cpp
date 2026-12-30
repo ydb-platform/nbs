@@ -67,13 +67,13 @@ public:
         TActorSystem* actorSystem,
         const TActorId& diskAgentActorId);
 
-    [[nodiscard]] auto AcquireDevices(
-        NCloud::NProto::TAcquireDevicesRequest request)
-        -> TFuture<NCloud::NProto::TAcquireDevicesResponse> final;
+    [[nodiscard]] auto AcquireDevice(
+        NCloud::NProto::TAcquireDeviceRequest request)
+        -> TFuture<NCloud::NProto::TAcquireDeviceResponse> final;
 
-    [[nodiscard]] auto ReleaseDevices(
-        NCloud::NProto::TReleaseDevicesRequest request)
-        -> TFuture<NCloud::NProto::TReleaseDevicesResponse> final;
+    [[nodiscard]] auto ReleaseDevice(
+        NCloud::NProto::TReleaseDeviceRequest request)
+        -> TFuture<NCloud::NProto::TReleaseDeviceResponse> final;
 
     [[nodiscard]] NProto::TError AccessDevice(
         const TString& deviceUUID,
@@ -99,13 +99,13 @@ TDeviceManager::TDeviceManager(
     , DiskAgentActorId(diskAgentActorId)
 {}
 
-auto TDeviceManager::AcquireDevices(
-    NCloud::NProto::TAcquireDevicesRequest request)
-    -> TFuture<NCloud::NProto::TAcquireDevicesResponse>
+auto TDeviceManager::AcquireDevice(
+    NCloud::NProto::TAcquireDeviceRequest request)
+    -> TFuture<NCloud::NProto::TAcquireDeviceResponse>
 {
     const auto accessMode = GetVolumeAccessMode(request.GetAccessMode());
     if (!accessMode) {
-        return MakeFuture<NCloud::NProto::TAcquireDevicesResponse>(
+        return MakeFuture<NCloud::NProto::TAcquireDeviceResponse>(
             TErrorResponse(
                 E_ARGUMENT,
                 TStringBuilder()
@@ -116,9 +116,7 @@ auto TDeviceManager::AcquireDevices(
     auto ev = std::make_unique<TEvDiskAgent::TEvAcquireDevicesRequest>();
 
     CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
-    ev->Record.MutableDeviceUUIDs()->Assign(
-        request.GetDeviceUUIDs().begin(),
-        request.GetDeviceUUIDs().end());
+    ev->Record.AddDeviceUUIDs(request.GetDeviceUUID());
     ev->Record.SetAccessMode(*accessMode);
     ev->Record.SetMountSeqNumber(DefaultMountSeqNumber);
     ev->Record.SetDiskId(request.GetFastshardId());
@@ -131,7 +129,7 @@ auto TDeviceManager::AcquireDevices(
     return future.Apply(
         [](const auto& future)
         {
-            NCloud::NProto::TAcquireDevicesResponse response;
+            NCloud::NProto::TAcquireDeviceResponse response;
             const auto& ev = future.GetValue();
             response.MutableError()->CopyFrom(ev->Record.GetError());
 
@@ -139,16 +137,14 @@ auto TDeviceManager::AcquireDevices(
         });
 }
 
-auto TDeviceManager::ReleaseDevices(
-    NCloud::NProto::TReleaseDevicesRequest request)
-    -> TFuture<NCloud::NProto::TReleaseDevicesResponse>
+auto TDeviceManager::ReleaseDevice(
+    NCloud::NProto::TReleaseDeviceRequest request)
+    -> TFuture<NCloud::NProto::TReleaseDeviceResponse>
 {
     auto ev = std::make_unique<TEvDiskAgent::TEvReleaseDevicesRequest>();
 
     CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
-    ev->Record.MutableDeviceUUIDs()->Assign(
-        request.GetDeviceUUIDs().begin(),
-        request.GetDeviceUUIDs().end());
+    ev->Record.AddDeviceUUIDs(request.GetDeviceUUID());
     ev->Record.SetDiskId(request.GetFastshardId());
     ev->Record.SetVolumeGeneration(request.GetGeneration());
 
@@ -159,7 +155,7 @@ auto TDeviceManager::ReleaseDevices(
     return future.Apply(
         [](const auto& future)
         {
-            NCloud::NProto::TReleaseDevicesResponse response;
+            NCloud::NProto::TReleaseDeviceResponse response;
             const auto& ev = future.GetValue();
             response.MutableError()->CopyFrom(ev->Record.GetError());
 
