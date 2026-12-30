@@ -469,12 +469,7 @@ ui32 TMixedBlocks::CalculateGarbageBlockCount(ui32 rangeId) const
         auto blocks = blob.BlockList.DecodeBlocks();
 
         range->DeletionMarkers.Apply(MakeArrayRef(blocks));
-        for (const auto& block: blocks) {
-            // TODO(#1923): take checkpoints into account
-            if (block.MaxCommitId != InvalidCommitId) {
-                ++result;
-            }
-        }
+        result += CountGarbageBlocks(blocks);
     }
 
     return result;
@@ -486,6 +481,21 @@ TBlobMetaMapStats TMixedBlocks::GetBlobMetaMapStats() const
         .LoadedRanges = Impl->Ranges.size(),
         .OffloadedRanges = Impl->OffloadedRanges.size(),
     };
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+ui32 CountGarbageBlocks(const TVector<TBlock>& blocks)
+{
+    ui32 result = 0;
+    for (const auto& block: blocks) {
+        // TODO(#1923): take checkpoints into account
+        if (block.MaxCommitId != InvalidCommitId) {
+            ++result;
+        }
+    }
+
+    return result;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

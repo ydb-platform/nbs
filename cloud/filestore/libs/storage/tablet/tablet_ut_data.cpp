@@ -9470,8 +9470,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         );
 
         tablet.SendCompactionRequest(rangeId);
-        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
-        UNIT_ASSERT(readBlob);
+        env.GetRuntime().DispatchEvents(TDispatchOptions{
+            .CustomFinalCondition = [&]()
+            {
+                return readBlob != nullptr;
+            }});
 
         // The same block is overwritten twice while Compaction is in flight
         auto handle = CreateHandle(tablet, ids[0]);

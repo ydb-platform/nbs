@@ -94,4 +94,8 @@ public:
     [[nodiscard]] TBlobMetaMapStats GetBlobMetaMapStats() const;
 };
 
+////////////////////////////////////////////////////////////////////////////////
+
+ui32 CountGarbageBlocks(const TVector<TBlock>& blocks);
+
 }   // namespace NCloud::NFileStore::NStorage

@@ -1117,6 +1117,7 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         Impl->MixedBlocks.ApplyDeletionMarkersAndGetMetas(rangeId);
 
     ui64 removedBlobs = 0;
+    ui32 garbageBlocksCount = 0;
     TVector<TMixedBlobMeta> updatedBlobs;
     for (auto& blob: affectedBlobs) {
         const bool affected =
@@ -1124,6 +1125,7 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         if (!blob.Affected && !affected) {
             // small optimization - not rewriting blob metas for the blobs that
             // were not affected by deletion markers
+            garbageBlocksCount += CountGarbageBlocks(blob.BlobMeta.Blocks);
             continue;
         }
 
@@ -1140,7 +1142,9 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
             blob.BlobMeta.Blocks,
             blob.BlobMeta.CompressionInfo.get());
 
-        if (!writeBlocksResult.NewBlob) {
+        if (writeBlocksResult.NewBlob) {
+            garbageBlocksCount += CountGarbageBlocks(blob.BlobMeta.Blocks);
+        } else {
             ++removedBlobs;
         }
 
@@ -1201,8 +1205,7 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
         stats.BlobsCount = 0;
     }
     stats.DeletionsCount = 0;
-    stats.GarbageBlocksCount =
-        CalculateMixedIndexRangeGarbageBlockCount(rangeId);
+    stats.GarbageBlocksCount = garbageBlocksCount;
 
     db.WriteCompactionMap(
         rangeId,
