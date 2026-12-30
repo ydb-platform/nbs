@@ -109,6 +109,32 @@ TEST(HashTableIndexShardDupCacheTest, ReplaysCreateHandle)
     EXPECT_EQ(handle, fx.CreateHandleOk("file", 1 /* requestId */));
 }
 
+TEST(HashTableIndexShardDupCacheTest, CollectsStats)
+{
+    TShardFixture fx;
+
+    const auto stats = [&]
+    {
+        TFileSystemShardStats stats;
+        auto error = fx.Shard->CollectStats(&stats).GetValueSync();
+        Y_ABORT_UNLESS(!HasError(error), "%s", FormatError(error).c_str());
+        return stats;
+    };
+
+    EXPECT_EQ(0U, stats().UsedDupCacheEntryCount);
+    const ui64 totalCount = stats().TotalDupCacheEntryCount;
+    EXPECT_LT(0U, totalCount);
+
+    fx.CreateHandleOk("file1", 1 /* requestId */);
+    fx.CreateHandleOk("file2", 2 /* requestId */);
+    fx.CreateHandleOk("file1", 1 /* requestId */);
+    EXPECT_EQ(2U, stats().UsedDupCacheEntryCount);
+
+    fx.Restart();
+    EXPECT_EQ(2U, stats().UsedDupCacheEntryCount);
+    EXPECT_EQ(totalCount, stats().TotalDupCacheEntryCount);
+}
+
 TEST(HashTableIndexShardDupCacheTest, DoesNotReplayClosedHandle)
 {
     TShardFixture fx;

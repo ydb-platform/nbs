@@ -107,4 +107,6 @@ message TFastShardStats
     uint64 TotalSessionCount = 13;
     uint64 UsedLockCount = 14;
     uint64 TotalLockCount = 15;
+    uint64 UsedDupCacheEntryCount = 16;
+    uint64 TotalDupCacheEntryCount = 17;
 }

@@ -663,6 +663,11 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
         return e;
     }
 
+    e = DupCacheTable.CollectStats(stats);
+    if (HasError(e)) {
+        return e;
+    }
+
     return {};
 }
 
@@ -707,6 +712,11 @@ NProto::TError THashTableIndexShardImpl::CollectBasicStats(
     stats->TotalPageCount =
         Min(PageIndex.GetSlotCount(), PageAllocator.GetBitCount())
         * PageClusterPageCount;
+
+    //
+    // The dup cache entry counts are left out: there is no persistent
+    // counter for them, only the scan in CollectStats.
+    //
 
     return {};
 }

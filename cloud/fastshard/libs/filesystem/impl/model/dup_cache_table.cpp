@@ -162,4 +162,18 @@ NProto::TError TDupCacheTable::ForEachEntry(
     return Slots->Scan(fn);
 }
 
+NProto::TError TDupCacheTable::CollectStats(
+    TFileSystemShardStats* stats) const
+{
+    TPersistentHashTableStats slotStats;
+    auto error = Slots->CollectStats(&slotStats);
+    if (HasError(error)) {
+        return error;
+    }
+
+    stats->TotalDupCacheEntryCount = slotStats.SlotCount;
+    stats->UsedDupCacheEntryCount = slotStats.ValueCount;
+    return {};
+}
+
 }   // namespace NCloud::NFastShard
