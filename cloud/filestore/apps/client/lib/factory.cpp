@@ -42,6 +42,7 @@ TCommandPtr NewFindGarbageCommand();
 TCommandPtr NewForcedCompactionCommand();
 TCommandPtr NewFindCommand();
 TCommandPtr NewDiffCommand();
+TCommandPtr NewDumpNodesCommand();
 TCommandPtr NewPingCommand();
 TCommandPtr NewDiagnoseFilesystemCommand();
 TCommandPtr NewSetNodeXAttrCommand();
@@ -73,6 +74,7 @@ static const TMap<TString, TFactoryFunc> Commands = {
     { "destroy", NewDestroyCommand },
     { "destroysession", NewDestroySessionCommand },
     { "diff", NewDiffCommand },
+    { "dumpnodes", NewDumpNodesCommand },
     { "executeaction", NewExecuteActionCommand },
     { "find", NewFindCommand },
     { "findgarbage", NewFindGarbageCommand },
