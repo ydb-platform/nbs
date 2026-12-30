@@ -3,6 +3,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/string.h>
+#include <util/string/cast.h>
 
 namespace NCloud {
 
@@ -49,6 +50,9 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
         UNIT_ASSERT_VALUES_EQUAL(
             7,
             static_cast<int>(NProto::COMPRESSION_CODEC_ZSTD_7));
+        UNIT_ASSERT_VALUES_EQUAL(
+            8,
+            static_cast<int>(NProto::COMPRESSION_CODEC_LZ4_HC6_SAFE));
     }
 
     Y_UNIT_TEST(ShouldParseCodecNames)
@@ -68,15 +72,18 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
              NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
              "lz4-fast14-safe"},
             {"snappy", NProto::COMPRESSION_CODEC_SNAPPY, "snappy"},
-            {"zstd", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_3"},
-            {"zstd_3", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_3"},
-            {"zstd_1", NProto::COMPRESSION_CODEC_ZSTD_1, "zstd_1"},
+            {"zstd", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_ctx_3"},
+            {"zstd_3", NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_ctx_3"},
+            {"zstd_1", NProto::COMPRESSION_CODEC_ZSTD_1, "zstd_ctx_1"},
             {"lz4hc", NProto::COMPRESSION_CODEC_LZ4_HC_SAFE, "lz4-hc-safe"},
             {"lz4-hc-safe",
              NProto::COMPRESSION_CODEC_LZ4_HC_SAFE,
              "lz4-hc-safe"},
-            {"zstd_6", NProto::COMPRESSION_CODEC_ZSTD_6, "zstd_6"},
-            {"zstd_7", NProto::COMPRESSION_CODEC_ZSTD_7, "zstd_7"}};
+            {"zstd_6", NProto::COMPRESSION_CODEC_ZSTD_6, "zstd_ctx_6"},
+            {"zstd_7", NProto::COMPRESSION_CODEC_ZSTD_7, "zstd_ctx_7"},
+            {"lz4-hc6-safe",
+             NProto::COMPRESSION_CODEC_LZ4_HC6_SAFE,
+             "lz4-hc6-safe"}};
 
         for (const auto& test: cases) {
             const auto codec = GetResultOrFail(ParseCompressionCodec(test.Name));
@@ -138,6 +145,53 @@ Y_UNIT_TEST_SUITE(TCompressionCodecTest)
                 data,
                 blockCodec->Decode(blockCodec->Encode(data)),
                 value);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepStoredFormatOfZstdCodecs)
+    {
+        struct TCase
+        {
+            NProto::ECompressionCodec Codec;
+            TStringBuf BlockCodecName;
+        };
+
+        const TCase cases[] = {
+            {NProto::COMPRESSION_CODEC_ZSTD_1, "zstd_1"},
+            {NProto::COMPRESSION_CODEC_ZSTD_3, "zstd_3"},
+            {NProto::COMPRESSION_CODEC_ZSTD_6, "zstd_6"},
+            {NProto::COMPRESSION_CODEC_ZSTD_7, "zstd_7"}};
+
+        TString text;
+        TString noise;
+        ui32 state = 1;
+        for (ui32 i = 0; i < 2048; ++i) {
+            text += "record ";
+            text += ToString(i % 100);
+            text += '\n';
+            state = state * 1664525 + 1013904223;
+            noise.append(reinterpret_cast<const char*>(&state), sizeof(state));
+        }
+
+        const TString payloads[] =
+            {TString(), TString("a"), text, noise, TString(65536, '\0')};
+
+        for (const auto& test: cases) {
+            const auto* codec =
+                GetResultOrFail(GetCompressionCodec(test.Codec));
+            const auto* blockCodec = NBlockCodecs::Codec(test.BlockCodecName);
+            UNIT_ASSERT_C(codec != blockCodec, test.BlockCodecName);
+
+            for (const auto& data: payloads) {
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    data,
+                    blockCodec->Decode(codec->Encode(data)),
+                    codec->Name());
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    data,
+                    codec->Decode(blockCodec->Encode(data)),
+                    codec->Name());
+            }
         }
     }
 

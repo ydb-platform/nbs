@@ -70,7 +70,7 @@ Chunks of one blob have different uncompressed sizes because of this, so the met
 
 ### Coverage
 
-A range is rewritten only when Compaction selects it. 
+A range is rewritten only when Compaction selects it.
 
 A range with one blob and no garbage is never selected. A large file written once with large sequential writes leaves exactly one raw blob per range (the three-stage write puts one blob per 64-block window), so such data is not compressed by the first version unless a forced compaction (`filestore-client forcedcompaction`) is run. The sampling by `BlobCompressionRate` has the same bias: it measures only the blobs which Compaction writes. Closing this gap is listed in [Future work](#future-work).
 
@@ -124,7 +124,7 @@ TStorageConfig:
 | Field | Default | Meaning |
 |---|---|---|
 | `BlobCompressionEnabled` | `false` | store compressed blobs; when `false` compression is only measured for the blobs sampled by `BlobCompressionRate` |
-| `BlobCompressionCodec` | `lz4` | NBlockCodecs codec name used by Compaction; must be a codec from the common registry, e.g. `lz4` (`lz4-fast14-safe`), `lz4hc` (`lz4-hc-safe`), `zstd_1`, `zstd_3`, `zstd_6`, `zstd_7` |
+| `BlobCompressionCodec` | `lz4` | NBlockCodecs codec name used by Compaction; must be a codec from the common registry, e.g. `lz4` (`lz4-fast14-safe`), `lz4hc` (`lz4-hc-safe`), `lz4-hc6-safe`, `zstd_1`, `zstd_3`, `zstd_6`, `zstd_7` |
 | `BlobCompressionChunkSize` | `16384` | maximum uncompressed chunk size, rounded down to a multiple of the block size (min one block) |
 | `BlobCompressionMinSavedPercent` | `12` | minimum saving in percent, applied twice: a chunk is stored compressed only if it saves at least this share of its size, and a blob keeps the compressed format only if it saves at least this share in total |
 | `BlobCompressionMinBlobSize` | `16384` | blobs smaller than this are written raw without measuring |
@@ -245,7 +245,7 @@ Blockstore is adding compression of merged blobs ([#7690](https://github.com/ydb
 | Chunk sizes stored | compressed and uncompressed size of every chunk | N-1 compressed sizes, no uncompressed size |
 | Remote readers | vhost, compression info in the DescribeData response | overlay disks ??? |
 
-The codec registry is common for filestore and blockstore and lives in `cloud/storage/core`: the persisted codec ids and their mapping to NBlockCodecs codecs. Blockstore's existing codec table moves there before its format reaches production, and `zstd_1` is added to it. Both services store the same id for the same codec, and a new codec is added in one place.
+The codec registry is common for filestore and blockstore and lives in `cloud/storage/core`: the persisted codec ids and their mapping to NBlockCodecs codecs. Blockstore's existing codec table moves there before its format reaches production, and `zstd_1` is added to it. Both services store the same id for the same codec, and a new codec is added in one place. The zstd ids are served by the `zstd_ctx_N` codecs of NBlockCodecs: the stored format is the same as of `zstd_N`, and the compression and decompression contexts are kept per thread.
 
 ## Implementation stages
 
