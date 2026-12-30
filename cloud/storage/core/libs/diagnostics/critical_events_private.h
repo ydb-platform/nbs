@@ -26,7 +26,7 @@ void ResetCriticalEventsReporting();
 // Release reporting state and prevent its recreation.
 // Later calls of the public API are no-ops.
 // Log writes already in progress may finish after this call.
-// Shutdown is performed automatically during static destruction.
+// Shutdown is performed automatically at process exit.
 void ShutdownCriticalEventsReporting();
 
 // Return whether an impossible event should abort a debug build.

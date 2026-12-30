@@ -15,6 +15,7 @@
 #include <util/generic/yexception.h>
 #include <util/stream/output.h>
 #include <util/string/builder.h>
+#include <util/system/atexit.h>
 #include <util/system/compiler.h>
 #include <util/system/guard.h>
 #include <util/system/spinlock.h>
@@ -80,21 +81,9 @@ struct TCriticalEventsOwner
 
 static_assert(std::is_trivially_destructible_v<TCriticalEventsOwner>);
 
-// Reporting state cleanup during static destruction.
-// State recreation is disabled before resources are released.
-struct TCriticalEventsDestroyer
-{
-    ~TCriticalEventsDestroyer()
-    {
-        NPrivate::ShutdownCriticalEventsReporting();
-    }
-};
-
 ////////////////////////////////////////////////////////////////////////////////
 
 constinit TCriticalEventsOwner CriticalEventsOwner;
-
-TCriticalEventsDestroyer CriticalEventsDestroyer;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -105,7 +94,11 @@ TCriticalEventsDestroyer CriticalEventsDestroyer;
 TCriticalEvents* GetCriticalEventsLocked()
 {
     if (!CriticalEventsOwner.Events && !CriticalEventsOwner.Shutdown) {
-        CriticalEventsOwner.Events = new TCriticalEvents();
+        auto events = std::make_unique<TCriticalEvents>();
+        // Cleanup is registered with the highest priority so the log backend
+        // registry and standard streams remain alive while state is released.
+        AtExit(NPrivate::ShutdownCriticalEventsReporting);
+        CriticalEventsOwner.Events = events.release();
     }
     return CriticalEventsOwner.Events;
 }
@@ -250,7 +243,7 @@ void NPrivate::ResetCriticalEventsReporting()
     auto fresh = std::make_unique<TCriticalEvents>();
     std::unique_ptr<TCriticalEvents> previous;
     with_lock (CriticalEventsOwner.Lock) {
-        if (CriticalEventsOwner.Shutdown) {
+        if (!GetCriticalEventsLocked()) {
             return;
         }
         previous.reset(
@@ -401,6 +394,13 @@ void HandleLogWriteError()
 {
     // Without logging: the record would get back to the failing logger
     ReportCriticalEventWithoutLogging(GetCriticalEventForLogWriteError());
+
+    with_lock (CriticalEventsOwner.Lock) {
+        if (CriticalEventsOwner.Shutdown) {
+            // Cerr and the throttler's dependencies may already be destroyed.
+            return;
+        }
+    }
 
     // stderr may be a pipe nobody reads: a write would block the caller,
     // so report at most once per period
