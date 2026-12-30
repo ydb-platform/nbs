@@ -806,6 +806,20 @@ func (c *client) CreateQuota(
 	return wrapError(err)
 }
 
+func (c *client) UpdateQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (err error) {
+
+	defer c.metrics.StatRequest("UpdateQuota")(&err)
+
+	_, err = c.nfs.UpdateQuota(ctx, filesystemID, name, maxBytes, maxNodes)
+	return wrapError(err)
+}
+
 func (c *client) DeleteQuota(
 	ctx context.Context,
 	filesystemID string,

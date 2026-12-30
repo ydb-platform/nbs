@@ -222,6 +222,18 @@ func (c *ClientMock) CreateQuota(
 	return args.Error(0)
 }
 
+func (c *ClientMock) UpdateQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) error {
+
+	args := c.Called(ctx, filesystemID, name, maxBytes, maxNodes)
+	return args.Error(0)
+}
+
 func (c *ClientMock) DeleteQuota(
 	ctx context.Context,
 	filesystemID string,
