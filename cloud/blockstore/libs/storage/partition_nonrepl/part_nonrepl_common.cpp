@@ -25,23 +25,23 @@ void SendEvReacquireDisk(
     system.Send(event.release());
 }
 
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 bool IsIOError(const NProto::TError& error)
 {
     switch (error.GetCode()) {
         case E_IO:
+        case E_IO_SILENT:
         case MAKE_SYSTEM_ERROR(EIO):
         case MAKE_SYSTEM_ERROR(EREMOTEIO):
+        case MAKE_SYSTEM_ERROR(ENODATA):
             return true;
         default:
             return false;
     }
 }
-
-}   // namespace
-
-////////////////////////////////////////////////////////////////////////////////
 
 void ProcessError(
     const NActors::TActorSystem& system,
@@ -56,6 +56,14 @@ void ProcessError(
     // If a device is lost, it should be treated as an IO error
     if (error.GetCode() == E_NOT_FOUND) {
         error.SetCode(E_IO);
+    }
+
+    // A request to a silently broken device times out with E_IO_SILENT. Such
+    // an error should stay silent even if the IO errors of the disk are not
+    // muted, so it is not replaced with the result of MakeIOError.
+    if (error.GetCode() == E_IO_SILENT) {
+        config.AugmentErrorFlags(error);
+        return;
     }
 
     if (IsIOError(error)) {

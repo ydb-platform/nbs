@@ -7,6 +7,7 @@
 #include "ut_env.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/diagnostics/profile_log.h>
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
@@ -23,6 +24,7 @@
 #include <contrib/ydb/core/testlib/basics/runtime.h>
 #include <contrib/ydb/core/testlib/tablet_helpers.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/datetime/base.h>
@@ -2136,6 +2138,169 @@ Y_UNIT_TEST_SUITE(TMirrorPartitionResyncTest)
 
         UNIT_ASSERT(isRejected);
         UNIT_ASSERT(seenRetry);
+    }
+
+    // Fails the first resynced range with the given error and checks whether
+    // the range is retried silently or the ResyncFailed critical event is
+    // reported.
+    void DoTestShouldHandleResyncRangeFailure(ui32 errorCode, bool expectRetry)
+    {
+        TTestBasicRuntime runtime;
+
+        NMonitoring::TDynamicCountersPtr critEventsCounters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(critEventsCounters);
+        auto resyncFailed = critEventsCounters->GetCounter(
+            "AppCriticalEvents/ResyncFailed",
+            true);
+
+        TTestEnv env(runtime);
+
+        const auto description = FormatError(MakeError(errorCode));
+
+        TBlockRange64 failedRange;
+        bool seenRetry = false;
+        bool isFailed = false;
+
+        auto filter = [&](TTestActorRuntimeBase& runtime,
+                          TAutoPtr<IEventHandle>& event) -> bool
+        {
+            if (event->GetTypeRewrite() ==
+                TEvNonreplPartitionPrivate::EvRangeResynced)
+            {
+                auto* msg =
+                    event->Get<TEvNonreplPartitionPrivate::TEvRangeResynced>();
+
+                if (msg->Range == failedRange && isFailed) {
+                    seenRetry = true;
+                    return false;
+                }
+
+                if (isFailed) {
+                    return false;
+                }
+
+                failedRange = msg->Range;
+                isFailed = true;
+                runtime.Send(
+                    event->Recipient,
+                    event->Sender,
+                    new TEvNonreplPartitionPrivate::TEvRangeResynced(
+                        MakeError(errorCode, "request failed"),
+                        *msg));
+
+                return true;
+            }
+
+            return false;
+        };
+
+        runtime.SetEventFilter(filter);
+
+        env.StartResync(0);
+
+        while (!isFailed) {
+            runtime.DispatchEvents({}, ResyncNextRangeInterval);
+        }
+
+        if (!expectRetry) {
+            // Resync stops at the failed range, there is nothing to wait for.
+            UNIT_ASSERT_C(!seenRetry, description);
+            UNIT_ASSERT_C(!env.ResyncController.ResyncFinished, description);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, resyncFailed->Val(), description);
+            return;
+        }
+
+        // The failed range is retried and resync goes through the whole disk.
+        env.ResyncController.WaitForResyncedRangeCount(5);
+
+        UNIT_ASSERT_C(seenRetry, description);
+        UNIT_ASSERT_C(env.ResyncController.ResyncFinished, description);
+        UNIT_ASSERT_VALUES_EQUAL_C(0, resyncFailed->Val(), description);
+    }
+
+    Y_UNIT_TEST(ShouldRetryWithoutCritEventIfResyncRangeFailsWithIOError)
+    {
+        // A failed device is replaced by Disk Registry, it is not a reason to
+        // report the ResyncFailed critical event.
+        DoTestShouldHandleResyncRangeFailure(E_IO, true);
+        DoTestShouldHandleResyncRangeFailure(E_IO_SILENT, true);
+    }
+
+    Y_UNIT_TEST(ShouldReportCritEventIfResyncRangeFailsWithFatalError)
+    {
+        DoTestShouldHandleResyncRangeFailure(E_ARGUMENT, false);
+    }
+
+    Y_UNIT_TEST(ShouldNotReportCritEventIfDeviceFailsDuringResync)
+    {
+        TTestBasicRuntime runtime;
+
+        NMonitoring::TDynamicCountersPtr critEventsCounters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(critEventsCounters);
+        auto resyncFailed = critEventsCounters->GetCounter(
+            "AppCriticalEvents/ResyncFailed",
+            true);
+
+        TTestEnv env(runtime);
+
+        // The device responds with a medium error to the first checksum
+        // request.
+        bool deviceFailed = false;
+        NProto::TError rangeError;
+
+        runtime.SetEventFilter(
+            [&](auto&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvDiskAgent::EvChecksumDeviceBlocksResponse &&
+                    !deviceFailed)
+                {
+                    deviceFailed = true;
+
+                    auto response = std::make_unique<
+                        TEvDiskAgent::TEvChecksumDeviceBlocksResponse>(
+                        MakeError(
+                            MAKE_SYSTEM_ERROR(ENODATA),
+                            "async IO operation failed"));
+
+                    std::unique_ptr<IEventHandle> handle{new IEventHandle(
+                        event->Recipient,
+                        event->Sender,
+                        response.release(),
+                        0,
+                        event->Cookie)};
+                    event.Reset(handle.release());
+                }
+
+                if (event->GetTypeRewrite() ==
+                    TEvNonreplPartitionPrivate::EvRangeResynced)
+                {
+                    auto* msg = event->Get<
+                        TEvNonreplPartitionPrivate::TEvRangeResynced>();
+                    if (HasError(msg->GetError())) {
+                        rangeError = msg->GetError();
+                    }
+                }
+
+                return false;
+            });
+
+        env.StartResync(0);
+        // One failed attempt and 5 resynced ranges.
+        env.ResyncController.WaitForResyncedRangeCount(6);
+
+        // The kernel error code does not reach the resync actor.
+        UNIT_ASSERT(deviceFailed);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_IO,
+            rangeError.GetCode(),
+            FormatError(rangeError));
+
+        // The failed range is retried and resync goes through the whole disk.
+        UNIT_ASSERT(env.ResyncController.ResyncFinished);
+        UNIT_ASSERT_VALUES_EQUAL(0, resyncFailed->Val());
     }
 
     Y_UNIT_TEST(ShouldReplyAfterOneChecksumAndDataForFastPath)
