@@ -1020,7 +1020,16 @@ void TMountRequestActor::HandleVolumeAddClientResponse(
     } else if (error.GetCode() == E_REJECTED) {
         NCloud::Send<TEvServicePrivate::TEvResetPipeClient>(ctx, Params.VolumeClient);
 
-        if (!Params.RejectOnAddClientTimeout) {
+        const bool tabletRunsLocallyForClient =
+            Params.StartVolumeActor && Params.KeepsVolumeLocal;
+
+        if (!Params.RejectOnAddClientTimeout &&
+            // Avoid local start and stop cycles for remote mounts.
+            (MountMode == NProto::VOLUME_MOUNT_LOCAL ||
+             // Preserve recovery for an existing local client releasing its
+             // tablet.
+             tabletRunsLocallyForClient))
+        {
             RequestVolumeStart(ctx);
             return;
         }
