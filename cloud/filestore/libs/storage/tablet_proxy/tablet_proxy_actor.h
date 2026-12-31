@@ -59,8 +59,8 @@ class TIndexTabletProxyActor final
 
         NActors::TActorId PipeServerId;
         // Cookie of the pending "RegisterRdmaPipeClient" request. Kept here
-        // to drop the request from "RdmaRegistrationCookie2ConnId" without a
-        // scan when the pipe breaks or reconnects.
+        // to drop the request from "RdmaRegistrationCookie2FileSystemId"
+        // without a scan when the pipe breaks or reconnects.
         ui64 RdmaRegistrationId = 0;
         NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
 
@@ -113,7 +113,7 @@ private:
     std::unique_ptr<NKikimr::NTabletPipe::IClientCache> ClientCache;
 
     THashSet<TString> RdmaFileSystemIds;
-    THashMap<ui64, ui64> RdmaRegistrationCookie2ConnId;
+    THashMap<ui64, TString> RdmaRegistrationCookie2FileSystemId;
     TRdmaConnectionCounters RdmaCounters;
 
 public:

@@ -398,7 +398,8 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
     request->Record.SetFileSystemId(conn.FileSystemId);
 
     conn.RdmaRegistrationId = ++RequestId;
-    RdmaRegistrationCookie2ConnId[conn.RdmaRegistrationId] = conn.Id;
+    RdmaRegistrationCookie2FileSystemId[conn.RdmaRegistrationId] =
+        conn.FileSystemId;
 
     auto event = std::make_unique<IEventHandle>(
         SelfId(),
@@ -418,7 +419,7 @@ void TIndexTabletProxyActor::ResetRdma(
 {
     conn.PipeServerId = {};
 
-    RdmaRegistrationCookie2ConnId.erase(conn.RdmaRegistrationId);
+    RdmaRegistrationCookie2FileSystemId.erase(conn.RdmaRegistrationId);
     conn.RdmaRegistrationId = 0;
 
     if (conn.RdmaEndpoint) {
@@ -515,7 +516,7 @@ void TIndexTabletProxyActor::HandleDescribeFileStoreResponse(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::FILESYSTEM, "");
 
     const auto& error = msg->GetError();
     if (FAILED(error.GetCode())) {
@@ -609,16 +610,16 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 {
     const auto* msg = ev->Get();
 
-    auto it = RdmaRegistrationCookie2ConnId.find(ev->Cookie);
-    if (it == RdmaRegistrationCookie2ConnId.end()) {
+    auto it = RdmaRegistrationCookie2FileSystemId.find(ev->Cookie);
+    if (it == RdmaRegistrationCookie2FileSystemId.end()) {
         // registrations are dropped upon pipe reset
         return;
     }
 
-    TConnection* conn = ConnectionById[it->second];
-    Y_ABORT_UNLESS(conn);
+    TConnection* conn = Connections.FindPtr(it->second);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::FILESYSTEM, it->second);
 
-    RdmaRegistrationCookie2ConnId.erase(it);
+    RdmaRegistrationCookie2FileSystemId.erase(it);
     conn->RdmaRegistrationId = 0;
 
     if (HasError(msg->GetError())) {

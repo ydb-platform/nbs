@@ -186,6 +186,9 @@ private:
     // when using preallocated actors.
     ui32 RequestGeneration = 0;
     std::optional<TRequestState> RequestState;
+    // Filesystem id of the current request, or of the last one if there is
+    // none. Preserved across resets.
+    TString LogTag;
 
 public:
     TReadDataActor(
@@ -303,14 +306,14 @@ TReadDataActor::TReadDataActor(
 
 void TReadDataActor::Initialize(TReadRequestContext params)
 {
-    const auto& LogTag = params.LogTag;
+    LogTag = params.LogTag;
     SERVICE_VERIFY(!RequestState);
     RequestState.emplace(std::move(params));
 }
 
 TReadDataActor::TRequestState& TReadDataActor::GetState()
 {
-    Y_ABORT_UNLESS(RequestState);
+    SERVICE_VERIFY(RequestState);
     return *RequestState;
 }
 
@@ -557,7 +560,6 @@ void TReadDataActor::HandleDescribeDataResponse(
     }
 
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     auto* msg = ev->Get();
     const auto& error = msg->GetError();
@@ -778,7 +780,6 @@ void TReadDataActor::HandleReadBlobResponse(
 
     const ui32 blobPieceId = static_cast<ui32>(ev->Cookie);
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     if (state.ReadDataFallbackEnabled) {
         // we don't need this response anymore
@@ -849,7 +850,6 @@ NProto::TError TReadDataActor::ReadBlobPiece(
     const TEvBlobStorage::TEvGetResult& msg)
 {
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     for (size_t i = 0; i < msg.ResponseSz; ++i) {
         SERVICE_VERIFY(i < blobPiece.RangesSize());
