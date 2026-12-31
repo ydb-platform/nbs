@@ -203,7 +203,7 @@ struct TTestDevice final
     : public NBD::IDevice
 {
     TString Path;
-    NProto::TError StopError;
+    TFuture<NProto::TError> StopResult = MakeFuture(NProto::TError());
     NProto::TError StartResult;
     std::function<TFuture<NProto::TError>()> StartHandler;
     TVector<bool> Stops;
@@ -224,7 +224,7 @@ struct TTestDevice final
     TFuture<NProto::TError> Stop(bool deleteDevice) override
     {
         Stops.push_back(deleteDevice);
-        return MakeFuture(StopError);
+        return StopResult;
     }
 
     TFuture<NProto::TError> Resize(ui64 bytes) override
@@ -1753,9 +1753,11 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         bootstrap.Options.AutomaticNbdDeviceManagement = true;
 
         auto manager = CreateEndpointManager(bootstrap);
+        auto stopResult = NewPromise<NProto::TError>();
         bootstrap.Start();
         Y_DEFER
         {
+            stopResult.TrySetValue(MakeError(E_FAIL));
             bootstrap.Stop();
         };
         UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
@@ -1772,18 +1774,31 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         auto started = StartEndpoint(*manager, request).GetValue(5s);
         UNIT_ASSERT_C(!HasError(started), started.GetError());
 
-        device->StopError = MakeError(E_FAIL);
-        auto stopped =
-            StopEndpoint(*manager, request.GetUnixSocketPath()).GetValue(5s);
+        device->StopResult = stopResult.GetFuture();
+        const auto& socketPath = request.GetUnixSocketPath();
+        auto stopping = StopEndpoint(*manager, socketPath);
+        bootstrap.Executor->Execute([&] {
+            bootstrap.NbdErrorHandlerMap->Get(socketPath)->ProcessException({});
+            bootstrap.Scheduler->RunAllScheduledTasks();
+        }).GetValue(5s);
+        UNIT_ASSERT_VALUES_EQUAL(TVector<bool>({true}), device->Stops);
+        UNIT_ASSERT_VALUES_EQUAL(1, factory->Devices.size());
+
+        stopResult.SetValue(MakeError(E_FAIL));
+        auto stopped = stopping.GetValue(5s);
         UNIT_ASSERT_VALUES_EQUAL(E_FAIL, stopped.GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             ListEndpoints(*manager).GetValue(5s).EndpointsSize());
         UNIT_ASSERT(mountedVolumes.contains(request.GetDiskId()));
 
-        device->StopError.Clear();
-        stopped =
-            StopEndpoint(*manager, request.GetUnixSocketPath()).GetValue(5s);
+        device->StopResult = MakeFuture(NProto::TError());
+        bootstrap.Executor->Execute([&] {
+            bootstrap.Scheduler->RunAllScheduledTasks();
+        }).GetValue(5s);
+        UNIT_ASSERT_VALUES_EQUAL(2, factory->Devices.size());
+
+        stopped = StopEndpoint(*manager, socketPath).GetValue(5s);
         UNIT_ASSERT_C(!HasError(stopped), stopped.GetError());
         UNIT_ASSERT_VALUES_EQUAL(
             0,

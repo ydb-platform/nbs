@@ -1518,14 +1518,6 @@ void TEndpointManager::DoProcessException(
         {{"socket", endpoint->Request->GetUnixSocketPath()},
          {"device", endpoint->Request->GetNbdDeviceFile()}});
 
-    auto state = ProcessingSockets.find(endpoint->Request->GetUnixSocketPath());
-    if (state != ProcessingSockets.end() &&
-        std::holds_alternative<TRequestState<TStopEndpointMethod>>(state->second))
-    {
-        STORAGE_WARN(prefix << " endpoint is stopping, cancel restart");
-        return;
-    }
-
     auto session = endpoint->Session.lock();
     if (!session) {
         STORAGE_WARN(prefix << " session is down, cancel restart");
@@ -1536,6 +1528,23 @@ void TEndpointManager::DoProcessException(
         STORAGE_WARN(prefix << " generation mismatch (" << endpoint->Generation
             << " != " << context->Generation << "), cancel restart");
         return;
+    }
+
+    auto state = ProcessingSockets.find(endpoint->Request->GetUnixSocketPath());
+    if (state != ProcessingSockets.end()) {
+        const auto* stop =
+            std::get_if<TRequestState<TStopEndpointMethod>>(&state->second);
+        if (stop) {
+            STORAGE_INFO(prefix << " endpoint is stopping, postpone restart");
+            stop->Result.Subscribe(
+                [weakSelf = weak_from_this(), context](const auto& result) {
+                    auto self = weakSelf.lock();
+                    if (self && HasError(result.GetValue())) {
+                        self->ProcessException(context);
+                    }
+                });
+            return;
+        }
     }
 
     auto restart = NewPromise<void>();
