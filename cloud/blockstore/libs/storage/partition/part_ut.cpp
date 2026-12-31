@@ -4,6 +4,7 @@
 #include "part_ut.h"
 #include "part_ut_overlay.h"
 
+#include <cloud/blockstore/libs/common/block_range.h>
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
@@ -43,11 +44,13 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_events.h>
 #include <contrib/ydb/core/control/immediate_control_board_impl.h>
+#include <contrib/ydb/core/testlib/actors/block_events.h>
 #include <contrib/ydb/core/testlib/basics/storage.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/bitmap.h>
+#include <util/generic/hash.h>
 #include <util/generic/size_literals.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
@@ -831,6 +834,8 @@ void SendUndeliverableRequest(
 class TMockShuttle: public IShuttle
 {
 public:
+    size_t JoinCount = 0;
+
     TMockShuttle(ui64 traceIdx, ui64 spanId)
         : IShuttle(traceIdx, spanId)
     {}
@@ -861,6 +866,7 @@ protected:
 
     bool DoJoin(const TShuttlePtr&) override
     {
+        ++JoinCount;
         return true;
     }
 };
@@ -8212,7 +8218,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
     std::unique_ptr<TEvService::TEvReadBlocksLocalResponse>
     ReadReportingFailedBlobs(
         TPartitionClient& partition,
-        const TBlockRange32& range)
+        const TBlockRange32& range,
+        const TShuttlePtr& shuttle = {})
     {
         TVector<TString> blocks;
         auto request = partition.CreateReadBlocksLocalRequest(
@@ -8222,6 +8229,9 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 range.Size(),
                 TString::TUninitialized(DefaultBlockSize)));
         request->Record.ShouldReportFailedRangesOnFailure = true;
+        if (shuttle) {
+            request->CallContext->LWOrbit.AddShuttle(shuttle);
+        }
 
         partition.SendToPipe(std::move(request));
         return partition.RecvReadBlocksLocalResponse();
@@ -8273,11 +8283,15 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         TReadActorEventLog log;
         FailFirstBlobRead(runtime, log);
 
+        auto shuttle = MakeIntrusive<TMockShuttle>(ui64{1}, ui64{1});
         const auto response = ReadReportingFailedBlobs(
             partition,
-            TBlockRange32::WithLength(0, 1024));
+            TBlockRange32::WithLength(0, 1024),
+            shuttle);
 
         UNIT_ASSERT_VALUES_EQUAL("FD", log.Events);
+        // The read transaction joins before the failed blob and base disk lookup.
+        UNIT_ASSERT_VALUES_EQUAL(3, shuttle->JoinCount);
         UNIT_ASSERT_VALUES_EQUAL_C(
             E_IO,
             response->GetStatus(),
@@ -9138,6 +9152,80 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
         // Check that partition sent statistics
         UNIT_ASSERT(partitionStatisticsSent);
+    }
+
+    Y_UNIT_TEST(ShouldJoinReadBlobTracesOnEachResponse)
+    {
+        using TRead = TEvPartitionCommonPrivate::TEvReadBlobRequest;
+        using TResponse = TEvPartitionCommonPrivate::TEvReadBlobResponse;
+
+        auto config = DefaultConfig();
+        config.SetWriteBlobThreshold(1);
+        config.SetBlobPatchingEnabled(false);
+        auto runtime = PrepareTestActorRuntime(config);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(1, 'a');
+        partition.WriteBlocks(2, 'b');
+
+        const auto checkJoins = [&](auto request)
+        {
+            THashMap<ui64, TCallContextPtr> contexts;
+            auto observer = runtime->AddObserver<TRead>(
+                [&](TRead::TPtr& ev)
+                { contexts.emplace(ev->Cookie, ev->Get()->CallContext); });
+            TBlockEvents<TResponse> responses(*runtime);
+            request->CallContext->LWOrbit.AddShuttle(
+                MakeIntrusive<TMockShuttle>(ui64{1}, ui64{1}));
+            partition.SendToPipe(std::move(request));
+
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return responses.size() == 2;
+            };
+            runtime->DispatchEvents(options, TDuration::Seconds(1));
+            UNIT_ASSERT_VALUES_EQUAL(2, responses.size());
+            UNIT_ASSERT_VALUES_EQUAL(2, contexts.size());
+
+            // Deliver the later request's response first, keeping its sibling
+            // blocked until we have checked which orbit was joined.
+            if (responses[0]->Cookie < responses[1]->Cookie) {
+                responses[0].Swap(responses[1]);
+            }
+            const auto first = contexts.at(responses[0]->Cookie);
+            const auto second = contexts.at(responses[1]->Cookie);
+            UNIT_ASSERT(first->LWOrbit.HasShuttles());
+            UNIT_ASSERT(second->LWOrbit.HasShuttles());
+
+            responses.Stop().Unblock(1);
+            TDispatchOptions delivered;
+            delivered.FinalEvents.emplace_back(TResponse::EventType);
+            runtime->DispatchEvents(delivered, TDuration::Seconds(1));
+            UNIT_ASSERT(!first->LWOrbit.HasShuttles());
+            UNIT_ASSERT(second->LWOrbit.HasShuttles());
+
+            responses.Unblock();
+            runtime->DispatchEvents(delivered, TDuration::Seconds(1));
+            UNIT_ASSERT(!second->LWOrbit.HasShuttles());
+        };
+
+        const auto range = TBlockRange32::WithLength(1, 2);
+        checkJoins(partition.CreateReadBlocksRequest(range));
+        const auto read = partition.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            read->GetStatus(),
+            read->GetErrorReason());
+
+        TCompactionOptions options;
+        options.set(ToBit(ECompactionOption::Full));
+        checkJoins(partition.CreateCompactionRequest(0, options));
+        const auto compaction = partition.RecvCompactionResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            compaction->GetStatus(),
+            compaction->GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldPassTraceIdToBlobstorage)

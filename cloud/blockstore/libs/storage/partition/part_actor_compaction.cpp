@@ -121,6 +121,7 @@ public:
         ui32 GroupId = 0;
         TVector<ui32> BlockChecksums;
         TBlobCompressionMetadata CompressionMetadata;
+        TCallContextPtr CallContext;
 
         TBatchRequest() = default;
 
@@ -197,7 +198,6 @@ private:
 
     TDuration CompactionTxTime;
 
-    TVector<TCallContextPtr> ForkedReadCallContexts;
     TVector<TCallContextPtr> ForkedWriteAndPatchCallContexts;
     bool SafeToUseOrbit = true;
 
@@ -460,10 +460,6 @@ void TCompactionActor::ReadBlobFinished(const TActorContext& ctx)
     ReadExecCycles = RequestInfo->GetExecCycles();
     ReadWaitCycles = RequestInfo->GetWaitCycles();
 
-    for (auto context: ForkedReadCallContexts) {
-        RequestInfo->CallContext->LWOrbit.Join(context->LWOrbit);
-    }
-
     WriteBlobs(ctx);
 }
 
@@ -675,7 +671,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
         }
         request->CallContext->RequestId = RequestInfo->CallContext->RequestId;
 
-        ForkedReadCallContexts.emplace_back(request->CallContext);
+        batch.CallContext = request->CallContext;
 
         NCloud::Send(
             ctx,
@@ -1164,14 +1160,17 @@ void TCompactionActor::HandleReadBlobResponse(
 
     MaxExecCyclesFromRead = Max(MaxExecCyclesFromRead, msg->ExecCycles);
 
+    const size_t batchIndex = ev->Cookie;
+    Y_ABORT_UNLESS(batchIndex < BatchRequests.size());
+    auto& batch = BatchRequests[batchIndex];
+
+    RequestInfo->CallContext->LWOrbit.Join(batch.CallContext->LWOrbit);
+    batch.CallContext.Reset();
+
     if (HandleError(ctx, msg->GetError())) {
         return;
     }
 
-    ui32 batchIndex = ev->Cookie;
-
-    Y_ABORT_UNLESS(batchIndex < BatchRequests.size());
-    auto& batch = BatchRequests[batchIndex];
     batch.BlockChecksums = std::move(msg->BlockChecksums);
 
     RealReadRequestsCompleted += batch.Requests.size();

@@ -246,6 +246,7 @@ public:
                                 // with sglist-related code
         ui32 GroupId = 0;
         TBlobCompressionMetadata CompressionMetadata;
+        TCallContextPtr CallContext;
 
         TBatchRequest() = default;
 
@@ -290,8 +291,6 @@ private:
     const ui64 CommitId;
     TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
 
-    TVector<TCallContextPtr> ForkedCallContexts;
-
     TReadBlocksRequests OwnRequests;
     TStackVec<TRangeReadStats, 2> ReadStats;
     TVector<IProfileLog::TBlockInfo> BlockInfos;
@@ -299,7 +298,7 @@ private:
     size_t RequestsScheduled = 0;
     size_t RequestsCompleted = 0;
 
-    bool WaitBaseDiskRequests = false;
+    TCallContextPtr DescribeBlocksContext;
 
     TVector<TString> FailedBlobs;
     NProto::TError Error;
@@ -325,7 +324,7 @@ public:
         TReadBlocksRequests ownRequests,
         TVector<IProfileLog::TBlockInfo> blockInfos,
         TBlobId2CompressionMetadataMap blobId2CompressionMetadata,
-        bool waitBaseDiskRequests,
+        TCallContextPtr describeBlocksContext,
         bool verifyBlobCompressionMetadata);
 
     void Bootstrap(const TActorContext& ctx);
@@ -396,7 +395,7 @@ TReadBlocksActor::TReadBlocksActor(
     TReadBlocksRequests ownRequests,
     TVector<IProfileLog::TBlockInfo> blockInfos,
     TBlobId2CompressionMetadataMap blobId2CompressionMetadata,
-    bool waitBaseDiskRequests,
+    TCallContextPtr describeBlocksContext,
     bool verifyBlobCompressionMetadata)
     : VolumeLabels(std::move(volumeLabels))
     , RequestInfo(std::move(requestInfo))
@@ -418,7 +417,7 @@ TReadBlocksActor::TReadBlocksActor(
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , OwnRequests(std::move(ownRequests))
     , BlockInfos(std::move(blockInfos))
-    , WaitBaseDiskRequests(waitBaseDiskRequests)
+    , DescribeBlocksContext(std::move(describeBlocksContext))
 {}
 
 void TReadBlocksActor::Bootstrap(const TActorContext& ctx)
@@ -537,7 +536,7 @@ void TReadBlocksActor::ReadBlocks(
         }
         request->CallContext->RequestId = RequestInfo->CallContext->RequestId;
 
-        ForkedCallContexts.emplace_back(request->CallContext);
+        batch.CallContext = request->CallContext;
 
         NCloud::Send(
             ctx,
@@ -682,6 +681,9 @@ void TReadBlocksActor::HandleReadBlobResponse(
     Y_ABORT_UNLESS(batchIndex < BatchRequests.size());
     auto& batch = BatchRequests[batchIndex];
 
+    RequestInfo->CallContext->LWOrbit.Join(batch.CallContext->LWOrbit);
+    batch.CallContext.Reset();
+
     RequestsCompleted += batch.Requests.size();
     Y_ABORT_UNLESS(RequestsCompleted <= RequestsScheduled);
 
@@ -697,12 +699,8 @@ void TReadBlocksActor::HandleReadBlobResponse(
         return;
     }
 
-    if (WaitBaseDiskRequests) {
+    if (DescribeBlocksContext) {
         return;
-    }
-
-    for (auto& context: ForkedCallContexts) {
-        RequestInfo->CallContext->LWOrbit.Join(context->LWOrbit);
     }
 
     ReplyWithDataOrFailedBlobsAndDie(ctx);
@@ -712,14 +710,15 @@ void TReadBlocksActor::HandleDescribeBlocksCompleted(
     const TEvPartitionCommonPrivate::TEvDescribeBlocksCompleted::TPtr& ev,
     const TActorContext& ctx)
 {
+    RequestInfo->CallContext->LWOrbit.Join(DescribeBlocksContext->LWOrbit);
+    DescribeBlocksContext.Reset();
+
     auto* msg = ev->Get();
     const auto& error = msg->GetError();
 
     if (HandleError(ctx, error)) {
         return;
     }
-
-    WaitBaseDiskRequests = false;
 
     TReadBlocksRequests requests;
     for (auto&& blockMark: std::move(msg->BlockMarks)) {
@@ -1365,6 +1364,22 @@ void TPartitionActor::CompleteReadBlocks(
                 MakeBlobId(TabletID(), blobId),
                 std::move(compressionMetadata));
         }
+
+        // The base disk lookup can run concurrently with ReadBlob joins.
+        // Fork its orbit before either worker starts using it.
+        TCallContextPtr describeBlocksContext;
+        if (describeBlocksRange.Defined()) {
+            const auto& parent = args.RequestInfo->CallContext;
+            describeBlocksContext = CreateCallContext(parent->RequestId);
+            if (!parent->LWOrbit.Fork(describeBlocksContext->LWOrbit)) {
+                LWTRACK(
+                    ForkFailed,
+                    parent->LWOrbit,
+                    "DescribeBlocks",
+                    parent->RequestId);
+            }
+        }
+
         const auto readBlocksActorId = NCloud::Register<TReadBlocksActor>(
             ctx,
             VolumeLabels,
@@ -1386,7 +1401,7 @@ void TPartitionActor::CompleteReadBlocks(
             std::move(requests),
             std::move(args.BlockInfos),
             std::move(fullBlobId2CompressionMetadata),
-            describeBlocksRange.Defined(),
+            describeBlocksContext,
             Config->GetVerifyBlobCompressionMetadata());
         Actors.Insert(readBlocksActorId);
 
@@ -1394,7 +1409,7 @@ void TPartitionActor::CompleteReadBlocks(
             auto requestInfo = CreateRequestInfo(
                 readBlocksActorId,
                 args.RequestInfo->Cookie,
-                args.RequestInfo->CallContext);
+                std::move(describeBlocksContext));
 
             const auto describeBlocksActorId =
                 NCloud::Register<TDescribeBaseDiskBlocksActor>(
