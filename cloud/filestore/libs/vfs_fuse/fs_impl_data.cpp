@@ -812,26 +812,26 @@ void TFileSystem::DoWrite(
     const auto handle = fi->fh;
     const auto reqId = callContext->RequestId;
 
-    bool enqueued = false;
-    const auto enqueueToFSyncQueue = [&]
-    {
-        Y_ABORT_UNLESS(!enqueued);
-        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
-        enqueued = true;
-    };
+    auto writeFuture = WriteBackCache
+        ? WriteBackCache.WriteData(callContext, std::move(request))
+        : Session->WriteData(callContext, std::move(request));
 
-    TFuture<NProto::TWriteDataResponse> writeFuture;
-    if (WriteBackCache) {
-        writeFuture = WriteBackCache.WriteData(
-            callContext,
-            std::move(request),
-            enqueueToFSyncQueue);
-    } else {
-        enqueueToFSyncQueue();
-        writeFuture = Session->WriteData(callContext, std::move(request));
+    // FSyncQueue::Enqueue must be called before Subscribe because the callback
+    // may run immediately, and Dequeue requires the request to be in the queue.
+    //
+    // Optimization: only the writes that are still in flight are registered in
+    // FSyncQueue. If the write has already completed, there is nothing for an
+    // fsync to wait for, so registering it would only add an unnecessary
+    // Enqueue/Dequeue pair. Each of these calls locks and unlocks a queue shard
+    // and updates the map under the lock, which may be pricey on the hot path.
+    const bool enqueued = !writeFuture.IsReady();
+    if (enqueued) {
+        // writeFuture may be ready at this point. This race is harmless:
+        // Subscribe will run the callback immediately, and it will dequeue the
+        // request.
+        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
     }
 
-    // Capture enqueued after WriteData decides whether to register the write
     auto callback = [=, ptr = weak_from_this()](const auto& future)
     {
         auto self = ptr.lock();
@@ -1193,17 +1193,30 @@ void TFileSystem::FSyncDir(
         THandle{fi->fh});
     requestInfo.SetLoopThreadId(callContext->LoopThreadId);
 
-    auto fsyncQueueFuture = datasync ? FSyncQueue->WaitForDataRequests(reqId)
-                                     : FSyncQueue->WaitForRequests(reqId);
-
     // Cached writes can change file metadata. The cache does not track
     // directory membership, so flush all cached writes before syncing the
     // directory. An error from an unrelated file is preferable to reporting
     // success when a write to a file in this directory failed to flush.
-    auto writeSyncFuture = WriteBackCache ? WaitAllAndPreferFirstError(
-                                                WriteBackCache.FlushAllData(),
-                                                fsyncQueueFuture)
-                                          : fsyncQueueFuture;
+    auto waitForQueue = [ptr = weak_from_this(), reqId, datasync]
+    {
+        auto self = ptr.lock();
+        if (!self) {
+            return MakeFuture(
+                MakeError(E_REJECTED, "file system is destroyed"));
+        }
+        return datasync ? self->FSyncQueue->WaitForDataRequests(reqId)
+                        : self->FSyncQueue->WaitForRequests(reqId);
+    };
+
+    auto writeSyncFuture =
+        WriteBackCache
+            ? WriteBackCache.FlushAllData().Apply(
+                  [waitForQueue = std::move(waitForQueue)](const auto& flushed)
+                  {
+                      return HasError(flushed.GetValue()) ? flushed
+                                                          : waitForQueue();
+                  })
+            : waitForQueue();
 
     auto syncDirectory = [ptr = weak_from_this(), callContext, ino, datasync](
                              const TFuture<NProto::TError>& writeSyncFuture)
