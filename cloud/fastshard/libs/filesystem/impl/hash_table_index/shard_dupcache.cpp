@@ -172,14 +172,7 @@ NProto::TError THashTableIndexShardImpl::AddDupCacheEntry(
         return error;
     }
 
-    error = DupCache.Add(slot);
-    if (HasError(error)) {
-        SILK_WARN(
-            "[%s] AddDupCacheEntry::DupCache.Add error=%s",
-            lc.Describe().c_str(),
-            FormatError(error).c_str());
-        return {};
-    }
+    DupCache.Add(slot, response);
 
     *entryId = slot.EntryId;
     return {};
