@@ -121,7 +121,8 @@ void PrepareWriteDataRequestPayload(
     auto bytesCopied =
         TRopeUtils::SafeMemcpy(buffer.begin(), rope.Begin(), bytesToCopy);
     record.MutableIovecs()->Clear();
-    Y_ABORT_UNLESS(bytesCopied == bytesToCopy);
+    const auto& LogTag = record.GetFileSystemId();
+    SERVICE_VERIFY(bytesCopied == bytesToCopy);
 
     if (useExternalPayload) {
         request.AddPayload(TRope(std::move(buffer)));
@@ -274,6 +275,9 @@ private:
     // TEvWriteDataRequest.
     ui64 RequestGeneration = 0;
     std::optional<TRequestState> RequestState;
+    // Filesystem id of the current request, or of the last one if there is
+    // none. Preserved across resets.
+    TString LogTag;
 
 public:
     TWriteDataActor(
@@ -289,7 +293,8 @@ public:
 
     void Initialize(TWriteRequestContext params)
     {
-        Y_ABORT_UNLESS(!RequestState);
+        LogTag = params.LogTag;
+        SERVICE_VERIFY(!RequestState);
         RequestState.emplace(std::move(params));
     }
 
@@ -415,7 +420,7 @@ private:
 private:
     TRequestState& GetState()
     {
-        Y_ABORT_UNLESS(RequestState);
+        SERVICE_VERIFY(RequestState);
         return *RequestState;
     }
 
@@ -534,7 +539,6 @@ private:
         }
 
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         auto* msg = ev->Get();
         const auto& error = msg->GetError();
@@ -589,7 +593,6 @@ private:
     void WriteBlobs(const TActorContext& ctx)
     {
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
@@ -722,7 +725,6 @@ private:
         }
 
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         if (HasError(state.WriteBlobError)) {
             return;
@@ -918,7 +920,6 @@ private:
         }
 
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         auto* msg = ev->Get();
 
@@ -1027,7 +1028,6 @@ private:
         }
 
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         auto* msg = ev->Get();
 
@@ -1070,7 +1070,6 @@ private:
         }
 
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         auto* msg = ev->Get();
 
@@ -1135,7 +1134,6 @@ private:
         const NProto::TError& error)
     {
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         const auto delay =
             state.TabletProxyRetryDelayProvider.GetDelayAndIncrease();
@@ -1346,7 +1344,6 @@ private:
             ranges)
     {
         auto& state = GetState();
-        const auto& LogTag = state.RequestContext.LogTag;
 
         if (state.RequestContext.Range.Offset < state.BlobRange.Offset) {
             auto& unalignedHead = *ranges.Add();

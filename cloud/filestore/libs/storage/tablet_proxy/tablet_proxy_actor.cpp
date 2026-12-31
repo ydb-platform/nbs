@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/storage/core/probes.h>
 
 #include <cloud/storage/core/libs/common/connection_handler.h>
+#include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
 
 #include <contrib/ydb/core/base/appdata.h>
@@ -194,7 +195,10 @@ TIndexTabletProxyActor::TConnection& TIndexTabletProxyActor::CreateConnection(
     ui64 connectionId = ++ConnectionId;
 
     auto ins = Connections.emplace(fileSystemId, TConnection(connectionId, fileSystemId));
-    Y_ABORT_UNLESS(ins.second);
+    STORAGE_VERIFY(
+        ins.second,
+        TWellKnownEntityTypes::FILESYSTEM,
+        fileSystemId);
 
     ConnectionById[connectionId] = &ins.first->second;
     return ins.first->second;
@@ -394,7 +398,8 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
     request->Record.SetFileSystemId(conn.FileSystemId);
 
     conn.RdmaRegistrationId = ++RequestId;
-    RdmaRegistrationCookie2ConnId[conn.RdmaRegistrationId] = conn.Id;
+    RdmaRegistrationCookie2FileSystemId[conn.RdmaRegistrationId] =
+        conn.FileSystemId;
 
     auto event = std::make_unique<IEventHandle>(
         SelfId(),
@@ -414,7 +419,7 @@ void TIndexTabletProxyActor::ResetRdma(
 {
     conn.PipeServerId = {};
 
-    RdmaRegistrationCookie2ConnId.erase(conn.RdmaRegistrationId);
+    RdmaRegistrationCookie2FileSystemId.erase(conn.RdmaRegistrationId);
     conn.RdmaRegistrationId = 0;
 
     if (conn.RdmaEndpoint) {
@@ -449,7 +454,7 @@ void TIndexTabletProxyActor::HandleClientConnected(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::TABLET, it->first);
 
     if (!ClientCache->OnConnect(ev)) {
         auto error = MakeKikimrError(msg->Status, "Could not connect");
@@ -486,7 +491,7 @@ void TIndexTabletProxyActor::HandleClientDestroyed(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::TABLET, it->first);
 
     ClientCache->OnDisconnect(ev);
 
@@ -511,7 +516,7 @@ void TIndexTabletProxyActor::HandleDescribeFileStoreResponse(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::FILESYSTEM, "");
 
     const auto& error = msg->GetError();
     if (FAILED(error.GetCode())) {
@@ -605,16 +610,16 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 {
     const auto* msg = ev->Get();
 
-    auto it = RdmaRegistrationCookie2ConnId.find(ev->Cookie);
-    if (it == RdmaRegistrationCookie2ConnId.end()) {
+    auto it = RdmaRegistrationCookie2FileSystemId.find(ev->Cookie);
+    if (it == RdmaRegistrationCookie2FileSystemId.end()) {
         // registrations are dropped upon pipe reset
         return;
     }
 
-    TConnection* conn = ConnectionById[it->second];
-    Y_ABORT_UNLESS(conn);
+    TConnection* conn = Connections.FindPtr(it->second);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::FILESYSTEM, it->second);
 
-    RdmaRegistrationCookie2ConnId.erase(it);
+    RdmaRegistrationCookie2FileSystemId.erase(it);
     conn->RdmaRegistrationId = 0;
 
     if (HasError(msg->GetError())) {
@@ -800,7 +805,10 @@ void TIndexTabletProxyActor::HandleResponse(
         TMethod::Name);
 
     auto* conn = ConnectionById[it->second.ConnectionId];
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(
+        conn,
+        TWellKnownEntityTypes::FILESYSTEM,
+        it->second.CallContext->FileSystemId);
 
     ctx.Send(event);
     ActiveRequests.erase(it);

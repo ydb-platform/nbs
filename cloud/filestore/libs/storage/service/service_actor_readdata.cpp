@@ -186,6 +186,9 @@ private:
     // when using preallocated actors.
     ui32 RequestGeneration = 0;
     std::optional<TRequestState> RequestState;
+    // Filesystem id of the current request, or of the last one if there is
+    // none. Preserved across resets.
+    TString LogTag;
 
 public:
     TReadDataActor(
@@ -303,13 +306,14 @@ TReadDataActor::TReadDataActor(
 
 void TReadDataActor::Initialize(TReadRequestContext params)
 {
-    Y_ABORT_UNLESS(!RequestState);
+    LogTag = params.LogTag;
+    SERVICE_VERIFY(!RequestState);
     RequestState.emplace(std::move(params));
 }
 
 TReadDataActor::TRequestState& TReadDataActor::GetState()
 {
-    Y_ABORT_UNLESS(RequestState);
+    SERVICE_VERIFY(RequestState);
     return *RequestState;
 }
 
@@ -556,7 +560,6 @@ void TReadDataActor::HandleDescribeDataResponse(
     }
 
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     auto* msg = ev->Get();
     const auto& error = msg->GetError();
@@ -777,7 +780,6 @@ void TReadDataActor::HandleReadBlobResponse(
 
     const ui32 blobPieceId = static_cast<ui32>(ev->Cookie);
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     if (state.ReadDataFallbackEnabled) {
         // we don't need this response anymore
@@ -848,7 +850,6 @@ NProto::TError TReadDataActor::ReadBlobPiece(
     const TEvBlobStorage::TEvGetResult& msg)
 {
     auto& state = GetState();
-    const auto& LogTag = state.RequestContext.LogTag;
 
     for (size_t i = 0; i < msg.ResponseSz; ++i) {
         SERVICE_VERIFY(i < blobPiece.RangesSize());
@@ -902,13 +903,12 @@ NProto::TError TReadDataActor::ReadBlobPiece(
             blobRange.GetLength(),
             response.Buffer.size(),
             state.AlignedByteRange.Describe().c_str());
-        Y_ABORT_UNLESS(
+        SERVICE_VERIFY_C(
             blobRange.GetLength() == response.Buffer.size(),
-            "Blob range length mismatch: all requested ranges: %s, response: "
-            "#%lu, size is %lu",
-            state.DescribeResponse.DebugString().Quote().c_str(),
-            i,
-            response.Buffer.size());
+            "Blob range length mismatch: all requested ranges: "
+                << state.DescribeResponse.DebugString().Quote()
+                << ", response: #" << i << ", size is "
+                << response.Buffer.size());
         SERVICE_VERIFY(blobRange.GetOffset() >= state.AlignedByteRange.Offset);
 
         const auto blobByteRange = TByteRange{
