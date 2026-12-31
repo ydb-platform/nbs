@@ -3318,11 +3318,6 @@ void TClient::HandleConnected(
         return;
     }
 
-    endpoint->ChangeState(
-        EEndpointState::Connecting,
-        EEndpointState::Connected);
-
-    endpoint->Reconnect.Cancel();
     try {
         endpoint->SetupQP();
     } catch (const TServiceError& e) {
@@ -3332,6 +3327,12 @@ void TClient::HandleConnected(
         return;
     }
     endpoint->StartReceive();
+
+    endpoint->ChangeState(
+        EEndpointState::Connecting,
+        EEndpointState::Connected);
+
+    endpoint->Reconnect.Cancel();
 
     RDMA_INFO(
         endpoint->Log,
