@@ -341,12 +341,13 @@ void TRootKmsClient::ReportCertificateExpiration(const TString& certChain)
         // The group of ICertificateWatcher, so one alert covers all
         // certificates. The subgroup keeps the value apart from the watcher's,
         // which follows the file, if both use the same path.
-        *Monitoring->GetCounters()
+        auto counters = Monitoring->GetCounters()
             ->GetSubgroup("counters", CountersGroupName)
             ->GetSubgroup("component", "certificates")
             ->GetSubgroup("path", path)
-            ->GetSubgroup("client", "root_kms")
-            ->GetCounter("ExpireTs", false) = notValidAfter.Seconds();
+            ->GetSubgroup("client", "root_kms");
+
+        *counters->GetCounter("ExpireTs", false) = notValidAfter.Seconds();
     }
 
     const auto priority =
