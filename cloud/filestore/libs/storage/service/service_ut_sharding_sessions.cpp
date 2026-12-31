@@ -104,8 +104,6 @@ NProto::TError TrySyncSessions(
     return {};
 }
 
-// The tests call it after InitSession: the shards have the new session then,
-// and no sync is running.
 void SyncSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 {
     const auto error = TrySyncSessions(env, nodeIdx, mainTabletId);
@@ -142,7 +140,7 @@ struct TShardSessionRequests
     // DescribeSessions and SyncShardSessions requests in the order in which
     // they are sent, e.g. "DescribeSessions <shard id>"
     TVector<TString> SyncRequests;
-    // the number of completed syncs (TEvSyncSessionsCompleted)
+    // the number of TEvSyncSessionsCompleted events
     ui32 CompletedSyncs = 0;
 
     // makes the recorder the event filter of the runtime
@@ -209,8 +207,7 @@ struct TShardSessionRequests
 };
 
 // An event filter which holds a DescribeSessions request of the sync to the
-// shard: the shard is slow. The test sets another filter before it sends
-// RequestHeld to the shard.
+// shard.
 struct TSlowShard
 {
     const TString ShardId;
@@ -238,8 +235,6 @@ struct TSlowShard
     }
 };
 
-// Dispatches the events until the given number of syncs has completed. It
-// doesn't wait for a periodic sync, which is minutes away.
 void WaitForCompletedSyncs(
     TTestEnv& env,
     const TShardSessionRequests& requests,
