@@ -131,10 +131,14 @@ struct TEnv
         Storage,
         {
             .PageSize = PageSize,
-            .PinnedPageCount = PinnedPageCount,
             .MaxCachedPageCount = MaxCachedPageCount,
         });
     TPageGroupMap LogRecord;
+
+    TEnv()
+    {
+        Store->SetPinnedPageCount(PinnedPageCount);
+    }
 
     [[nodiscard]] TVector<TPageGroup> GetPageGroups() const
     {

@@ -77,7 +77,6 @@ struct TFixture
 {
     IPageStorePtr PageStore = CreateMemPageStore({
         .PageSize = PageSize,
-        .PinnedPageCount = 0,
         .MaxCachedPageCount = 16384,
     });
     TSessionTable Table;

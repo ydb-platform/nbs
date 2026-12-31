@@ -17,7 +17,6 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr size_t PageSize = 4_KB;
-constexpr ui64 PinnedPageCount = 0;
 constexpr ui64 MaxCachedPageCount = 1024;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -57,7 +56,6 @@ struct TFixture
 
     IPageStorePtr PageStore = CreateMemPageStore({
         .PageSize = PageSize,
-        .PinnedPageCount = PinnedPageCount,
         .MaxCachedPageCount = MaxCachedPageCount,
     });
     std::unique_ptr<TPersistentBitmap> Bitmap;
@@ -252,15 +250,15 @@ TEST(PersistentBitmapTest, PageCountWithNonPowerOfTwoPageSize)
         {100000, 2},
     };
     for (const auto& [maxBits, pageCount]: cases) {
+        auto pageStore = CreateMemPageStore({
+            .PageSize = 12_KB,
+            .MaxCachedPageCount = MaxCachedPageCount,
+        });
         TPersistentBitmap bitmap(
             10 /* firstPageNo */,
             maxBits,
             12_KB,
-            CreateMemPageStore({
-                .PageSize = 12_KB,
-                .PinnedPageCount = PinnedPageCount,
-                .MaxCachedPageCount = MaxCachedPageCount,
-            }));
+            std::move(pageStore));
         EXPECT_EQ(pageCount, bitmap.GetPageCount()) << maxBits;
     }
 }
