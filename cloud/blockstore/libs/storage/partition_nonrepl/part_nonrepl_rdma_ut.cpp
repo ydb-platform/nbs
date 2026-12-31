@@ -607,6 +607,12 @@ Y_UNIT_TEST_SUITE(TNonreplicatedPartitionRdmaTest)
 
         UNIT_ASSERT_VALUES_EQUAL(env.VolumeActorId, notifiedActor);
         UNIT_ASSERT_VALUES_EQUAL(1, notificationCount);
+
+        auto rdmaUnavailable = runtime.GetAppData(0)
+                                   .Counters->GetSubgroup("counters", "blockstore")
+                                   ->GetSubgroup("component", "server")
+                                   ->GetCounter("RdmaUnavailable", true);
+        UNIT_ASSERT_VALUES_EQUAL(1, rdmaUnavailable->Val());
     }
 
     Y_UNIT_TEST(ShouldHandleMultiAgentWriteRequestWhileInZombieState)
