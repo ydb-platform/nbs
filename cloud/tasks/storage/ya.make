@@ -11,6 +11,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    delayed_tasks_test.go
     storage_ydb_test.go
 )
 

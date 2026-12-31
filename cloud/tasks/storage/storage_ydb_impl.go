@@ -223,6 +223,86 @@ func (s *storageYDB) updateReadyToExecute(
 	return err
 }
 
+func (s *storageYDB) updateReadyToRunDelayed(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	transitions []stateTransition,
+) error {
+
+	var values []persistence.Value
+
+	for _, t := range transitions {
+		if t.lastState != nil &&
+			t.lastState.Status != t.newState.Status &&
+			t.lastState.Status == TaskStatusReadyToRunDelayed {
+
+			values = append(values, persistence.StructValue(
+				persistence.StructFieldValue("available_at", persistence.TimestampValue(t.lastState.AvailableAt)),
+				persistence.StructFieldValue("id", persistence.UTF8Value(t.lastState.ID)),
+			))
+		}
+	}
+
+	if len(values) != 0 {
+		_, err := tx.Execute(ctx, fmt.Sprintf(`
+			--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $values as List<Struct<available_at: Timestamp, id: Utf8>>;
+
+			delete from ready_to_run_delayed on
+			select *
+			from AS_TABLE($values)
+		`, s.tablesPath),
+			persistence.ValueParam("$values", persistence.ListValue(values...)),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	values = nil
+
+	for _, t := range transitions {
+		if t.newState.Status != TaskStatusReadyToRunDelayed {
+			// Table is not affected by transition.
+			continue
+		}
+
+		if t.lastState != nil &&
+			t.lastState.Status == t.newState.Status &&
+			t.lastState.GenerationID == t.newState.GenerationID {
+
+			// Nothing to update.
+			continue
+		}
+
+		values = append(values, persistence.StructValue(
+			persistence.StructFieldValue("available_at", persistence.TimestampValue(t.newState.AvailableAt)),
+			persistence.StructFieldValue("id", persistence.UTF8Value(t.newState.ID)),
+			persistence.StructFieldValue("generation_id", persistence.Uint64Value(t.newState.GenerationID)),
+			persistence.StructFieldValue("task_type", persistence.UTF8Value(t.newState.TaskType)),
+			persistence.StructFieldValue("zone_id", persistence.UTF8Value(t.newState.ZoneID)),
+		))
+	}
+
+	if len(values) == 0 {
+		return nil
+	}
+
+	_, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $values as List<%v>;
+
+		upsert into ready_to_run_delayed
+		select *
+		from AS_TABLE($values)
+	`, s.tablesPath, readyToRunDelayedStructTypeString()),
+		persistence.ValueParam("$values", persistence.ListValue(values...)),
+	)
+	return err
+}
+
 func (s *storageYDB) updateExecuting(
 	ctx context.Context,
 	tx *persistence.Transaction,
@@ -370,6 +450,15 @@ func (s *storageYDB) updateTaskStates(
 		return err
 	}
 
+	err = s.updateReadyToRunDelayed(
+		ctx,
+		tx,
+		transitions,
+	)
+	if err != nil {
+		return err
+	}
+
 	err = s.updateExecuting(
 		ctx,
 		tx,
@@ -468,14 +557,25 @@ func (s *storageYDB) prepareUnfinishedDependencies(
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
 			declare $id as Utf8;
-			declare $status as Int64;
+			declare $finished_status as Int64;
+			declare $ready_to_run_delayed_status as Int64;
 
 			select *
 			from tasks
-			where id = $id and status < $status
+			where id = $id and (
+				status < $finished_status or
+				status = $ready_to_run_delayed_status
+			)
 		`, s.tablesPath),
 			persistence.ValueParam("$id", persistence.UTF8Value(id)),
-			persistence.ValueParam("$status", persistence.Int64Value(int64(TaskStatusFinished))),
+			persistence.ValueParam(
+				"$finished_status",
+				persistence.Int64Value(int64(TaskStatusFinished)),
+			),
+			persistence.ValueParam(
+				"$ready_to_run_delayed_status",
+				persistence.Int64Value(int64(TaskStatusReadyToRunDelayed)),
+			),
 		)
 		if err != nil {
 			return []stateTransition{}, err
@@ -501,6 +601,14 @@ func (s *storageYDB) prepareUnfinishedDependencies(
 	}
 
 	return transitions, nil
+}
+
+func readyToRunStatus(state *TaskState, now time.Time) TaskStatus {
+	if state.FirstRunStartedAt.IsZero() && state.AvailableAt.After(now) {
+		return TaskStatusReadyToRunDelayed
+	}
+
+	return TaskStatusReadyToRun
 }
 
 func (s *storageYDB) prepareCreateTask(
@@ -587,6 +695,10 @@ func (s *storageYDB) prepareCreateTask(
 		case state.Status == TaskStatusReadyToCancel || state.Status == TaskStatusCancelling:
 			state.Status = TaskStatusWaitingToCancel
 		}
+	}
+
+	if state.Status == TaskStatusReadyToRun {
+		state.Status = readyToRunStatus(state, time.Now())
 	}
 
 	return append(transitions, stateTransition{
@@ -900,6 +1012,116 @@ func (s *storageYDB) getTaskByIdempotencyKey(
 	return s.getTask(ctx, session, id)
 }
 
+func (s *storageYDB) promoteDelayedTasks(
+	ctx context.Context,
+	session *persistence.Session,
+	now time.Time,
+	limit uint64,
+) ([]TaskPromotion, error) {
+
+	tx, err := session.BeginRWTransaction(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	// Limit the queue scan before looking up full task states. Every retry
+	// selects and validates its own batch in the same transaction as the writes.
+	//
+	// Versions of disk-manager-admin predating delayed scheduling can mark
+	// a task Finished via "tasks force-finish" without removing its delayed
+	// queue entry. Remove keys that would block later batches only if the
+	// task is missing or no longer delayed. A generation or deadline mismatch
+	// alone does not justify deletion.
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $now as Timestamp;
+		declare $limit as Uint64;
+		declare $delayed as Int64;
+
+		$due = (
+			select available_at, id, generation_id
+			from ready_to_run_delayed
+			where available_at <= $now
+			order by available_at, id
+			limit $limit
+		);
+
+		$batch = (
+			select t.*, d.id as queue_id, d.available_at as queue_available_at,
+				d.generation_id as queue_generation_id
+			from $due as d
+			left join tasks as t on t.id = d.id
+		);
+
+		select * without queue_id, queue_available_at, queue_generation_id
+		from $batch
+		where status = $delayed
+			and generation_id = queue_generation_id
+			and available_at = queue_available_at
+			and available_at <= $now;
+
+		delete from ready_to_run_delayed on
+		select queue_available_at as available_at, queue_id as id
+		from $batch
+		where id is null or status != $delayed
+	`, s.tablesPath),
+		persistence.ValueParam("$now", persistence.TimestampValue(now)),
+		persistence.ValueParam("$limit", persistence.Uint64Value(limit)),
+		persistence.ValueParam(
+			"$delayed",
+			persistence.Int64Value(int64(TaskStatusReadyToRunDelayed)),
+		),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	states, err := s.scanTaskStates(ctx, res)
+	if err != nil {
+		return nil, err
+	}
+	if err := res.Err(); err != nil {
+		return nil, err
+	}
+	if len(states) == 0 {
+		// The batch may have contained only obsolete keys.
+		return nil, tx.Commit(ctx)
+	}
+
+	transitions := make([]stateTransition, 0, len(states))
+	for i := range states {
+		state := states[i].DeepCopy()
+		state.Status = TaskStatusReadyToRun
+		state.GenerationID++
+		state.ModifiedAt = now
+		state.ChangedStateAt = now
+		transitions = append(transitions, stateTransition{
+			lastState: &states[i],
+			newState:  state,
+		})
+	}
+
+	if err := s.updateTaskStates(ctx, tx, transitions); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	promotedAt := time.Now()
+	promotions := make([]TaskPromotion, 0, len(states))
+	for _, state := range states {
+		promotions = append(promotions, TaskPromotion{
+			TaskType: state.TaskType,
+			Delay:    promotedAt.Sub(state.AvailableAt),
+		})
+	}
+	return promotions, nil
+}
+
 func (s *storageYDB) listTasks(
 	ctx context.Context,
 	session *persistence.Session,
@@ -935,6 +1157,55 @@ func (s *storageYDB) listTasks(
 	return scanTaskInfosStream(ctx, res)
 }
 
+func (s *storageYDB) getDelayedTaskStats(
+	ctx context.Context,
+	session *persistence.Session,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $now as Timestamp;
+
+		$queue = (
+			select IF(available_at <= $now,
+				DateTime::ToMicroseconds($now - available_at) / 1000000.0
+			) as overdue_seconds
+			from ready_to_run_delayed
+		);
+
+		select
+			count(*) as total,
+			count(overdue_seconds) as due,
+			sum(overdue_seconds) as total_overdue_seconds,
+			max(overdue_seconds) as max_overdue_seconds
+		from $queue
+	`, s.tablesPath),
+		persistence.ValueParam("$now", persistence.TimestampValue(now)),
+	)
+	if err != nil {
+		return DelayedTaskStats{}, err
+	}
+	defer res.Close()
+
+	if !res.NextResultSet(ctx) || !res.NextRow() {
+		if err := res.Err(); err != nil {
+			return DelayedTaskStats{}, err
+		}
+		return DelayedTaskStats{}, errors.NewNonRetriableErrorf("missing delayed task stats")
+	}
+
+	var stats DelayedTaskStats
+	err = res.ScanNamed(
+		persistence.OptionalWithDefault("total", &stats.Total),
+		persistence.OptionalWithDefault("due", &stats.Due),
+		persistence.OptionalWithDefault("total_overdue_seconds", &stats.TotalOverdueSeconds),
+		persistence.OptionalWithDefault("max_overdue_seconds", &stats.MaxOverdueSeconds),
+	)
+	return stats, err
+}
+
 func (s *storageYDB) listHangingTasks(
 	ctx context.Context,
 	session *persistence.Session,
@@ -957,6 +1228,8 @@ func (s *storageYDB) listHangingTasks(
 		declare $stalling_hanging_task_timeout as Interval;
 		declare $missed_estimates_until_task_is_hanging as Uint64;
 		declare $now as Timestamp;
+		declare $ready_to_cancel as Int64;
+		declare $cancelled as Int64;
 
 		$task_ids = (
 			select id from ready_to_run UNION ALL
@@ -973,7 +1246,13 @@ func (s *storageYDB) listHangingTasks(
 			(tasks.id in $task_ids) and
 			(tasks.task_type not in $except_task_types) and
 			(
-				($now - tasks.created_at >= COALESCE(
+				($now - (case
+					when tasks.available_at is null then tasks.created_at
+					when tasks.status between $ready_to_cancel and $cancelled
+						and tasks.first_run_started_at is null
+					then COALESCE(tasks.cancel_requested_at, tasks.changed_state_at, tasks.created_at)
+					else MAX_OF(tasks.created_at, tasks.available_at)
+				end) >= COALESCE(
 					hanging_task_timeout_by_type.timeout,
 					$hanging_task_timeout
 				)) or
@@ -1013,6 +1292,11 @@ func (s *storageYDB) listHangingTasks(
 			"$missed_estimates_until_task_is_hanging",
 			persistence.Uint64Value(s.missedEstimatesUntilTaskIsHanging),
 		),
+		persistence.ValueParam(
+			"$ready_to_cancel",
+			persistence.Int64Value(int64(TaskStatusReadyToCancel)),
+		),
+		persistence.ValueParam("$cancelled", persistence.Int64Value(int64(TaskStatusCancelled))),
 		persistence.ValueParam("$now", persistence.TimestampValue(now)),
 	)
 	if err != nil {
@@ -1251,6 +1535,10 @@ func (s *storageYDB) lockTaskToExecute(
 	}
 
 	state.Status = newStatus
+	if newStatus == TaskStatusRunning && state.FirstRunStartedAt.IsZero() {
+		state.FirstRunStartedAt = at
+		state.FirstRun = true
+	}
 	state.GenerationID++
 	state.LastHost = hostname
 	state.LastRunner = runner
@@ -1382,7 +1670,7 @@ func (s *storageYDB) prepareDependantsToWakeup(
 				newState.GenerationID++
 
 				if newState.Status == TaskStatusWaitingToRun {
-					newState.Status = TaskStatusReadyToRun
+					newState.Status = readyToRunStatus(&newState, at)
 				} else {
 					newState.Status = TaskStatusReadyToCancel
 				}
@@ -1480,6 +1768,7 @@ func (s *storageYDB) markForCancellation(
 	state.GenerationID++
 	state.ModifiedAt = at
 	state.ChangedStateAt = at
+	state.CancelRequestedAt = at
 	state.ErrorMessage = "Cancelled by client"
 	state.ErrorCode = grpc_codes.Canceled
 
@@ -1660,6 +1949,11 @@ func (s *storageYDB) updateTaskTx(
 		return TaskState{}, errors.NewWrongGenerationError()
 	}
 
+	state.ReceivedAt = lastState.ReceivedAt
+	state.AvailableAt = lastState.AvailableAt
+	state.FirstRun = false
+	state.FirstRunStartedAt = lastState.FirstRunStartedAt
+	state.CancelRequestedAt = lastState.CancelRequestedAt
 	state.ChangedStateAt = lastState.ChangedStateAt
 	state.EndedAt = lastState.EndedAt
 
@@ -1697,6 +1991,12 @@ func (s *storageYDB) updateTaskTx(
 
 		if IsEnded(state.Status) {
 			state.EndedAt = now
+		}
+
+		if state.Status == TaskStatusReadyToCancel &&
+			state.CancelRequestedAt.IsZero() {
+
+			state.CancelRequestedAt = now
 		}
 
 		state.GenerationID++
@@ -2182,7 +2482,7 @@ func (s *storageYDB) resumeTask(
 
 	now := time.Now()
 
-	state.Status = TaskStatusReadyToRun
+	state.Status = readyToRunStatus(&state, now)
 	state.GenerationID++
 	state.ModifiedAt = now
 	state.ChangedStateAt = now

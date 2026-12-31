@@ -494,15 +494,15 @@ func initControlplane(
 			cellSelector,
 		),
 	)
-	facade.RegisterSnapshotService(
-		server,
+	snapshotService, err := snapshots.NewService(
 		taskScheduler,
-		snapshots.NewService(
-			taskScheduler,
-			config.GetSnapshotsConfig(),
-			config.GetExportConfig(),
-		),
+		config.GetSnapshotsConfig(),
+		config.GetExportConfig(),
 	)
+	if err != nil {
+		return nil, err
+	}
+	facade.RegisterSnapshotService(server, taskScheduler, snapshotService)
 	facade.RegisterPrivateService(
 		server,
 		taskScheduler,

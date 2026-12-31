@@ -143,6 +143,21 @@ func (s *compoundStorage) GetTaskByIdempotencyKey(
 	return state, err
 }
 
+func (s *compoundStorage) PromoteDelayedTasks(
+	ctx context.Context,
+	now time.Time,
+	limit uint64,
+) ([]TaskPromotion, error) {
+
+	var promotions []TaskPromotion
+	err := s.visit(ctx, func(storage Storage) error {
+		batch, err := storage.PromoteDelayedTasks(ctx, now, limit)
+		promotions = append(promotions, batch...)
+		return err
+	})
+	return promotions, err
+}
+
 func (s *compoundStorage) ListTasksReadyToRun(
 	ctx context.Context,
 	limit uint64,
@@ -266,6 +281,30 @@ func (s *compoundStorage) ListTasksWithStatus(
 	})
 
 	return tasks, err
+}
+
+func (s *compoundStorage) GetDelayedTaskStats(
+	ctx context.Context,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	var stats DelayedTaskStats
+	err := s.visit(ctx, func(storage Storage) error {
+		part, err := storage.GetDelayedTaskStats(ctx, now)
+		if err != nil {
+			return err
+		}
+
+		stats.Total += part.Total
+		stats.Due += part.Due
+		stats.TotalOverdueSeconds += part.TotalOverdueSeconds
+		stats.MaxOverdueSeconds = max(stats.MaxOverdueSeconds, part.MaxOverdueSeconds)
+		return nil
+	})
+	if err != nil {
+		return DelayedTaskStats{}, err
+	}
+	return stats, nil
 }
 
 func (s *compoundStorage) ListHangingTasks(

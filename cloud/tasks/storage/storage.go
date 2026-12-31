@@ -24,14 +24,15 @@ func (s *TaskStatus) UnmarshalYDB(res persistence.RawValue) error {
 
 // NOTE: These values are stored in DB, do not shuffle them around.
 const (
-	TaskStatusReadyToRun      TaskStatus = iota
-	TaskStatusWaitingToRun    TaskStatus = iota
-	TaskStatusRunning         TaskStatus = iota
-	TaskStatusFinished        TaskStatus = iota
-	TaskStatusReadyToCancel   TaskStatus = iota
-	TaskStatusWaitingToCancel TaskStatus = iota
-	TaskStatusCancelling      TaskStatus = iota
-	TaskStatusCancelled       TaskStatus = iota
+	TaskStatusReadyToRun        TaskStatus = iota
+	TaskStatusWaitingToRun      TaskStatus = iota
+	TaskStatusRunning           TaskStatus = iota
+	TaskStatusFinished          TaskStatus = iota
+	TaskStatusReadyToCancel     TaskStatus = iota
+	TaskStatusWaitingToCancel   TaskStatus = iota
+	TaskStatusCancelling        TaskStatus = iota
+	TaskStatusCancelled         TaskStatus = iota
+	TaskStatusReadyToRunDelayed TaskStatus = iota
 )
 
 func TaskStatusToString(status TaskStatus) string {
@@ -52,12 +53,14 @@ func TaskStatusToString(status TaskStatus) string {
 		return "cancelling"
 	case TaskStatusCancelled:
 		return "cancelled"
+	case TaskStatusReadyToRunDelayed:
+		return "ready_to_run_delayed"
 	}
 	return fmt.Sprintf("unknown_%v", status)
 }
 
 func HasResult(status TaskStatus) bool {
-	return status > TaskStatusRunning
+	return status > TaskStatusRunning && status < TaskStatusReadyToRunDelayed
 }
 
 func IsEnded(status TaskStatus) bool {
@@ -70,7 +73,7 @@ func IsCancellationRequested(status TaskStatus) bool {
 }
 
 func IsCancellingOrCancelled(status TaskStatus) bool {
-	return status >= TaskStatusReadyToCancel
+	return status >= TaskStatusReadyToCancel && status < TaskStatusReadyToRunDelayed
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -129,6 +132,10 @@ type TaskState struct {
 	Regular                   bool
 	Description               string
 	StorageFolder             string
+	ReceivedAt                time.Time
+	AvailableAt               time.Time
+	FirstRunStartedAt         time.Time
+	CancelRequestedAt         time.Time
 	CreatedAt                 time.Time
 	CreatedBy                 string
 	ModifiedAt                time.Time
@@ -166,6 +173,9 @@ type TaskState struct {
 	// This behaviour is useful for cleanup tasks
 	// (e.g., DeleteDisk, DeleteFilesystem)
 	NonCancellable bool
+
+	// Only set in the result of the first LockTaskToRun. Not persisted.
+	FirstRun bool
 
 	// Internal part of the state. Fully managed by DB and can't be overwritten
 	// by client.
@@ -207,6 +217,18 @@ type TaskInfo struct {
 	TaskType     string
 }
 
+type TaskPromotion struct {
+	TaskType string
+	Delay    time.Duration
+}
+
+type DelayedTaskStats struct {
+	Total               uint64
+	Due                 uint64
+	TotalOverdueSeconds float64
+	MaxOverdueSeconds   float64
+}
+
 type TaskSchedule struct {
 	ScheduleInterval time.Duration
 	MaxTasksInflight int
@@ -241,6 +263,14 @@ type Storage interface {
 		idempotencyKey string,
 		accountID string,
 	) (TaskState, error)
+
+	// Promote up to limit due tasks per storage folder. A later folder may
+	// fail after an earlier one committed, so always return committed results.
+	PromoteDelayedTasks(
+		ctx context.Context,
+		now time.Time,
+		limit uint64,
+	) ([]TaskPromotion, error)
 
 	// Used in task execution workflow.
 	ListTasksReadyToRun(
@@ -284,6 +314,8 @@ type Storage interface {
 		ctx context.Context,
 		status string,
 	) ([]TaskInfo, error)
+
+	GetDelayedTaskStats(ctx context.Context, now time.Time) (DelayedTaskStats, error)
 
 	// Used for SRE tools.
 	ListHangingTasks(ctx context.Context, limit uint64) ([]TaskInfo, error)

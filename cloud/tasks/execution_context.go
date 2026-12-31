@@ -154,9 +154,35 @@ func (c *executionContext) AddTaskDependency(
 	})
 }
 
+// Keep in sync with the age calculation in storageYDB.listHangingTasks.
+func hangingTaskAgeStart(state *storage.TaskState) time.Time {
+	if state.AvailableAt.IsZero() {
+		return state.CreatedAt
+	}
+
+	if state.FirstRunStartedAt.IsZero() && storage.IsCancellingOrCancelled(state.Status) {
+		if !state.CancelRequestedAt.IsZero() {
+			return state.CancelRequestedAt
+		}
+		if !state.ChangedStateAt.IsZero() {
+			return state.ChangedStateAt
+		}
+		return state.CreatedAt
+	}
+
+	if state.AvailableAt.After(state.CreatedAt) {
+		return state.AvailableAt
+	}
+	return state.CreatedAt
+}
+
 func (c *executionContext) IsHanging() bool {
 	c.taskStateMutex.Lock()
 	defer c.taskStateMutex.Unlock()
+
+	if c.taskState.Status == storage.TaskStatusReadyToRunDelayed {
+		return false
+	}
 
 	inflightTimeout := max(
 		c.taskState.EstimatedInflightDuration*time.Duration(c.missedEstimatesUntilTaskIsHanging),
@@ -168,7 +194,7 @@ func (c *executionContext) IsHanging() bool {
 		c.stallingHangingTaskTimeout,
 	)
 
-	return time.Since(c.taskState.CreatedAt) > c.hangingTaskTimeout ||
+	return time.Since(hangingTaskAgeStart(&c.taskState)) > c.hangingTaskTimeout ||
 		c.taskState.InflightDuration > inflightTimeout ||
 		c.taskState.StallingDuration > stallingTimeout
 }

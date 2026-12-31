@@ -13,6 +13,7 @@ SRCS(
     register.go
     schedule_backup_snapshot_tasks.go
     service.go
+    staggering.go
 )
 
 GO_TEST_SRCS(

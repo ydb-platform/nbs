@@ -53,6 +53,17 @@ func (s *StorageMock) GetTaskByIdempotencyKey(
 	return args.Get(0).(tasks_storage.TaskState), args.Error(1)
 }
 
+func (s *StorageMock) PromoteDelayedTasks(
+	ctx context.Context,
+	now time.Time,
+	limit uint64,
+) ([]tasks_storage.TaskPromotion, error) {
+
+	args := s.Called(ctx, now, limit)
+	res, _ := args.Get(0).([]tasks_storage.TaskPromotion)
+	return res, args.Error(1)
+}
+
 func (s *StorageMock) ListTasksReadyToRun(
 	ctx context.Context,
 	limit uint64,
@@ -126,6 +137,15 @@ func (s *StorageMock) ListTasksWithStatus(
 	args := s.Called(ctx, status)
 	res, _ := args.Get(0).([]tasks_storage.TaskInfo)
 	return res, args.Error(1)
+}
+
+func (s *StorageMock) GetDelayedTaskStats(
+	ctx context.Context,
+	now time.Time,
+) (tasks_storage.DelayedTaskStats, error) {
+
+	args := s.Called(ctx, now)
+	return args.Get(0).(tasks_storage.DelayedTaskStats), args.Error(1)
 }
 
 func (s *StorageMock) ListHangingTasks(

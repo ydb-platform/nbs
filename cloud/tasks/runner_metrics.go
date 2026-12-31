@@ -11,6 +11,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/metrics"
+	"github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -46,8 +47,17 @@ func printStackTraces() string {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+var taskDelayBuckets = metrics.NewDurationBuckets(
+	time.Millisecond, 10*time.Millisecond, 100*time.Millisecond,
+	time.Second, 2*time.Second, 5*time.Second, 10*time.Second, 15*time.Second,
+	30*time.Second, 60*time.Second, 90*time.Second, 120*time.Second,
+	150*time.Second, 180*time.Second, 210*time.Second, 240*time.Second,
+	270*time.Second, 300*time.Second, 600*time.Second,
+)
+
 type runnerMetrics interface {
 	OnExecutionStarted(execCtx ExecutionContext)
+	OnInitialRunStarted(state storage.TaskState, startedAt time.Time)
 	OnExecutionStopped()
 	OnExecutionError(err error)
 	OnExecutionErrorIgnoreSilence(err error)
@@ -120,6 +130,20 @@ func (m *runnerMetricsImpl) OnExecutionStarted(execCtx ExecutionContext) {
 	}
 
 	m.taskMetrics.inflightTasksGauge.Add(1)
+}
+
+func (m *runnerMetricsImpl) OnInitialRunStarted(
+	state storage.TaskState,
+	startedAt time.Time,
+) {
+
+	registry := m.registry.WithTags(map[string]string{"type": state.TaskType})
+	registry.DurationHistogram("initialRun/plannedDelay", taskDelayBuckets).
+		RecordDuration(state.AvailableAt.Sub(state.ReceivedAt))
+	registry.DurationHistogram("initialRun/queueDelay", taskDelayBuckets).
+		RecordDuration(startedAt.Sub(state.AvailableAt))
+	registry.DurationHistogram("initialRun/actualDelay", taskDelayBuckets).
+		RecordDuration(startedAt.Sub(state.ReceivedAt))
 }
 
 func (m *runnerMetricsImpl) OnExecutionStopped() {

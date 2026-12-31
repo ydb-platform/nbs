@@ -89,9 +89,8 @@ func TestStorageYDBCreateTask(t *testing.T) {
 	metricsRegistry := mocks.NewRegistryMock()
 
 	taskStallingTimeout := "1s"
-	storage, err := newStorage(t, ctx, db, &tasks_config.TasksConfig{
-		TaskStallingTimeout: &taskStallingTimeout,
-	}, metricsRegistry)
+	config := &tasks_config.TasksConfig{TaskStallingTimeout: &taskStallingTimeout}
+	storage, err := newStorage(t, ctx, db, config, metricsRegistry)
 	require.NoError(t, err)
 	taskState := TaskState{
 		IdempotencyKey: getIdempotencyKeyForTest(t),
@@ -115,6 +114,18 @@ func TestStorageYDBCreateTask(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, taskID)
 	metricsRegistry.AssertAllExpectations(t)
+
+	// Missing timestamps must round-trip like rows from before the migration.
+	requireStoredIDs(t, ctx, db, config, `
+		select id from tasks where received_at is null and available_at is null
+			and first_run_started_at is null and cancel_requested_at is null
+	`, taskID)
+	state, err := storage.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.Zero(t, state.ReceivedAt)
+	require.Zero(t, state.AvailableAt)
+	require.Zero(t, state.FirstRunStartedAt)
+	require.Zero(t, state.CancelRequestedAt)
 }
 
 func TestStorageYDBCreateTaskIgnoresID(t *testing.T) {
@@ -3024,6 +3035,8 @@ func TestStorageYDBLockTaskToRun(t *testing.T) {
 		GenerationID: 0,
 	}, createdAt.Add(taskDuration), "host", "runner_43")
 	require.NoError(t, err)
+	require.True(t, taskState.FirstRun)
+	require.True(t, taskState.FirstRunStartedAt.Equal(createdAt.Add(taskDuration)))
 	require.EqualValues(t, taskState.GenerationID, 1)
 	require.EqualValues(t, 0, taskState.StallingDuration)
 	metricsRegistry.AssertAllExpectations(t)
@@ -3919,24 +3932,28 @@ func TestStorageYDBLockInParallel(t *testing.T) {
 		map[string]string{"type": "task1"},
 	).On("Add", int64(1)).Maybe().Panic("shouldn't create new task in LockTaskToRun")
 
-	var successCounter uint64
+	var successCounter, firstRuns uint64
 	var wg sync.WaitGroup
 
 	for i := 0; i < 100; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := storage.LockTaskToRun(ctx, TaskInfo{
+			locked, err := storage.LockTaskToRun(ctx, TaskInfo{
 				ID:           taskID,
 				GenerationID: 0,
 			}, createdAt.Add(taskDuration), "host", "runner_43")
 			if err == nil {
 				atomic.AddUint64(&successCounter, 1)
+				if locked.FirstRun {
+					atomic.AddUint64(&firstRuns, 1)
+				}
 			}
 		}()
 	}
 	wg.Wait()
-	require.EqualValues(t, successCounter, 1)
+	require.EqualValues(t, 1, successCounter)
+	require.EqualValues(t, 1, firstRuns)
 	metricsRegistry.AssertAllExpectations(t)
 }
 

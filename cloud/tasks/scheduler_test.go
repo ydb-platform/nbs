@@ -16,6 +16,7 @@ import (
 
 	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	metrics_empty "github.com/ydb-platform/nbs/cloud/tasks/metrics/empty"
 	"github.com/ydb-platform/nbs/cloud/tasks/operation"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
@@ -181,6 +182,8 @@ func TestSchedulerScheduleTask(t *testing.T) {
 		ok = assert.Equal(t, grpc_codes.OK, state.ErrorCode) && ok
 		ok = assert.Equal(t, "", state.ErrorMessage) && ok
 		ok = assert.Equal(t, marshalledRequest, state.Request) && ok
+		ok = assert.Zero(t, state.ReceivedAt) && ok
+		ok = assert.Zero(t, state.AvailableAt) && ok
 		ok = assert.Equal(t, "", state.ZoneID) && ok
 		return ok
 	})).Return("taskID", nil)
@@ -194,6 +197,49 @@ func TestSchedulerScheduleTask(t *testing.T) {
 	mock.AssertExpectationsForObjects(t, task, storage)
 	assert.NoError(t, err)
 	assert.Equal(t, "taskID", taskID)
+}
+
+func TestSchedulerScheduleTaskAt(t *testing.T) {
+	ctx := headers.SetIncomingIdempotencyKey(newContext(), "key")
+	storage := mocks.NewStorageMock()
+	s := &scheduler{storage: storage}
+	request := &wrappers.UInt64Value{Value: 123}
+	data, err := proto.Marshal(request)
+	require.NoError(t, err)
+
+	// ReceivedAt keeps its sub-microsecond precision. Rounding NotBefore
+	// up to YDB's microsecond precision can cross a second boundary.
+	base := time.Now().Truncate(time.Second)
+	receivedAt := base.Add(time.Nanosecond)
+	deadline := base.Add(time.Hour)
+	for _, fraction := range []time.Duration{
+		0,
+		time.Nanosecond,
+		time.Microsecond - time.Nanosecond,
+		time.Microsecond,
+		time.Second - time.Nanosecond,
+	} {
+		timing := TaskScheduleTiming{
+			ReceivedAt: receivedAt,
+			NotBefore:  deadline.Add(fraction),
+		}
+		storage.On("CreateTask", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+			state := args.Get(1).(tasks_storage.TaskState)
+			require.Equal(t, "task", state.TaskType)
+			require.Equal(t, "key", state.IdempotencyKey)
+			require.Equal(t, data, state.Request)
+			require.Equal(t, tasks_storage.TaskStatusReadyToRun, state.Status)
+			require.Equal(t, receivedAt, state.ReceivedAt)
+			require.Zero(t, time.Duration(state.AvailableAt.Nanosecond())%time.Microsecond)
+			diff := state.AvailableAt.Sub(timing.NotBefore)
+			require.GreaterOrEqual(t, diff, time.Duration(0))
+			require.Less(t, diff, time.Microsecond)
+		}).Return("taskID", nil).Once()
+		id, err := s.ScheduleTaskAt(ctx, "task", "", timing, request)
+		require.NoError(t, err)
+		require.Equal(t, "taskID", id)
+	}
+	storage.AssertExpectations(t)
 }
 
 func TestSchedulerScheduleZonalTask(t *testing.T) {
@@ -231,6 +277,8 @@ func TestSchedulerScheduleZonalTask(t *testing.T) {
 		ok = assert.Equal(t, grpc_codes.OK, state.ErrorCode) && ok
 		ok = assert.Equal(t, "", state.ErrorMessage) && ok
 		ok = assert.Equal(t, marshalledRequest, state.Request) && ok
+		ok = assert.Zero(t, state.ReceivedAt) && ok
+		ok = assert.Zero(t, state.AvailableAt) && ok
 		ok = assert.Equal(t, "zone", state.ZoneID) && ok
 		return ok
 	})).Return("taskID", nil)
@@ -282,6 +330,8 @@ func TestSchedulerScheduleNonCancellableTask(t *testing.T) {
 		ok = assert.Equal(t, grpc_codes.OK, state.ErrorCode) && ok
 		ok = assert.Equal(t, "", state.ErrorMessage) && ok
 		ok = assert.Equal(t, marshalledRequest, state.Request) && ok
+		ok = assert.Zero(t, state.ReceivedAt) && ok
+		ok = assert.Zero(t, state.AvailableAt) && ok
 		ok = assert.Equal(t, "zone", state.ZoneID) && ok
 		ok = assert.True(t, state.NonCancellable) && ok
 		return ok
@@ -430,6 +480,14 @@ func TestSchedulerGetTaskMetadata(t *testing.T) {
 }
 
 func TestSchedulerGetOperationReadyToRun(t *testing.T) {
+	testSchedulerGetOperationReady(t, tasks_storage.TaskStatusReadyToRun)
+}
+
+func TestSchedulerGetOperationReadyToRunDelayed(t *testing.T) {
+	testSchedulerGetOperationReady(t, tasks_storage.TaskStatusReadyToRunDelayed)
+}
+
+func testSchedulerGetOperationReady(t *testing.T, status tasks_storage.TaskStatus) {
 	ctx, cancel := context.WithCancel(newContext())
 	defer cancel()
 
@@ -458,7 +516,7 @@ func TestSchedulerGetOperationReadyToRun(t *testing.T) {
 		ID:          taskID,
 		Description: "Some task",
 		CreatedBy:   "Some UID",
-		Status:      tasks_storage.TaskStatusReadyToRun,
+		Status:      status,
 	}, nil)
 	task.On("Load", []byte{1, 2, 3}, []byte(nil)).Return(nil)
 	task.On("GetMetadata", mock.Anything).Return(&empty.Empty{}, nil)

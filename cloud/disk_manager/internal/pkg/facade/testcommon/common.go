@@ -76,11 +76,8 @@ func IsNemesisEnabled() bool {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func newDefaultClientConfig() *client_config.Config {
-	endpoint := fmt.Sprintf(
-		"localhost:%v",
-		os.Getenv("DISK_MANAGER_RECIPE_DISK_MANAGER_PORT"),
-	)
+func newClientConfig(port string) *client_config.Config {
+	endpoint := "localhost:" + port
 	maxRetryAttempts := uint32(1000)
 	timeout := "1s"
 
@@ -267,6 +264,10 @@ func CancelOperation(
 }
 
 func NewClient(ctx context.Context) (sdk_client.Client, error) {
+	return NewClientWithPort(ctx, os.Getenv("DISK_MANAGER_RECIPE_DISK_MANAGER_PORT"))
+}
+
+func NewClientWithPort(ctx context.Context, port string) (sdk_client.Client, error) {
 	creds, err := credentials.NewClientTLSFromFile(
 		os.Getenv("DISK_MANAGER_RECIPE_ROOT_CERTS_FILE"),
 		"",
@@ -277,7 +278,7 @@ func NewClient(ctx context.Context) (sdk_client.Client, error) {
 
 	return sdk_client.NewClient(
 		ctx,
-		newDefaultClientConfig(),
+		newClientConfig(port),
 		grpc.WithTransportCredentials(creds),
 	)
 }
@@ -293,7 +294,7 @@ func NewPrivateClient(ctx context.Context) (internal_client.PrivateClient, error
 
 	return internal_client.NewPrivateClient(
 		ctx,
-		newDefaultClientConfig(),
+		newClientConfig(os.Getenv("DISK_MANAGER_RECIPE_DISK_MANAGER_PORT")),
 		grpc.WithTransportCredentials(creds),
 	)
 }

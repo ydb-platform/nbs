@@ -104,6 +104,24 @@ func (s *storageYDB) GetTaskByIdempotencyKey(
 	return task, err
 }
 
+func (s *storageYDB) PromoteDelayedTasks(
+	ctx context.Context,
+	now time.Time,
+	limit uint64,
+) ([]TaskPromotion, error) {
+
+	var promotions []TaskPromotion
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			promotions, err = s.promoteDelayedTasks(ctx, session, now, limit)
+			return err
+		},
+	)
+	return promotions, err
+}
+
 func (s *storageYDB) ListTasksReadyToRun(
 	ctx context.Context,
 	limit uint64,
@@ -278,6 +296,23 @@ func (s *storageYDB) ListTasksWithStatus(
 			status,
 		)
 	}
+}
+
+func (s *storageYDB) GetDelayedTaskStats(
+	ctx context.Context,
+	now time.Time,
+) (DelayedTaskStats, error) {
+
+	var stats DelayedTaskStats
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			stats, err = s.getDelayedTaskStats(ctx, session, now)
+			return err
+		},
+	)
+	return stats, err
 }
 
 func (s *storageYDB) ListHangingTasks(
