@@ -3559,7 +3559,6 @@ struct TTxIndexTablet
             , Limit(request.GetLimit())
             // one extra row is read to calculate the next cursor
             , RowsToPrecharge(Limit + 1)
-            , Refs(Limit)
         {}
 
         void Clear() override
