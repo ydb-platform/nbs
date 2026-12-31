@@ -305,8 +305,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        // Shard 1 is slow, so the sync which the first CreateSession starts
-        // is running until the test releases the request to shard 1.
+        // Shard 1 is slow: the sync which the first CreateSession starts
+        // waits for it up to SyncShardSessionsRequestTimeout (30 seconds).
         TSlowShard shard1(fsConfig.Shard1Id);
         TShardSessionRequests requests;
         env.GetRuntime().SetEventFilter(
@@ -331,6 +331,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
 
         // the sync is running, so the one for this session is postponed
         auto headers2 = service.InitSession(fsConfig.FsId, "client2");
+
+        // and it is still running a second later
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CompletedSyncs);
 
         // Shard 1 isn't slow anymore. The first sync completes, and the

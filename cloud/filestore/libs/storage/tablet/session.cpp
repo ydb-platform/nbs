@@ -4,6 +4,26 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// CreateSession can be synced lazily if it doesn't change the parameters of
+// the session:
+// * the latest seqno (MaxSeqNo);
+// * the latest seqno which writes (MaxRwSeqNo);
+// * the mode of a subsession.
+// A tablet decides by them how to modify the session later: e.g.
+// DestroySession of a subsession destroys the whole session if the subsession
+// has both the latest seqno and the latest one which writes
+// (TSubSessions::ReadyToDestroy).
+//
+// E.g. a VM is being migrated: the target connects to the session of the
+// source with a new seqno, and then it switches from read-only to read-write.
+// Both requests change the parameters, so they go to all the shards before
+// the client gets the response: otherwise a shard would destroy the session
+// with its handles when the source disconnects.
+//
+// A request which doesn't change the parameters, e.g. a client connects again
+// after a restart of vhost, changes none of such decisions. A shard which has
+// the session can ignore it, and a shard which doesn't have the session yet
+// gets it from the sync.
 bool TSession::CanBeSyncedLazily(
     const NProto::TCreateSessionInternalRequest& request) const
 {
