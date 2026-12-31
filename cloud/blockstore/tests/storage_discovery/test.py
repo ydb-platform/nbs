@@ -297,17 +297,15 @@ def test_storage_discovery(
         disk_agent_configurator.cms["DiskAgentConfig"] = generate_disk_agent_txt(
             agent_id=agent_id)
 
-    disk_agent = start_disk_agent(disk_agent_configurator)
-    disk_agent.wait_for_registration()
+    with start_disk_agent(disk_agent_configurator) as disk_agent:
+        disk_agent.wait_for_registration()
 
-    client = NbsClient(nbs.port)
+        client = NbsClient(nbs.port)
 
-    _check_disk_agent_config(
-        client.backup_disk_registry_state()["LocalDBBackup"]["Agents"][0],
-        agent_id,
-        data_path)
-
-    disk_agent.kill()
+        _check_disk_agent_config(
+            client.backup_disk_registry_state()["LocalDBBackup"]["Agents"][0],
+            agent_id,
+            data_path)
 
 
 @pytest.mark.parametrize("cmp", ['mismatch', 'ok'])
