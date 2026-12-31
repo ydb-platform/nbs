@@ -174,6 +174,12 @@ struct TRequest
 
     TPooledBuffer InBuffer{};
     TPooledBuffer OutBuffer{};
+    // Keep the memory of the buffers when the pools are rebuilt on reconnect
+    // or destroyed with the endpoint: the caller fills RequestBuffer after
+    // AllocateRequest() and a handler may read ResponseBuffer after
+    // HandleResponse(), both without any lock.
+    std::shared_ptr<void> RequestStorage;
+    std::shared_ptr<void> ResponseStorage;
 
     NVerbs::TMemoryWindowPtr InMemoryWindow = NVerbs::NullPtr;
     NVerbs::TMemoryWindowPtr OutMemoryWindow = NVerbs::NullPtr;
@@ -1112,10 +1118,12 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
 
             if (requestBytes) {
                 req->InBuffer = SendBuffers.AcquireBuffer(requestBytes);
+                req->RequestStorage = req->InBuffer.ShareStorage();
             }
 
             if (responseBytes) {
                 req->OutBuffer = RecvBuffers.AcquireBuffer(responseBytes);
+                req->ResponseStorage = req->OutBuffer.ShareStorage();
             }
         }
     } catch (...) {
