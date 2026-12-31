@@ -1,6 +1,8 @@
+import json
 import logging
 import pytest
 import os
+import select
 import signal
 import shutil
 import subprocess
@@ -272,54 +274,111 @@ def test_free_device_allocation(nbs_cli, nbd_netlink):
             )
 
 
-@contextmanager
-def run_load(filename, runtime, block_size, iodepth, rw, *, stop_file=None):
-    args = [
-        "fio",
-        "--name=fio",
-        "--thread=1",   # keep worker in the process we kill on failure
-        "--ioengine=libaio",
-        "--direct=1",
-        "--time_based=1",
-        "--rw=" + rw,
-        "--rwmixread=50",
-        "--filename=" + filename,
-        "--runtime=" + str(runtime),
-        "--blocksize=" + str(block_size),
-        "--iodepth=" + str(iodepth),
-    ]
-    if stop_file is not None:
-        args.extend([f"--trigger-file={stop_file}", f"--aux-path={stop_file.parent}"])
+def wait_for_fio(proc, status_file, file):
+    decoder = json.JSONDecoder()
 
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-        try:
-            yield
-            if stop_file is not None:
-                assert proc.poll() is None, f"fio exited before the operation finished: {proc.stdout.read()!r}"
-                stop_file.touch()
-            output, _ = proc.communicate(timeout=60)
-            assert proc.returncode == 0, output
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    def io_completed():
+        assert proc.poll() is None, f"fio exited before completing any requests: {proc.stdout.read()!r}"
+        reports = status_file.read_text().lstrip()
+        # fio appends each periodic status as a separate object
+        while reports:
+            try:
+                report, end = decoder.raw_decode(reports)
+            except json.JSONDecodeError:
+                break   # probably still be writing the last report
+            if any(
+                job[direction]["io_bytes"] > 0
+                for job in report["jobs"]
+                for direction in ("read", "write")
+            ):
+                return True
+            reports = reports[end:].lstrip()
+        return False
+
+    common.wait_for(
+        io_completed,
+        timeout=10,
+        sleep_time=0.1,
+        fail_message=f"fio did not complete any requests on {file}",
+    )
+
+
+def stop_fio(proc, stop_file, status_file):
+    assert proc.poll() is None, f"fio exited before operation completed: {proc.stdout.read()!r}"
+    stop_file.touch()
+    output, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 0, (output, status_file.read_text())
+
+
+@contextmanager
+def run_load(file, block_size, rw, iodepth=32):
+    with tempfile.TemporaryDirectory(prefix="fio-") as directory:
+        work_dir = Path(directory)
+        stop_file = work_dir / "stop"
+        status_file = work_dir / "status.json"
+        status_file.touch()
+        args = [
+            "fio",
+            "--name=fio",
+            "--thread=1",   # keep worker in the process we kill on failure
+            "--ioengine=libaio",
+            "--direct=1",
+            "--time_based=1",
+            "--rw=" + rw,
+            "--rwmixread=50",
+            "--filename=" + file,
+            "--runtime=300",
+            "--blocksize=" + str(block_size),
+            "--iodepth=" + str(iodepth),
+            "--output-format=json",
+            "--status-interval=1",
+            f"--output={status_file}",
+            f"--trigger-file={stop_file}",
+            f"--aux-path={work_dir}",
+        ]
+
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            try:
+                wait_for_fio(proc, status_file, file)
+                yield
+                stop_fio(proc, stop_file, status_file)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def wait_for_nbd_reconnect(kernel_log_fd, device, timeout=60):
+    message = f"{Path(device).name}: reconnected socket"
+    expected = message.encode()
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        readable, _, _ = select.select([kernel_log_fd], [], [], remaining)
+        if readable and expected in os.read(kernel_log_fd, 8192):
+            return
+    raise AssertionError(f"Timed out waiting for {device} reconnect")
 
 
 def force_nbd_reconnect_under_load(
         env,
-        filename,
-        runtime,
+        device,
         downtime,
         block_size=4096,
-        iodepth=1024,
         rw="randrw",
+        watch_device=None,
 ):
-    with run_load(filename, runtime, block_size, iodepth, rw):
-        pid = env.nbs.pid
-        os.kill(pid, signal.SIGSTOP)
+    with run_load(device, block_size, rw):
+        kernel_log_fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
         try:
-            time.sleep(downtime)
+            os.lseek(kernel_log_fd, 0, os.SEEK_END)
+            pid = env.nbs.pid
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                time.sleep(downtime)
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            wait_for_nbd_reconnect(kernel_log_fd, watch_device or device)
         finally:
-            os.kill(pid, signal.SIGCONT)
+            os.close(kernel_log_fd)
 
 
 @pytest.mark.nbs_config(nbd_request_timeout=2)
@@ -330,9 +389,7 @@ def test_nbd_reconnect(env, nbs_cli, nbd_request_timeout):
     nbd_device = "/dev/nbd0"
     socket = "/tmp/nbd.sock"
     request_timeout = nbd_request_timeout
-    runtime = request_timeout * 2
     nbs_downtime = request_timeout + 2
-    iodepth = 1024
     reconnects = 3
     nbs_runtime_between_reconnects = request_timeout
 
@@ -366,10 +423,9 @@ def test_nbd_reconnect(env, nbs_cli, nbd_request_timeout):
             force_nbd_reconnect_under_load(
                 env,
                 nbd_device,
-                runtime,
                 nbs_downtime,
                 block_size,
-                iodepth)
+            )
 
             time.sleep(nbs_runtime_between_reconnects)
 
@@ -412,9 +468,9 @@ def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout, mapped, s
     blocks_count = 1024
     new_blocks_count = blocks_count * 2
     new_size = new_blocks_count * block_size
-    device = "/dev/dm-nbd0" if mapped else "/dev/nbd0"
+    backing_device = "/dev/nbd0"
+    device = "/dev/dm-nbd0" if mapped else backing_device
     socket = str(sockets_dir / "nbd.sock")
-    runtime = nbd_request_timeout * 2
     pattern = b"x"
 
     def start_endpoint():
@@ -454,7 +510,7 @@ def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout, mapped, s
         start_endpoint()
 
         # only mapped devices support online resize
-        with run_load(device, 2 * command_timeout, block_size, 16, "read", stop_file=sockets_dir / "stop-fio"):
+        with run_load(device, block_size, "rw"):
             result = nbs_cli(
                 "resizevolume", "--disk-id", disk_id, "--blocks-count", str(new_blocks_count), timeout=command_timeout,
             )
@@ -473,7 +529,13 @@ def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout, mapped, s
 
         if nbd_netlink:
             # verify capacity and io after reconnect
-            force_nbd_reconnect_under_load(env, device, runtime, nbd_request_timeout + 2, iodepth=16, rw="read")
+            force_nbd_reconnect_under_load(
+                env,
+                device,
+                nbd_request_timeout + 2,
+                rw="read",
+                watch_device=backing_device if mapped else None,
+            )
             check_device(expected_size)
 
             # verify capacity and io after nbs restart
