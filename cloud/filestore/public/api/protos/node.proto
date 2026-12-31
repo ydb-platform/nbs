@@ -262,6 +262,10 @@ message TUnlinkNodeResponse
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
 
+    // Size of the node if the request removed the node itself and not only the
+    // reference to it. Used by the tablets for performance diagnostics.
+    uint64 RemovedNodeSize = 2;
+
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }
