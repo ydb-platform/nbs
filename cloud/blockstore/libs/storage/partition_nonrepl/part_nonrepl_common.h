@@ -15,6 +15,9 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Tells whether a request failed because of a device (i.e. hardware) failure.
+bool IsIOError(const NProto::TError& error);
+
 void ProcessError(
     const NActors::TActorSystem& system,
     const TNonreplicatedPartitionConfig& config,

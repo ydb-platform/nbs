@@ -1365,7 +1365,7 @@ Y_UNIT_TEST_SUITE(TNonreplicatedPartitionTest)
 
         TPartitionClient client(runtime, env.ActorId);
 
-        for (int ec: {EIO, EREMOTEIO}) {
+        for (int ec: {EIO, EREMOTEIO, ENODATA}) {
             runtime.SetEventFilter(
                 [&](auto&, TAutoPtr<IEventHandle>& event)
                 {

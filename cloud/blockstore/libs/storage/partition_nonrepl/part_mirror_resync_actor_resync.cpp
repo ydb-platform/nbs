@@ -1,6 +1,7 @@
 #include "part_mirror_resync_actor.h"
 
 #include "part_mirror_resync_util.h"
+#include "part_nonrepl_common.h"
 #include "resync_range.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
@@ -239,7 +240,13 @@ void TMirrorPartitionResyncActor::HandleRangeResynced(
             LogTitle.GetWithTime().c_str(),
             FormatError(msg->GetError()).c_str());
 
-        if (GetErrorKind(msg->GetError()) == EErrorKind::ErrorRetriable) {
+        // A device failure is not a resync failure: Disk Registry replaces the
+        // broken device and the partition is restarted with the new device
+        // excluded from resync. There is nothing to report, so we simply keep
+        // retrying the range until that happens.
+        if (GetErrorKind(msg->GetError()) == EErrorKind::ErrorRetriable ||
+            IsIOError(msg->GetError()))
+        {
             // Reschedule range
             State.AddPendingResyncRange(rangeId.first);
             ScheduleRetryResyncNextRange(ctx);
