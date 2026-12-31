@@ -20,45 +20,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <typename TMethod>
-bool ConvertToRemoteRequestAndForward(
-    const TActorContext& ctx,
-    const typename TMethod::TRequest::TPtr& ev,
-    const TVolumeInfo& volume)
-{
-    if (volume.VolumeClientActor) {
-        ForwardRequestWithNondeliveryTracking(ctx, volume.VolumeClientActor, *ev);
-        return true;
-    }
-    return false;
-}
-
-template <>
-bool ConvertToRemoteRequestAndForward<TEvService::TReadBlocksLocalMethod>(
-    const TActorContext& ctx,
-    const TEvService::TEvReadBlocksLocalRequest::TPtr& ev,
-    const TVolumeInfo& volume)
-{
-    NCloud::Register(ctx, CreateReadBlocksRemoteActor(
-        ev,
-        volume.VolumeInfo->GetBlockSize(),
-        volume.VolumeClientActor));
-    return true;
-}
-
-template <>
-bool ConvertToRemoteRequestAndForward<TEvService::TWriteBlocksLocalMethod>(
-    const TActorContext& ctx,
-    const TEvService::TEvWriteBlocksLocalRequest::TPtr& ev,
-    const TVolumeInfo& volume)
-{
-    NCloud::Register(ctx, CreateWriteBlocksRemoteActor(
-        ev,
-        volume.VolumeInfo->GetBlockSize(),
-        volume.VolumeClientActor));
-    return true;
-}
-
 NProto::TError ValidateUpdateLinkOnFollowerRequest(
     const NProto::TUpdateLinkOnFollowerRequest& record,
     const TString& localCellId)
@@ -104,7 +65,7 @@ void TServiceActor::ForwardRequest(
     const TActorContext& ctx,
     const typename TMethod::TRequest::TPtr& ev)
 {
-    const auto* msg = ev->Get();
+    auto* msg = ev->Get();
 
     LWTRACK(
         RequestReceived_Service,
@@ -255,15 +216,24 @@ void TServiceActor::ForwardRequest(
         return;
     }
 
-    bool convertedToRemote = ConvertToRemoteRequestAndForward<TMethod>(
-        ctx,
-        ev,
-        *volume);
-    if (convertedToRemote) {
+    if constexpr (IsLocalMethod<TMethod>) {
+        if (!volume->VolumeClientActor) {
+            // A local request carries a process-local SgList. It cannot be
+            // forwarded through VolumeProxy without checking the pipe first.
+            replyError(ctx, ev, E_REJECTED, "Volume client is not available");
+            return;
+        }
+        msg->Record.SetBlockSize(volume->VolumeInfo->GetBlockSize());
+    }
+
+    if (volume->VolumeClientActor) {
+        ForwardRequestWithNondeliveryTracking(
+            ctx,
+            volume->VolumeClientActor,
+            *ev);
         return;
     }
 
-    // forward request through tablet pipe
     ctx.Send(ev->Forward(MakeVolumeProxyServiceId()));
 }
 

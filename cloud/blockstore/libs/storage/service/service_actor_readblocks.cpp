@@ -3,9 +3,7 @@
 #include <cloud/blockstore/libs/common/block_range.h>
 #include <cloud/blockstore/libs/common/iovector.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
-#include <cloud/blockstore/libs/storage/api/undelivered.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
-#include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/core/block_handler.h>
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
@@ -27,17 +25,14 @@ class TReadBlocksRemoteRequestActor final
 {
 private:
     const TEvService::TEvReadBlocksLocalRequest::TPtr Request;
-    const ui64 BlockSize;
-    const TActorId VolumeClient;
+    const TVolumePipeRequest PipeRequest;
 
 public:
     TReadBlocksRemoteRequestActor(
             TEvService::TEvReadBlocksLocalRequest::TPtr request,
-            ui64 blockSize,
-            TActorId volumeClient)
+            TVolumePipeRequest pipeRequest)
         : Request(request)
-        , BlockSize(blockSize)
-        , VolumeClient(volumeClient)
+        , PipeRequest(pipeRequest)
     {}
 
     void Bootstrap(const TActorContext& ctx)
@@ -60,18 +55,7 @@ private:
             clientId.Quote().data(),
             diskId.Quote().data());
 
-        auto undeliveredActor = SelfId();
-
-        auto event = std::make_unique<IEventHandle>(
-            VolumeClient,
-            SelfId(),
-            request.release(),
-            Request->Flags | IEventHandle::FlagForwardOnNondelivery,  // flags
-            Request->Cookie,  // cookie
-            &undeliveredActor    // forwardOnNondelivery
-        );
-
-        ctx.Send(event.release());
+        PipeRequest.Send(ctx, std::move(request));
     }
 
     std::unique_ptr<TEvService::TEvReadBlocksRequest> CreateRemoteRequest()
@@ -92,8 +76,6 @@ private:
         switch (ev->GetTypeRewrite()) {
             HFunc(TEvService::TEvReadBlocksResponse, HandleReadBlocksResponse);
 
-            HFunc(TEvService::TEvReadBlocksRequest, HandleUndelivery);
-
             default:
                 HandleUnexpectedEvent(
                     ev,
@@ -103,37 +85,27 @@ private:
         }
     }
 
-    void HandleUndelivery(
-        const TEvService::TEvReadBlocksRequest::TPtr&,
-        const TActorContext& ctx)
-    {
-        auto response = std::make_unique<TEvService::TEvReadBlocksLocalResponse>(
-            MakeTabletIsDeadError(E_REJECTED, __LOCATION__));
-
-        NCloud::Reply(ctx, *Request, std::move(response));
-        Die(ctx);
-    }
-
     void HandleReadBlocksResponse(
         const TEvService::TEvReadBlocksResponse::TPtr& ev,
         const TActorContext& ctx)
     {
         auto* msg = ev->Get();
 
-        auto error = msg->GetError();
-
-        if (SUCCEEDED(error.GetCode())) {
-            auto sgListOrError = GetSgList(msg->Record, BlockSize);
+        if (SUCCEEDED(msg->GetStatus())) {
+            const auto blockSize = Request->Get()->Record.GetBlockSize();
+            auto sgListOrError = GetSgList(msg->Record, blockSize);
 
             if (HasError(sgListOrError)) {
-                error = sgListOrError.GetError();
+                *msg->Record.MutableError() = sgListOrError.GetError();
             } else if (auto guard = Request->Get()->Record.Sglist.Acquire()) {
                 const auto& src = sgListOrError.GetResult();
                 size_t bytesCopied = SgListCopy(src, guard.Get());
-                Y_ABORT_UNLESS(bytesCopied == Request->Get()->Record.GetBlocksCount() * BlockSize);
+                Y_ABORT_UNLESS(
+                    bytesCopied ==
+                    Request->Get()->Record.GetBlocksCount() * blockSize);
             } else {
-                error.SetCode(E_REJECTED);
-                error.SetMessage("failed to fill output buffer");
+                *msg->Record.MutableError() =
+                    MakeError(E_REJECTED, "failed to fill output buffer");
             }
         }
 
@@ -156,13 +128,11 @@ private:
 
 IActorPtr CreateReadBlocksRemoteActor(
     TEvService::TEvReadBlocksLocalRequest::TPtr request,
-    ui64 blockSize,
-    TActorId volumeClient)
+    TVolumePipeRequest pipeRequest)
 {
     return std::make_unique<TReadBlocksRemoteRequestActor>(
         std::move(request),
-        blockSize,
-        volumeClient);
+        pipeRequest);
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
