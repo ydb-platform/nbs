@@ -129,6 +129,8 @@ func getGrpcErrorCode(err error) codes.Code {
 			return codes.DeadlineExceeded
 		case nbsclient.E_REJECTED, nfsclient.E_REJECTED:
 			return codes.Unavailable
+		case nbsclient.E_PRECONDITION_FAILED:
+			return codes.FailedPrecondition
 		}
 	}
 

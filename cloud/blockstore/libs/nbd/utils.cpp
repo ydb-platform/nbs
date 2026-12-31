@@ -1,7 +1,14 @@
 #include "utils.h"
 
+#include <util/stream/file.h>
 #include <util/stream/str.h>
+#include <util/string/builder.h>
+#include <util/system/error.h>
 
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
+#include <cerrno>
 #include <filesystem>
 
 namespace NCloud::NBlockStore::NBD {
@@ -65,6 +72,37 @@ TString FindFreeNbdDevice(const TString& sysBlockDir)
     }
 
     return "";
+}
+
+// get device size using sysfs, so we won't hang on a frozen queue. treat
+// missing path as retriable during device startup
+TResultOrError<ui64> GetDeviceSize(const TString& devicePath)
+{
+    struct stat st = {};
+    if (stat(devicePath.c_str(), &st) < 0) {
+        const auto error = LastSystemError();
+        return MakeError(
+            error == ENOENT ? E_REJECTED : MAKE_SYSTEM_ERROR(error),
+            TStringBuilder() << "Cannot stat NBD device " << devicePath);
+    }
+    if (!S_ISBLK(st.st_mode)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "Not a block device: " << devicePath);
+    }
+    const TString size = TStringBuilder()
+                         << "/sys/dev/block/" << major(st.st_rdev) << ':'
+                         << minor(st.st_rdev) << "/size";
+    auto result = SafeExecute<TResultOrError<ui64>>([&] {
+        TFileInput input(size);
+        ui64 sectors = 0;
+        input >> sectors;
+        return sectors * SECTOR_SIZE;
+    });
+    if (result.GetError().GetCode() == MAKE_SYSTEM_ERROR(ENOENT)) {
+        return MakeError(E_REJECTED, result.GetError().GetMessage());
+    }
+    return result;
 }
 
 }   // namespace NCloud::NBlockStore::NBD

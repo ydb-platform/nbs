@@ -370,11 +370,17 @@ def cleanup_after_test(
     env.tear_down()
 
 
-def init(vm_mode: bool = False, retry_timeout_ms: int | None = None, external_fs_configs=[]):
+def init(
+        vm_mode: bool = False,
+        retry_timeout_ms: int | None = None,
+        external_fs_configs=[],
+        mapped_nbd: bool = True,
+):
     server_config_patch = TServerConfig()
-    server_config_patch.NbdEnabled = True
-    server_config_patch.NbdNetlink = True
-    server_config_patch.AutomaticNbdDeviceManagement = True
+    server_config_patch.NbdEnabled = (not vm_mode)
+    server_config_patch.NbdNetlink = (not vm_mode)
+    server_config_patch.AutomaticNbdDeviceManagement = (not vm_mode)
+    server_config_patch.NbdDeviceMapperEnabled = mapped_nbd and (not vm_mode)
     endpoints_dir = Path(common.output_path()) / f"endpoints-{hash(common.context.test_name)}"
     endpoints_dir.mkdir(exist_ok=True)
     server_config_patch.EndpointStorageType = EEndpointStorageType.ENDPOINT_STORAGE_FILE
@@ -392,7 +398,10 @@ def init(vm_mode: bool = False, retry_timeout_ms: int | None = None, external_fs
     server.ServerConfig.ThreadsCount = thread_count()
     server.ServerConfig.StrictContractValidation = True
     server.KikimrServiceConfig.CopyFrom(TKikimrServiceConfig())
-    subprocess.check_call(["modprobe", "nbd"], timeout=20)
+    if server_config_patch.NbdEnabled:
+        subprocess.check_call(["modprobe", "nbd"], timeout=20)
+    if server_config_patch.NbdDeviceMapperEnabled:
+        subprocess.check_call(["modprobe", "dm_mod"], timeout=20)
     env = CsiLoadTest(
         sockets_dir=str(sockets_dir),
         grpc_unix_socket_path=server_config_patch.UnixSocketPath,

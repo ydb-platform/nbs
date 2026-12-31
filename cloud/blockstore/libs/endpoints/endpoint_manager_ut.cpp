@@ -185,6 +185,11 @@ struct TDelayedResizeDevice final: public NBD::IDevice
         return MakeFuture(NProto::TError());
     }
 
+    bool SupportsOnlineResize() const override
+    {
+        return true;
+    }
+
     TFuture<NProto::TError> Resize(ui64) override
     {
         ResizeStarted.SetValue();

@@ -32,6 +32,12 @@ struct IDevice
     // stopped for technical reasons like service restart
     virtual NThreading::TFuture<NProto::TError> Stop(bool deleteDevice) = 0;
 
+    // return true if device can be safely resized during active io
+    virtual bool SupportsOnlineResize() const
+    {
+        return false;
+    }
+
     virtual NThreading::TFuture<NProto::TError> Resize(
         ui64 deviceSizeInBytes) = 0;
 

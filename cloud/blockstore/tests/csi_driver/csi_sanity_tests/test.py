@@ -14,7 +14,7 @@ import cloud.blockstore.tests.csi_driver.lib.csi_runner as csi
                           ("/var/lib/kubelet/pods/123/volumes/kubernetes.io~csi/456/mount", "mount", True,
                            ["should work if node-expand is called after node-publish"])])
 def test_csi_sanity_nbs_backend(mount_path, volume_access_type, vm_mode, skip_tests):
-    env, run = csi.init(vm_mode)
+    env, run = csi.init(vm_mode=vm_mode)
     backend = "nbs"
 
     try:

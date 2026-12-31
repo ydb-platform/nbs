@@ -412,6 +412,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             TFixture f;
             f.Nbd->StartResult = MakeFuture(MakeError(nbdStatus));
             auto device = f.Create(true);
+            UNIT_ASSERT(device->SupportsOnlineResize());
             UNIT_ASSERT_VALUES_EQUAL(nbdStatus, GetCode(device->Start()));
             UNIT_ASSERT_VALUES_EQUAL("/dev/dm-nbd7", device->GetPath());
             UNIT_ASSERT_VALUES_EQUAL(

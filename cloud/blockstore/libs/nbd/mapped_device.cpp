@@ -126,6 +126,11 @@ public:
             });
     }
 
+    bool SupportsOnlineResize() const override
+    {
+        return true;
+    }
+
     TFuture<NProto::TError> Resize(ui64 bytes) override
     {
         return Execute(

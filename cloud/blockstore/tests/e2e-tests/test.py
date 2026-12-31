@@ -1,6 +1,8 @@
+import json
 import logging
 import pytest
 import os
+import select
 import signal
 import shutil
 import subprocess
@@ -180,6 +182,7 @@ def create_client_runner(env):
             capture_output=True,
             input=script_input,
             text=True,
+            timeout=kwargs.get("timeout"),
         )
 
         logging.info("Stdout: %s", result.stdout)
@@ -271,37 +274,111 @@ def test_free_device_allocation(nbs_cli, nbd_netlink):
             )
 
 
-def force_nbd_reconnect(
-        env,
-        filename,
-        runtime,
-        downtime,
-        block_size=4096,
-        iodepth=1024,
-):
-    proc = subprocess.Popen(
-        [
+def wait_for_fio(proc, status_file, file):
+    decoder = json.JSONDecoder()
+
+    def io_completed():
+        assert proc.poll() is None, f"fio exited before completing any requests: {proc.stdout.read()!r}"
+        reports = status_file.read_text().lstrip()
+        # fio appends each periodic status as a separate object
+        while reports:
+            try:
+                report, end = decoder.raw_decode(reports)
+            except json.JSONDecodeError:
+                break   # probably still be writing the last report
+            if any(
+                job[direction]["io_bytes"] > 0
+                for job in report["jobs"]
+                for direction in ("read", "write")
+            ):
+                return True
+            reports = reports[end:].lstrip()
+        return False
+
+    common.wait_for(
+        io_completed,
+        timeout=10,
+        sleep_time=0.1,
+        fail_message=f"fio did not complete any requests on {file}",
+    )
+
+
+def stop_fio(proc, stop_file, status_file):
+    assert proc.poll() is None, f"fio exited before operation completed: {proc.stdout.read()!r}"
+    stop_file.touch()
+    output, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 0, (output, status_file.read_text())
+
+
+@contextmanager
+def run_load(file, block_size, rw, iodepth=32):
+    with tempfile.TemporaryDirectory(prefix="fio-") as directory:
+        work_dir = Path(directory)
+        stop_file = work_dir / "stop"
+        status_file = work_dir / "status.json"
+        status_file.touch()
+        args = [
             "fio",
             "--name=fio",
+            "--thread=1",   # keep worker in the process we kill on failure
             "--ioengine=libaio",
             "--direct=1",
             "--time_based=1",
-            "--rw=randrw",
+            "--rw=" + rw,
             "--rwmixread=50",
-            "--filename=" + filename,
-            "--runtime=" + str(runtime),
+            "--filename=" + file,
+            "--runtime=300",
             "--blocksize=" + str(block_size),
             "--iodepth=" + str(iodepth),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT)
+            "--output-format=json",
+            "--status-interval=1",
+            f"--output={status_file}",
+            f"--trigger-file={stop_file}",
+            f"--aux-path={work_dir}",
+        ]
 
-    os.kill(env.nbs.pid, signal.SIGSTOP)
-    time.sleep(downtime)
-    os.kill(env.nbs.pid, signal.SIGCONT)
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            try:
+                wait_for_fio(proc, status_file, file)
+                yield
+                stop_fio(proc, stop_file, status_file)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
 
-    proc.communicate(timeout=60)
-    assert proc.returncode == 0
+
+def wait_for_nbd_reconnect(kernel_log_fd, device, timeout=60):
+    message = f"{Path(device).name}: reconnected socket"
+    expected = message.encode()
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        readable, _, _ = select.select([kernel_log_fd], [], [], remaining)
+        if readable and expected in os.read(kernel_log_fd, 8192):
+            return
+    raise AssertionError(f"Timed out waiting for {device} reconnect")
+
+
+def force_nbd_reconnect_under_load(
+        env,
+        device,
+        downtime,
+        block_size=4096,
+        rw="randrw",
+        watch_device=None,
+):
+    with run_load(device, block_size, rw):
+        kernel_log_fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            os.lseek(kernel_log_fd, 0, os.SEEK_END)
+            pid = env.nbs.pid
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                time.sleep(downtime)
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            wait_for_nbd_reconnect(kernel_log_fd, watch_device or device)
+        finally:
+            os.close(kernel_log_fd)
 
 
 @pytest.mark.nbs_config(nbd_request_timeout=2)
@@ -312,9 +389,7 @@ def test_nbd_reconnect(env, nbs_cli, nbd_request_timeout):
     nbd_device = "/dev/nbd0"
     socket = "/tmp/nbd.sock"
     request_timeout = nbd_request_timeout
-    runtime = request_timeout * 2
     nbs_downtime = request_timeout + 2
-    iodepth = 1024
     reconnects = 3
     nbs_runtime_between_reconnects = request_timeout
 
@@ -345,13 +420,12 @@ def test_nbd_reconnect(env, nbs_cli, nbd_request_timeout):
         assert result.returncode == 0
 
         for i in range(0, reconnects):
-            force_nbd_reconnect(
+            force_nbd_reconnect_under_load(
                 env,
                 nbd_device,
-                runtime,
                 nbs_downtime,
                 block_size,
-                iodepth)
+            )
 
             time.sleep(nbs_runtime_between_reconnects)
 
@@ -374,144 +448,111 @@ def test_nbd_reconnect(env, nbs_cli, nbd_request_timeout):
         )
 
 
-@pytest.mark.parametrize("nbd_netlink", [True, False], ids=["netlink", "ioctl"])
-@pytest.mark.nbs_config(
-    nbd_request_timeout=2,
-    max_zero_blocks_sub_request_size=512 * 1024 * 1024,
+# mapper can race with ioctl capacity change, skip this combination for now
+@pytest.mark.parametrize(
+    "nbd_netlink, mapped",
+    [
+        pytest.param(True, True, id="netlink-mapped"),
+        pytest.param(True, False, id="netlink-raw"),
+        pytest.param(False, False, id="ioctl-raw"),
+    ],
 )
-def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout):
-    volume_name = "example-disk"
+@pytest.mark.nbs_config(nbd_request_timeout=2)
+def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout, mapped, sockets_dir):
+    command_timeout = 60
+    if mapped:
+        subprocess.run(["modprobe", "dm_mod"], check=True, timeout=command_timeout)
+
+    disk_id = "resize-disk"
     block_size = 4096
-    blocks_count = 1310720
-    volume_size = blocks_count * block_size
-    nbd_device = "/dev/nbd0"
-    socket_path = "/tmp/nbd.sock"
-    iodepth = 1024
-    request_timeout = nbd_request_timeout
-    runtime = request_timeout * 2
-    nbs_downtime = request_timeout + 2
-    mount_dir = None
+    blocks_count = 1024
+    new_blocks_count = blocks_count * 2
+    new_size = new_blocks_count * block_size
+    backing_device = "/dev/nbd0"
+    device = "/dev/dm-nbd0" if mapped else backing_device
+    socket = str(sockets_dir / "nbd.sock")
+    pattern = b"x"
+
+    def start_endpoint():
+        result = nbs_cli(
+            "startendpoint", "--disk-id", disk_id, "--socket", socket,
+            "--ipc-type", "nbd", "--persistent", "--nbd-device", device,
+            timeout=command_timeout,
+        )
+        assert result.returncode == 0, result.stdout or result.stderr
+
+    def stop_endpoint():
+        result = nbs_cli("stopendpoint", "--socket", socket, timeout=command_timeout)
+        assert result.returncode == 0, result.stdout or result.stderr
+
+    def fill_device(size):
+        subprocess.run(
+            ["dd", f"of={device}", "bs=1M", "iflag=fullblock", "oflag=direct", "status=none"],
+            input=pattern * size,
+            check=True, timeout=command_timeout,
+        )
+
+    def check_device(expected_size):
+        size = subprocess.check_output(["blockdev", "--getsize64", device], timeout=command_timeout)
+        assert int(size) == expected_size
+        actual = subprocess.check_output(
+            ["dd", f"if={device}", "bs=1M", "iflag=direct", "status=none"],
+            timeout=command_timeout,
+        )
+        assert actual == pattern * expected_size
 
     try:
         result = nbs_cli(
-            "createvolume",
-            "--disk-id",
-            volume_name,
-            "--blocks-count",
-            str(blocks_count),
-            "--block-size",
-            str(block_size),
+            "createvolume", "--disk-id", disk_id, "--blocks-count", str(blocks_count),
+            "--block-size", str(block_size), timeout=command_timeout,
         )
-        assert result.returncode == 0
+        assert result.returncode == 0, result.stdout or result.stderr
+        start_endpoint()
 
-        result = nbs_cli(
-            "startendpoint",
-            "--disk-id",
-            volume_name,
-            "--socket",
-            socket_path,
-            "--ipc-type",
-            "nbd",
-            "--persistent",
-            "--nbd-device",
-            nbd_device,
-        )
-        assert result.returncode == 0
+        # only mapped devices support online resize
+        with run_load(device, block_size, "rw"):
+            result = nbs_cli(
+                "resizevolume", "--disk-id", disk_id, "--blocks-count", str(new_blocks_count), timeout=command_timeout,
+            )
+            assert result.returncode == 0, result.stdout or result.stderr
+            result = nbs_cli("refreshendpoint", "--socket", socket, timeout=command_timeout)
+            if mapped:
+                assert result.returncode == 0, result.stdout or result.stderr
+            else:
+                assert result.returncode != 0
+                assert "E_PRECONDITION_FAILED" in result.stdout
 
-        result = common.execute(
-            ["blockdev", "--getsize64", nbd_device],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
+        # verify capacity and io after resize
+        expected_size = new_size if mapped else blocks_count * block_size
+        fill_device(expected_size)
+        check_device(expected_size)
 
-        assert result.returncode == 0
-        disk_size = int(result.stdout)
-        assert volume_size == disk_size
-
-        result = common.execute(
-            ["mkfs", "-t", "ext4", nbd_device],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
-        assert result.returncode == 0
-
-        mount_dir = Path("/tmp/mount")
-        mount_dir.mkdir(parents=True, exist_ok=True)
-        result = common.execute(
-            ["mount", nbd_device, str(mount_dir)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
-        assert result.returncode == 0
-
-        new_volume_size = 2 * volume_size
-        result = nbs_cli(
-            "resizevolume",
-            "--disk-id",
-            volume_name,
-            "--blocks-count",
-            str(new_volume_size // block_size)
-        )
-        assert result.returncode == 0
-
-        result = nbs_cli(
-            "refreshendpoint",
-            "--socket",
-            socket_path
-        )
-        assert result.returncode == 0
-
-        result = common.execute(
-            ["blockdev", "--getsize64", nbd_device],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
-
-        assert result.returncode == 0
-        disk_size = int(result.stdout)
-        assert new_volume_size == disk_size
-
-        # check if reconnected device didn't shrink back
         if nbd_netlink:
-            force_nbd_reconnect(
+            # verify capacity and io after reconnect
+            force_nbd_reconnect_under_load(
                 env,
-                nbd_device,
-                runtime,
-                nbs_downtime,
-                block_size,
-                iodepth)
+                device,
+                nbd_request_timeout + 2,
+                rw="read",
+                watch_device=backing_device if mapped else None,
+            )
+            check_device(expected_size)
 
-            fd = os.open(nbd_device, os.O_RDWR | os.O_SYNC)
-            try:
-                os.lseek(fd, volume_size, os.SEEK_SET)
-                os.write(fd, b"foobar")
-            finally:
-                os.close(fd)
+            # verify capacity and io after nbs restart
+            env.nbs.restart()
+            result = nbs_cli("listendpoints", "--wait-for-restoring", timeout=command_timeout)
+            assert result.returncode == 0, result.stdout or result.stderr
+            assert socket in result.stdout
+            check_device(expected_size)
 
-        result = common.execute(
-            ["resize2fs", nbd_device],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
-        assert result.returncode == 0
-
-    except subprocess.CalledProcessError as e:
-        log_called_process_error(e)
-        raise
+        # stop/start must expose the new capacity for all device types
+        stop_endpoint()
+        start_endpoint()
+        fill_device(new_size)
+        check_device(new_size)
     finally:
-        if mount_dir is not None:
-            result = common.execute(
-                ["umount", str(mount_dir)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT)
-
-        nbs_cli(
-            "stopendpoint",
-            "--socket",
-            socket_path,
-        )
-
-        result = nbs_cli(
-            "destroyvolume",
-            "--disk-id",
-            volume_name,
-            input=volume_name,
-        )
+        stop_endpoint()
+        nbs_cli("destroyvolume", "--disk-id", disk_id, input=disk_id, timeout=command_timeout)
 
 
 def test_do_not_restore_endpoint_with_missing_volume(env_factory, endpoints_dir):

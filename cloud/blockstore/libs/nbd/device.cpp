@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <util/string/builder.h>
+#include <util/system/error.h>
 #include <util/system/file.h>
 #include <util/system/thread.h>
 
