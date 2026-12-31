@@ -498,7 +498,9 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
 
     if (SyncShardSessionsPostponed) {
         SyncShardSessionsPostponed = false;
-        StartSyncShardSessions(ctx);
+        StartSyncShardSessions(
+            ctx,
+            nullptr);   // requestInfo
     }
 }
 

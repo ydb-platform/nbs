@@ -1079,36 +1079,15 @@ message TStorageConfig
 
     // Enables lazy shard sessions, see
     // doc/filestore/design/lazy_shard_sessions.md:
-    // * CreateSession goes to all the shards only if it changes the
-    //   parameters of an existing session. Otherwise the shards get the
-    //   session from the sync of the shard sessions.
     // * The shard sessions sync processes a limited number of shards at a
     //   time, and a shard gets all the sessions which it needs in a single
     //   request.
-    // !Don't enable it yet! (#8091), it is not complete:
-    // * A client gets E_FS_INVALID_SESSION from a shard which the sync hasn't
-    //   reached yet.
-    // * ResetSession, DestroySession and CreateSession which goes to all the
-    //   shards don't wait for the sync:
-    //   - ResetSession, which a client sends when it mounts the filesystem,
-    //     fails if a shard doesn't have the session yet.
-    //   - Such a shard gets only the new subsession from CreateSession: the
-    //     older ones get E_FS_INVALID_SESSION there, and the sync adds only
-    //     a writer with a non-zero seqno.
-    //   - Such a shard creates the session with the id of the request, which
-    //     is not the id of the session if the main tablet has found it by
-    //     the client id (RestoreClientSession).
-    //   - A shard which is behind may destroy the whole session upon
-    //     DestroySession of an old subsession.
-    // * The sync doesn't send the latest subsession if it only reads: e.g.
-    //   the shards don't serve a new read-only session with a non-zero seqno.
-    // * A shard doesn't delete the unconfirmed data of a session when the
-    //   sync recovers it or its client connects again (#8201): an old write
-    //   may overwrite newer data with AddingUnconfirmedDataEnabled.
-    // * A shard in adapter mode stores nothing upon SyncShardSessions, and
-    //   the features which it doesn't support (multi-stage I/O, external
-    //   payloads) aren't turned off for a session which it gets lazily
-    //   (#6958).
+    // !Don't enable it yet! (#8091), the sync is not complete:
+    // * It doesn't delete the unconfirmed data of a session which it recovers
+    //   in a shard: with AddingUnconfirmedDataEnabled an old write may
+    //   overwrite newer data.
+    // * The shards in adapter mode respond to SyncShardSessions with S_OK and
+    //   store nothing (#6958).
     optional bool LazyShardSessionsEnabled = 578;
 
     // Max number of in-flight requests of the shard sessions sync, i.e. number

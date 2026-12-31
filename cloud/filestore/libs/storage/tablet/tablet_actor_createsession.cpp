@@ -412,7 +412,9 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
 
-        StartSyncShardSessions(ctx);
+        StartSyncShardSessions(
+            ctx,
+            nullptr);   // requestInfo
         return;
     }
 

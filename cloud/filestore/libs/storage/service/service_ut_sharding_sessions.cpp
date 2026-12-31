@@ -73,7 +73,7 @@ THeaders RestoreSession(
 // Sends SyncSessionsRequest to the main tablet and returns the error of the
 // response, which comes when the sync has processed all the shards. The
 // tablet responds with E_TRY_AGAIN while another sync is running, e.g. the
-// one which CreateSession has requested: the request is repeated then.
+// one which CreateSession has started: the request is repeated then.
 NProto::TError TrySyncSessions(
     TTestEnv& env,
     ui32 nodeIdx,
@@ -310,7 +310,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingSessionsTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        // Shard 1 is slow, so the sync which the first CreateSession requests
+        // Shard 1 is slow, so the sync which the first CreateSession starts
         // is running until the test releases the request to shard 1.
         TSlowShard shard1(fsConfig.Shard1Id);
         TShardSessionRequests requests;
