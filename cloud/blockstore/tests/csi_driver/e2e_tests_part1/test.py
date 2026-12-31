@@ -37,7 +37,8 @@ def test_nbs_csi_driver_mounted_disk_protected_from_deletion():
         csi.cleanup_after_test(env, volume_name, access_type, [pod_id])
 
 
-def test_nbs_csi_driver_volume_stat():
+@pytest.mark.parametrize("mapped_nbd", [False, True], ids=["raw", "mapped"])
+def test_nbs_csi_driver_volume_stat(mapped_nbd):
     # Scenario
     # 1. create volume and publish volume
     # 2. get volume stats and validate output
@@ -45,7 +46,7 @@ def test_nbs_csi_driver_volume_stat():
     # 4. get volume stats again and validate output
     # 5. check that the difference between used/available bytes is 2 block sizes
     # 6. check that the difference between used/available inodes is 2
-    env, run = csi.init()
+    env, run = csi.init(mapped_nbd=mapped_nbd)
     try:
         volume_name = "example-disk"
         volume_size = 1024 ** 3
@@ -102,7 +103,7 @@ def test_nbs_csi_driver_volume_stat():
 
 @pytest.mark.parametrize('fs_type', ["ext4", "xfs"])
 def test_node_volume_expand(fs_type):
-    env, run = csi.init()
+    env, run = csi.init(mapped_nbd=True)
     try:
         volume_name = "example-disk"
         volume_size = 1024 ** 3

@@ -278,7 +278,8 @@ def test_publish_distinguishes_remote_mount_access_modes():
         io_dir.cleanup()
 
 
-def test_mount_volume_group():
+@pytest.mark.parametrize("mapped_nbd,gid", [(False, 1013), (True, 1014)], ids=["raw", "mapped"])
+def test_mount_volume_group(mapped_nbd, gid):
     # Scenario
     # 1. create volume and stage it
     # 2. verify that the setgid bit is not set
@@ -300,7 +301,7 @@ def test_mount_volume_group():
     # matches the GID of the volume group.
 
     stage_path = Path("/var/lib/kubelet/plugins/kubernetes.io/csi/nbs.csi.nebius.ai/a/globalmount")
-    env, run = csi.init()
+    env, run = csi.init(mapped_nbd=mapped_nbd)
     try:
         volume_name = "example-disk"
         volume_size = 1024 ** 3
@@ -317,7 +318,6 @@ def test_mount_volume_group():
         stage_test_file1 = stage_test_dir1 / "testfile1"
         stage_test_file1.touch()
 
-        gid = 1013
         result = subprocess.run(
             ["groupadd", "-g", str(gid), "test_group_" + str(gid)],
             capture_output=True,
@@ -435,12 +435,14 @@ def test_publish_volume_must_fail_after_fs_error():
         env.csi.stage_volume(volume_name, access_type)
         env.csi.publish_volume(pod_id, volume_name, pod_name, access_type)
 
-        with open('/sys/fs/ext4/nbd0/trigger_fs_error', 'w') as f:
+        stage_path = "/var/lib/kubelet/plugins/kubernetes.io/csi/nbs.csi.nebius.ai/a/globalmount"
+        device = os.stat(stage_path).st_dev
+        device_path = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}")
+        device_name = device_path.resolve(strict=True).name
+        with open(f"/sys/fs/ext4/{device_name}/trigger_fs_error", "w") as f:
             f.write("test error")
 
         env.csi.unpublish_volume(pod_id, volume_name, access_type)
-
-        stage_path = "/var/lib/kubelet/plugins/kubernetes.io/csi/nbs.csi.nebius.ai/a/globalmount"
         assert "ro" == get_access_mode(stage_path)
 
         try:
