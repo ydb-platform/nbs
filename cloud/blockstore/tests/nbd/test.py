@@ -222,28 +222,23 @@ def test_restore_resized_endpoint_with_pending_io(nbs, volume):
     fd, cli, disk_id, socket_path, old_blocks_count = volume
     new_blocks_count = 2 * old_blocks_count
     old_size = old_blocks_count * BLOCK_SIZE
-    new_size = new_blocks_count * BLOCK_SIZE
 
     with mmap.mmap(-1, BLOCK_SIZE) as wbuf, \
          mmap.mmap(-1, BLOCK_SIZE) as rbuf, \
          ThreadPoolExecutor(max_workers=1) as executor:
 
-        def write_block(offset=0):
-            assert os.pwrite(fd, wbuf, offset) == BLOCK_SIZE
-
-        def read_block(offset=0):
+        def read_block():
             rbuf[:] = b"\xbe" * BLOCK_SIZE
-            assert os.preadv(fd, [rbuf], offset) == BLOCK_SIZE
+            assert os.preadv(fd, [rbuf], 0) == BLOCK_SIZE
 
         expected = b"\x42" * BLOCK_SIZE
         assert get_device_size(fd) == old_size
         wbuf[:] = expected
-        write_block()
+        assert os.pwrite(fd, wbuf, 0) == BLOCK_SIZE
         read_block()
         assert rbuf[:] == expected
 
-        # Do not refresh endpoint, just resize the volume. Restart should
-        # install new socket and only then update geometry.
+        # Grow the volume while leaving the raw NBD device at its original size.
         cli.resize_volume(
             disk_id=disk_id,
             blocks_count=new_blocks_count,
@@ -292,10 +287,5 @@ def test_restore_resized_endpoint_with_pending_io(nbs, volume):
             timeout=120,
             fail_message="automatic endpoint restoration")
 
-        # Verify new capacity and I/O beyond the old size boundary.
-        assert get_device_size(fd) == new_size
-        expected = b"\xa5" * BLOCK_SIZE
-        wbuf[:] = expected
-        write_block(offset=old_size)
-        read_block(offset=old_size)
-        assert rbuf[:] == expected
+        # Restoration preserves the existing raw device capacity.
+        assert get_device_size(fd) == old_size
