@@ -7,6 +7,7 @@
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
 
 #include <contrib/ydb/library/actors/core/actor.h>
@@ -148,11 +149,12 @@ public:
             return;
         }
 
-        Y_ABORT_UNLESS(
+        STORAGE_VERIFY_C(
             error.GetCode() != E_NOT_IMPLEMENTED,
-            "%s request is not supported over RDMA: %s",
-            TMethod::Name,
-            FormatError(error).c_str());
+            TWellKnownEntityTypes::FILESYSTEM,
+            context.Request->Record.GetFileSystemId(),
+            TMethod::Name << " request is not supported over RDMA: "
+                << FormatError(error));
 
         if (error.GetCode() == E_RDMA_RESPONSE_TOO_LARGE) {
             const size_t largest =

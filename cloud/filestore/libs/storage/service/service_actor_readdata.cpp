@@ -303,7 +303,8 @@ TReadDataActor::TReadDataActor(
 
 void TReadDataActor::Initialize(TReadRequestContext params)
 {
-    Y_ABORT_UNLESS(!RequestState);
+    const auto& LogTag = params.LogTag;
+    SERVICE_VERIFY(!RequestState);
     RequestState.emplace(std::move(params));
 }
 
@@ -902,13 +903,12 @@ NProto::TError TReadDataActor::ReadBlobPiece(
             blobRange.GetLength(),
             response.Buffer.size(),
             state.AlignedByteRange.Describe().c_str());
-        Y_ABORT_UNLESS(
+        SERVICE_VERIFY_C(
             blobRange.GetLength() == response.Buffer.size(),
-            "Blob range length mismatch: all requested ranges: %s, response: "
-            "#%lu, size is %lu",
-            state.DescribeResponse.DebugString().Quote().c_str(),
-            i,
-            response.Buffer.size());
+            "Blob range length mismatch: all requested ranges: "
+                << state.DescribeResponse.DebugString().Quote()
+                << ", response: #" << i << ", size is "
+                << response.Buffer.size());
         SERVICE_VERIFY(blobRange.GetOffset() >= state.AlignedByteRange.Offset);
 
         const auto blobByteRange = TByteRange{

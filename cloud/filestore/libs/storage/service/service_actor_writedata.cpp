@@ -121,7 +121,8 @@ void PrepareWriteDataRequestPayload(
     auto bytesCopied =
         TRopeUtils::SafeMemcpy(buffer.begin(), rope.Begin(), bytesToCopy);
     record.MutableIovecs()->Clear();
-    Y_ABORT_UNLESS(bytesCopied == bytesToCopy);
+    const auto& LogTag = record.GetFileSystemId();
+    SERVICE_VERIFY(bytesCopied == bytesToCopy);
 
     if (useExternalPayload) {
         request.AddPayload(TRope(std::move(buffer)));
@@ -289,7 +290,8 @@ public:
 
     void Initialize(TWriteRequestContext params)
     {
-        Y_ABORT_UNLESS(!RequestState);
+        const auto& LogTag = params.LogTag;
+        SERVICE_VERIFY(!RequestState);
         RequestState.emplace(std::move(params));
     }
 

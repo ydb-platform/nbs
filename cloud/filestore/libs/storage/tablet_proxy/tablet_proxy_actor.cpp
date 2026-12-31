@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/storage/core/probes.h>
 
 #include <cloud/storage/core/libs/common/connection_handler.h>
+#include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
 
 #include <contrib/ydb/core/base/appdata.h>
@@ -194,7 +195,10 @@ TIndexTabletProxyActor::TConnection& TIndexTabletProxyActor::CreateConnection(
     ui64 connectionId = ++ConnectionId;
 
     auto ins = Connections.emplace(fileSystemId, TConnection(connectionId, fileSystemId));
-    Y_ABORT_UNLESS(ins.second);
+    STORAGE_VERIFY(
+        ins.second,
+        TWellKnownEntityTypes::FILESYSTEM,
+        fileSystemId);
 
     ConnectionById[connectionId] = &ins.first->second;
     return ins.first->second;
@@ -449,7 +453,7 @@ void TIndexTabletProxyActor::HandleClientConnected(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::TABLET, it->first);
 
     if (!ClientCache->OnConnect(ev)) {
         auto error = MakeKikimrError(msg->Status, "Could not connect");
@@ -486,7 +490,7 @@ void TIndexTabletProxyActor::HandleClientDestroyed(
     }
 
     TConnection* conn = it->second;
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(conn, TWellKnownEntityTypes::TABLET, it->first);
 
     ClientCache->OnDisconnect(ev);
 
@@ -800,7 +804,10 @@ void TIndexTabletProxyActor::HandleResponse(
         TMethod::Name);
 
     auto* conn = ConnectionById[it->second.ConnectionId];
-    Y_ABORT_UNLESS(conn);
+    STORAGE_VERIFY(
+        conn,
+        TWellKnownEntityTypes::FILESYSTEM,
+        it->second.CallContext->FileSystemId);
 
     ctx.Send(event);
     ActiveRequests.erase(it);
