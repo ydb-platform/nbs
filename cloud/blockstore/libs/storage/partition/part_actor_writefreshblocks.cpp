@@ -202,56 +202,53 @@ void TPartitionActor::HandleAddFreshBlocks(
     // overwrote.
     TVector<ui64> deadCommitIds;
 
-    STORAGE_VERIFY(
-        msg->WriteHandlers.size() == msg->BlockRanges.size() ||
-            msg->WriteHandlers.empty(),
-        TWellKnownEntityTypes::TABLET,
-        TabletID());
+    // The blocks are taken from the blob that has just been written. The
+    // buffers of the original requests can't be used here: the client may have
+    // already completed its request (pipe reset, timeout) and released them.
+    const bool isZero = msg->BlobContent.empty();
+    const ui32 blockSize = State->GetBlockSize();
+    TStringBuf blocksData;
 
-    for (size_t i = 0; i < msg->BlockRanges.size(); ++i) {
-        auto& blockRange = msg->BlockRanges[i];
+    if (!isZero) {
+        ui64 blockCount = 0;
+        for (const auto& blockRange: msg->BlockRanges) {
+            blockCount += blockRange.Size();
+        }
 
-        if (!msg->WriteHandlers) {
+        blocksData = GetFreshBlobBlocksData(msg->BlobContent);
+
+        STORAGE_VERIFY_C(
+            blocksData.size() == blockCount * blockSize,
+            TWellKnownEntityTypes::TABLET,
+            TabletID(),
+            "fresh blob has " << blocksData.size() << " bytes of data for "
+                              << blockCount << " blocks");
+    }
+
+    for (const auto& blockRange: msg->BlockRanges) {
+        if (isZero) {
             State->ZeroFreshBlocks(
                 blockRange,
                 msg->CommitId,
                 removedBlocksCount,
                 deadCommitIds);
-            State->DecrementFreshBlocksInFlight(blockRange.Size());
+        } else {
+            TSgList sgList(Reserve(blockRange.Size()));
+            for (ui32 i = 0; i < blockRange.Size(); ++i) {
+                sgList.emplace_back(blocksData.data(), blockSize);
+                blocksData.Skip(blockSize);
+            }
 
-            continue;
-        }
-
-        auto& writeHandler = msg->WriteHandlers[i];
-        auto guardedSgList =
-            (*writeHandler).GetBlocks(ConvertRangeSafe(blockRange));
-
-        if (auto guard = guardedSgList.Acquire()) {
-            const auto& sgList = guard.Get();
             State->WriteFreshBlocks(
                 blockRange,
                 msg->CommitId,
-                sgList,
+                std::move(sgList),
                 msg->BlobId,
                 removedBlocksCount,
                 deadCommitIds);
-            State->DecrementFreshBlocksInFlight(blockRange.Size());
-        } else {
-            LOG_ERROR(
-                ctx,
-                TBlockStoreComponents::PARTITION,
-                "%s Failed to lock a guardedSgList on AddFreshBlocks",
-                LogTitle.GetWithTime().c_str());
-
-            using TResponse =
-                TEvPartitionCommonPrivate::TEvAddFreshBlocksResponse;
-            auto response = std::make_unique<TResponse>(
-                MakeError(E_CANCELLED, "Failed to lock a guardedSgList"));
-
-            NCloud::Reply(ctx, *ev, std::move(response));
-            Suicide(ctx);
-            return;
         }
+
+        State->DecrementFreshBlocksInFlight(blockRange.Size());
     }
 
     State->AddFreshBlob(

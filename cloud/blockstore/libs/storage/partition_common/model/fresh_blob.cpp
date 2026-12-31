@@ -4,6 +4,7 @@
 
 #include <util/stream/str.h>
 #include <util/string/builder.h>
+#include <util/system/unaligned_mem.h>
 #include <util/ysaveload.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -82,6 +83,19 @@ TString BuildZeroFreshBlocksBlobContent(
     TInstant timestamp)
 {
     return BuildFreshBlobContent({blockRange}, {}, true, timestamp);
+}
+
+TStringBuf GetFreshBlobBlocksData(const TString& blobContent)
+{
+    constexpr size_t HeaderSize =
+        sizeof(TFreshBlobFormatVersion) + sizeof(TProtobufSize);
+    Y_ABORT_UNLESS(blobContent.size() >= HeaderSize);
+
+    const auto protoSize = ReadUnaligned<TProtobufSize>(
+        blobContent.data() + sizeof(TFreshBlobFormatVersion));
+    Y_ABORT_UNLESS(blobContent.size() - HeaderSize >= protoSize);
+
+    return TStringBuf(blobContent).Skip(HeaderSize + protoSize);
 }
 
 NProto::TError ParseFreshBlobContent(

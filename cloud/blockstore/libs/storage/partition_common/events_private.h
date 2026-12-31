@@ -452,7 +452,10 @@ struct TEvPartitionCommonPrivate
         TPartialBlobId BlobId;
         TInstant Timestamp;
         TVector<TBlockRange32> BlockRanges;
-        TVector<IWriteBlocksHandlerPtr> WriteHandlers;
+        // The blob that has been written, empty for zero requests. The data is
+        // taken from here and not from the buffers of the original requests:
+        // those may already be gone.
+        TString BlobContent;
 
         TAddFreshBlocksRequest(
                 ui64 commitId,
@@ -460,13 +463,13 @@ struct TEvPartitionCommonPrivate
                 TPartialBlobId blobId,
                 TInstant timestamp,
                 TVector<TBlockRange32> blockRanges,
-                TVector<IWriteBlocksHandlerPtr> writeHandlers)
+                TString blobContent)
             : CommitId(commitId)
             , BlobSize(blobSize)
             , BlobId(blobId)
             , Timestamp(timestamp)
             , BlockRanges(std::move(blockRanges))
-            , WriteHandlers(std::move(writeHandlers))
+            , BlobContent(std::move(blobContent))
         {}
     };
 

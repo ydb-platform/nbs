@@ -175,7 +175,7 @@ void TWriteFreshBlocksActor::WriteBlob(const NActors::TActorContext& ctx)
     auto request = std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
         CombinedContext,
         BlobId,
-        std::move(BlobContent),
+        BlobContent,   // shares the buffer, AddBlocks needs it as well
         0,      // blockSizeForChecksums
         false,  // async
         false); // compressedSizeEstimationCandidate
@@ -203,7 +203,7 @@ void TWriteFreshBlocksActor::AddBlocks(const NActors::TActorContext& ctx)
             BlobId,
             Timestamp,
             std::move(BlockRanges),
-            std::move(WriteHandlers));
+            IsZeroRequest ? TString() : std::move(BlobContent));
 
     NCloud::Send(ctx, ActorToAddFreshBlocks, std::move(request));
 }

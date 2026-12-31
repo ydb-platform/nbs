@@ -73,6 +73,11 @@ TString BuildZeroFreshBlocksBlobContent(
     TBlockRange32 blockRange,
     TInstant timestamp);
 
+// The blocks of a blob built by BuildWriteFreshBlocksBlobContent: all the
+// ranges one after another, in the order they were passed. Refers to the
+// memory of |blobContent|.
+TStringBuf GetFreshBlobBlocksData(const TString& blobContent);
+
 NProto::TError ParseFreshBlobContent(
     ui64 commitId,
     TPartialBlobId blobId,
