@@ -71,8 +71,10 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TNodeTableBase =
-    TComponentBase<NodeTableLayoutMinVersion, NodeTableLayoutVersion>;
+using TNodeTableBase = TComponentBase<
+    EComponentId::NodeTable,
+    NodeTableLayoutMinVersion,
+    NodeTableLayoutVersion>;
 class TNodeTable: public TNodeTableBase
 {
 private:

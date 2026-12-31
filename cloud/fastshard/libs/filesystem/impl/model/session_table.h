@@ -34,8 +34,10 @@ static_assert(sizeof(TSessionTableSlot) <= SessionSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TSessionTableBase =
-    TComponentBase<SessionTableLayoutMinVersion, SessionTableLayoutVersion>;
+using TSessionTableBase = TComponentBase<
+    EComponentId::SessionTable,
+    SessionTableLayoutMinVersion,
+    SessionTableLayoutVersion>;
 class TSessionTable: public TSessionTableBase
 {
 private:

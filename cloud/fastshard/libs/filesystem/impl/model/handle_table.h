@@ -41,8 +41,10 @@ static_assert(sizeof(TNodeHandlesSlot) <= NodeHandlesSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using THandleTableBase =
-    TComponentBase<HandleTableLayoutMinVersion, HandleTableLayoutVersion>;
+using THandleTableBase = TComponentBase<
+    EComponentId::HandleTable,
+    HandleTableLayoutMinVersion,
+    HandleTableLayoutVersion>;
 class THandleTable: public THandleTableBase
 {
 private:

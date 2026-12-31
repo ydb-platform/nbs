@@ -54,8 +54,10 @@ static_assert(sizeof(TLockTableSlot) == LockTableSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TLockTableBase =
-    TComponentBase<LockTableLayoutMinVersion, LockTableLayoutVersion>;
+using TLockTableBase = TComponentBase<
+    EComponentId::LockTable,
+    LockTableLayoutMinVersion,
+    LockTableLayoutVersion>;
 class TLockTable: public TLockTableBase
 {
 private:
