@@ -40,12 +40,12 @@ public:
         return Client->Decrypt(kmsKey.GetKekId(), kmsKey.GetEncryptedDEK());
     }
 
-    auto GenerateDataEncryptionKey(const TString& diskId)
+    auto GenerateDataEncryptionKey(const TString& diskId, EDataKeyCipher cipher)
         -> TFuture<TResultOrError<NProto::TKmsKey>> override
     {
         Y_UNUSED(diskId);
 
-        return Client->GenerateDataEncryptionKey(KeyId).Apply(
+        return Client->GenerateDataEncryptionKey(KeyId, cipher).Apply(
             [](const TFuture<TResultOrError<TEncryptedDataKey>>& f)
                 -> TResultOrError<NProto::TKmsKey>
             {

@@ -85,7 +85,8 @@ func decryptDEK(
 		return nil, fmt.Errorf("symmetric key decryption error: %w", err)
 	}
 
-	if len(symmetricKey) != 32 {
+	// Like Root KMS, Decrypt is length-agnostic.
+	if len(symmetricKey) != 32 && len(symmetricKey) != 64 {
 		return nil, fmt.Errorf(
 			"incorrect decrypted key length: %d",
 			len(symmetricKey),

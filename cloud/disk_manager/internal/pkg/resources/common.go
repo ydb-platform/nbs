@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
@@ -271,7 +272,7 @@ func GetEncryptionModeAndKeyHash(
 		desc.Mode == types.EncryptionMode_NO_ENCRYPTION ||
 		// Images/snapshots created from disks with root KMS encryption
 		// are not encrypted.
-		desc.Mode == types.EncryptionMode_ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY {
+		common.IsRootKmsEncryptionMode(desc.Mode) {
 		return types.EncryptionMode_NO_ENCRYPTION, nil, nil
 	}
 

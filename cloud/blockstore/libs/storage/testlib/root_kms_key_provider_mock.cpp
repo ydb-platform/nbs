@@ -16,21 +16,33 @@ struct TRootKmsKeyProviderMock
     auto GetKey(const NProto::TKmsKey& kmsKey, const TString& diskId)
         -> TFuture<TResultOrError<TEncryptionKey>> override
     {
-        Y_UNUSED(kmsKey);
         Y_UNUSED(diskId);
+
+        if (kmsKey.GetEncryptedDEK() == RootKmsMockEncryptedDEKAes256Xts) {
+            return MakeFuture<TResultOrError<TEncryptionKey>>(
+                TEncryptionKey{"12345678901234567890123456789012345678901234567"
+                               "89012345678901234"});
+        }
 
         return MakeFuture<TResultOrError<TEncryptionKey>>(
             TEncryptionKey{"12345678901234567890123456789012"});
     }
 
-    auto GenerateDataEncryptionKey(const TString& diskId)
+    auto GenerateDataEncryptionKey(const TString& diskId, EDataKeyCipher cipher)
         -> TFuture<TResultOrError<NProto::TKmsKey>> override
     {
         Y_UNUSED(diskId);
 
         NProto::TKmsKey key;
         key.SetKekId("nbs");
-        key.SetEncryptedDEK("encrypted-DEK");
+        switch (cipher) {
+            case EDataKeyCipher::AesXts128:
+                key.SetEncryptedDEK(TString(RootKmsMockEncryptedDEKAes256));
+                break;
+            case EDataKeyCipher::AesXts256:
+                key.SetEncryptedDEK(TString(RootKmsMockEncryptedDEKAes256Xts));
+                break;
+        }
         return MakeFuture<TResultOrError<NProto::TKmsKey>>(key);
     }
 };

@@ -250,6 +250,8 @@ struct TEvServicePrivate
     struct TCreateEncryptionKeyResponse
     {
         NProto::TKmsKey KmsKey;
+        NProto::EEncryptionMode EncryptionMode =
+            NProto::ENCRYPTION_WITH_ROOT_KMS_PROVIDED_KEY;
     };
 
     //

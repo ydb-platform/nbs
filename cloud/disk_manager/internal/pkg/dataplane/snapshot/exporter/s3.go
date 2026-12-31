@@ -512,6 +512,7 @@ func ExportToS3WithCheckpoint(
 
 	interpretation := "plaintext"
 	if meta.Encryption.GetMode() == types.EncryptionMode_ENCRYPTION_AES_XTS ||
+		meta.Encryption.GetMode() == types.EncryptionMode_ENCRYPTION_AES_256_XTS ||
 		options.DecryptionInfo != nil {
 		interpretation = "ciphertext"
 	}
