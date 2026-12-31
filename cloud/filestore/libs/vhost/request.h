@@ -531,17 +531,28 @@ struct fuse_setxattr_in_compat {
     uint32_t flags;
 };
 
-struct TSetXAttrValueRequest
-    : public TRequestBase<fuse_setxattr_in_compat, void, ui32>
+template <typename TPayload>
+struct TSetXAttrValueRequestBase
+    : public TRequestBase<TPayload, void, ui32>
 {
-    TSetXAttrValueRequest(const TString& name, const TString& value, ui64 nodeId)
+    using TBase = TRequestBase<TPayload, void, ui32>;
+    using TBase::In;
+    using TBase::Out;
+    using TBase::Result;
+
+    TSetXAttrValueRequestBase(
+        const TString& name,
+        const TString& value,
+        ui64 nodeId)
     {
-        In = TIn::Create(name.size() + value.size() + 2);
+        In = TBase::TIn::Create(name.size() + 1 + value.size());
         In->Header.opcode = FUSE_SETXATTR;
         In->Header.nodeid = nodeId;
         In->Body.size = value.size();
-        strcpy((char*)In->Data(), name.c_str());
-        strcpy((char*)In->Data() + name.size() + 1, value.c_str());
+        char* data = static_cast<char*>(In->Data());
+        strcpy(data, name.c_str());
+        // memcpy is used because value may contain zeros.
+        memcpy(data + name.size() + 1, value.data(), value.size());
     }
 
     void SetResult() override
@@ -549,6 +560,10 @@ struct TSetXAttrValueRequest
         Result.SetValue(Out->Header.error);
     }
 };
+
+using TSetXAttrValueRequest =
+    TSetXAttrValueRequestBase<fuse_setxattr_in_compat>;
+using TSetXAttrValueExtRequest = TSetXAttrValueRequestBase<fuse_setxattr_in>;
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -339,6 +339,7 @@ struct fuse_file_lock {
 #define FUSE_EXPLICIT_INVAL_DATA (1 << 25)
 #define FUSE_MAP_ALIGNMENT    (1 << 26)
 #define FUSE_HANDLE_KILLPRIV_V2    (1 << 28)
+#define FUSE_SETXATTR_EXT     (1 << 29)
 #define FUSE_INIT_EXT        (1 << 30)
 /* bits 32..63 get shifted down 32 bits into the flags2 field */
 /*
@@ -658,9 +659,14 @@ struct fuse_fsync_in {
     uint32_t    padding;
 };
 
+#define FUSE_COMPAT_SETXATTR_IN_SIZE 8
+#define FUSE_SETXATTR_ACL_KILL_SGID (1 << 0)
+
 struct fuse_setxattr_in {
     uint32_t    size;
     uint32_t    flags;
+    uint32_t    setxattr_flags;
+    uint32_t    padding;
 };
 
 struct fuse_getxattr_in {

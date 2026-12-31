@@ -209,12 +209,21 @@ void TIndexTabletActor::ExecuteTx_SetNodeXAttr(
             *args.Attr);
     }
 
-    // Preserve the special mode bits and check whether the stored ACL changes
-    // independently of the permissions it implies.
+    // Replace the permission bits with those implied by the access ACL.
+    // Preserve the special mode bits, clearing setgid only when the guest
+    // requests it by setting F_CLEAR_SETGID.
+    // The flag is based on the caller's group membership and CAP_FSETID.
     const ui32 oldMode = args.Node->Attrs.GetMode();
-    const ui32 newMode = args.Acl.IsToSetMode()
-        ? (oldMode & ~(S_IRWXU | S_IRWXG | S_IRWXO)) | args.Acl.Mode
-        : oldMode;
+    ui32 newMode = oldMode;
+    if (args.Acl.IsToSetMode()) {
+        newMode = (oldMode & ~(S_IRWXU | S_IRWXG | S_IRWXO)) | args.Acl.Mode;
+        if (HasProtoFlag(
+                args.Request.GetFlags(),
+                NProto::TSetNodeXAttrRequest::F_CLEAR_SETGID))
+        {
+            newMode &= ~S_ISGID;
+        }
+    }
     bool aclChanged = false;
     if (args.Acl.Scope != TTxIndexTablet::TXattrAcl::EScope::Absent) {
         if (dropAcl) {
