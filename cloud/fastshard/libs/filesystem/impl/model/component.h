@@ -1,5 +1,6 @@
 #pragma once
 
+#include "component_registry.h"
 #include "format_page.h"
 #include "page_store.h"
 
@@ -21,7 +22,7 @@ struct IComponent
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <ui32 MinVersion, ui32 Version>
+template <EComponentId ComponentId, ui32 MinVersion, ui32 Version>
 class TComponentBase: public IComponent
 {
 protected:
@@ -37,6 +38,7 @@ public:
     NProto::TError CheckFormat(TWriteContext& writeContext) override
     {
         return FormatPage.RegisterStart(
+            ComponentId,
             MinVersion,
             Version,
             Description,

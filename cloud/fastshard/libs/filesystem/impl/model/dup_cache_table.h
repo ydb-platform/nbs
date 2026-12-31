@@ -57,6 +57,7 @@ struct TDupCacheKey
 ////////////////////////////////////////////////////////////////////////////////
 
 using TDupCacheTableBase = TComponentBase<
+    EComponentId::DupCacheTable,
     DupCacheTableLayoutMinVersion,
     DupCacheTableLayoutVersion>;
 class TDupCacheTable: public TDupCacheTableBase

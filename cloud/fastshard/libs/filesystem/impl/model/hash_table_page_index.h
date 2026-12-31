@@ -68,8 +68,10 @@ struct TLoggingContext
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using THashTablePageIndexBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
+using THashTablePageIndexBase = TComponentBase<
+    EComponentId::PageIndex,
+    PageIndexLayoutMinVersion,
+    PageIndexLayoutVersion>;
 class THashTablePageIndex: public THashTablePageIndexBase
 {
 private:
@@ -175,8 +177,10 @@ public:
 // same MinVersion and Version.
 //
 
-using TPageAllocatorBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
+using TPageAllocatorBase = TComponentBase<
+    EComponentId::PageAllocator,
+    PageIndexLayoutMinVersion,
+    PageIndexLayoutVersion>;
 class TPageAllocator: public TPageAllocatorBase
 {
 private:

@@ -30,8 +30,10 @@ static_assert(sizeof(TNameTableSlot) <= NameSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TNameTableBase =
-    TComponentBase<NameTableLayoutMinVersion, NameTableLayoutVersion>;
+using TNameTableBase = TComponentBase<
+    EComponentId::NameTable,
+    NameTableLayoutMinVersion,
+    NameTableLayoutVersion>;
 class TNameTable: public TNameTableBase
 {
 private:

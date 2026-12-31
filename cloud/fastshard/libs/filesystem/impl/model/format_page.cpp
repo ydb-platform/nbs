@@ -13,6 +13,7 @@ void TFormatPage::Init(ui64 pageNo, IPageStorePtr pageStore)
 }
 
 NProto::TError TFormatPage::RegisterStart(
+    EComponentId componentId,
     ui32 minVersion,
     ui32 version,
     TStringBuf description,
@@ -40,6 +41,14 @@ NProto::TError TFormatPage::RegisterStart(
                     << slot.PageNo << " != " << Slot.PageNo);
         }
 
+        if (slot.ComponentId != componentId) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder() << "unexpected ComponentId in FormatPage: "
+                    << static_cast<ui32>(slot.ComponentId) << " != "
+                    << static_cast<ui32>(componentId));
+        }
+
         if (slot.Version < minVersion) {
             return MakeError(
                 E_INVALID_STATE,
@@ -56,6 +65,7 @@ NProto::TError TFormatPage::RegisterStart(
     }
 
     Slot.Generation = slot.Generation + 1;
+    Slot.ComponentId = componentId;
     Slot.MinVersion = minVersion;
     Slot.Version = version;
 

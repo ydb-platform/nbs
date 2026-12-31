@@ -61,8 +61,10 @@ struct TSuperBlockCounterDelta
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TSuperBlockBase =
-    TComponentBase<SuperBlockLayoutMinVersion, SuperBlockLayoutVersion>;
+using TSuperBlockBase = TComponentBase<
+    EComponentId::SuperBlock,
+    SuperBlockLayoutMinVersion,
+    SuperBlockLayoutVersion>;
 class TSuperBlock: public TSuperBlockBase
 {
 private:

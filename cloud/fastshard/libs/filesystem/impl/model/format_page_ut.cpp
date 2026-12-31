@@ -72,6 +72,7 @@ TEST(FormatPageTest, ChecksVersions)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -93,6 +94,7 @@ TEST(FormatPageTest, ChecksVersions)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage2.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -114,6 +116,7 @@ TEST(FormatPageTest, ChecksVersions)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage3.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -162,6 +165,7 @@ TEST(FormatPageTest, ErrorsOnGarbage)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -194,6 +198,7 @@ TEST(FormatPageTest, ErrorsOnWrongPageNo)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -235,6 +240,7 @@ TEST(FormatPageTest, ErrorsOnWrongPageNo)
         TWriteContext writeContext;
         writeContext.Lsn = pageStore->AllocateLsn();
         auto e = formatPage2.RegisterStart(
+            EComponentId::SuperBlock,
             minVersion,
             version,
             description,
@@ -245,4 +251,51 @@ TEST(FormatPageTest, ErrorsOnWrongPageNo)
     }
 
     EXPECT_EQ("G=0 P=21 MV=0 V=0 D={}", formatPage2.Describe());
+}
+
+TEST(FormatPageTest, ErrorsOnWrongComponentId)
+{
+    auto pageStore = CreateMemPageStore({
+        .PageSize = PageSize,
+        .PinnedPageCount = PinnedPageCount,
+        .MaxCachedPageCount = MaxCachedPageCount,
+    });
+
+    const ui64 pageNo = 11;
+    const ui32 version = 1;
+
+    const auto registerStart = [&](EComponentId componentId)
+    {
+        TFormatPage formatPage;
+        formatPage.Init(pageNo, pageStore);
+
+        TWriteContext writeContext;
+        writeContext.Lsn = pageStore->AllocateLsn();
+        auto e = formatPage.RegisterStart(
+            componentId,
+            version /* minVersion */,
+            version,
+            "something",
+            writeContext);
+        if (HasError(e)) {
+            Rollback(writeContext, *pageStore);
+        } else {
+            Flush(writeContext, *pageStore);
+        }
+
+        return e;
+    };
+
+    auto e = registerStart(EComponentId::NodeTable);
+    EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+
+    //
+    // The page belongs to another component.
+    //
+
+    e = registerStart(EComponentId::NameTable);
+    EXPECT_EQ(E_INVALID_STATE, e.GetCode()) << FormatError(e);
+
+    e = registerStart(EComponentId::NodeTable);
+    EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
 }

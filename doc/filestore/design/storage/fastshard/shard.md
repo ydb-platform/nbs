@@ -6,8 +6,10 @@ the page index and the page allocator. All of them live in pages managed by
 the page store and are updated through the page store's LSN/commit logic, so
 every filesystem operation is applied atomically.
 
-Each component starts with a format page which holds its layout version.
-`Init` checks the format pages before the shard gets ready.
+Each component starts with a format page which holds its component id (see
+`EComponentId`) and its layout version. `Init` checks the format pages before
+the shard gets ready: a page with another component id or an unsupported
+version fails the check.
 
 ## Tables
 

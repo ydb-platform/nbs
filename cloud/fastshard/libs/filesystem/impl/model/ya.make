@@ -4,6 +4,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/storage/deny_ydb_dependency.inc)
 
 SRCS(
     component.cpp
+    component_registry.cpp
     dup_cache.cpp
     dup_cache_table.cpp
     format_page.cpp
