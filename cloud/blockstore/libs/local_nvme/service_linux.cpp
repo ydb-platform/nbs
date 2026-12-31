@@ -251,8 +251,12 @@ public:
         const TSerialNumber& serialNumber,
         const TString& idempotenceId) -> TFuture<NProto::TError> final;
 
+    [[nodiscard]] auto ListDirtyNVMeDevices()
+        -> TFuture<TListDevicesResult> final;
+
 private:
     auto ListDevices() const -> TVector<NProto::TNVMeDevice>;
+    auto ListDirtyDevices() const -> TVector<NProto::TNVMeDevice>;
 
     auto AcquireDevice(
         const TSerialNumber& serialNumber,
@@ -635,6 +639,23 @@ auto TLocalNVMeService::ReleaseNVMeDevice(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+auto TLocalNVMeService::ListDirtyNVMeDevices() -> TFuture<TListDevicesResult>
+{
+    STORAGE_DEBUG("List dirty NVMe devices");
+
+    return Executor->Execute(
+        [weakSelf = weak_from_this()]() -> TListDevicesResult
+        {
+            auto [self, error] = EnsureIsReady(weakSelf);
+
+            if (HasError(error)) {
+                return error;
+            }
+
+            return self->ListDirtyDevices();
+        });
+}
 
 auto TLocalNVMeService::EnsureIsReady(
     const std::weak_ptr<TLocalNVMeService>& weakService)
@@ -1517,11 +1538,37 @@ auto TLocalNVMeService::ReleaseDeviceImpl(const TSerialNumber& serialNumber)
 
 auto TLocalNVMeService::ListDevices() const -> TVector<NProto::TNVMeDevice>
 {
-    TVector<NProto::TNVMeDevice> devices;
-    devices.reserve(Devices.size());
+    TVector<NProto::TNVMeDevice> devices(Reserve(Devices.size()));
 
     for (const auto& [_, device]: Devices) {
         devices.push_back(device);
+    }
+
+    SortBy(devices, [](const auto& d) { return d.GetSerialNumber(); });
+
+    return devices;
+}
+
+auto TLocalNVMeService::ListDirtyDevices() const -> TVector<NProto::TNVMeDevice>
+{
+    // A device stays in AcquiredDevices until its sanitize succeeds.
+    THashSet<TSerialNumber> dirty = AcquiredDevices;
+
+    for (const auto& [serialNumber, op]: Operations) {
+        if (!op->FinishTime) {
+            dirty.insert(serialNumber);
+        }
+    }
+
+    TVector<NProto::TNVMeDevice> devices(Reserve(dirty.size()));
+
+    for (const auto& serialNumber: dirty) {
+        if (const auto* device = Devices.FindPtr(serialNumber)) {
+            devices.push_back(*device);
+        } else {
+            // Still acquired, but no longer reported by the provider.
+            devices.emplace_back().SetSerialNumber(serialNumber);
+        }
     }
 
     SortBy(devices, [](const auto& d) { return d.GetSerialNumber(); });

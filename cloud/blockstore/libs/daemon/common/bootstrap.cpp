@@ -830,12 +830,15 @@ void TBootstrapBase::Init()
     }
 
     if (LocalNVMeService) {
-        Service =
-            CreateLocalNVMeServiceProxy(std::move(Service), LocalNVMeService);
+        Service = CreateLocalNVMeServiceProxy(
+            std::move(Service),
+            LocalNVMeService,
+            FQDNHostName());
 
         udsService = CreateLocalNVMeServiceProxy(
             std::move(udsService),
-            LocalNVMeService);
+            LocalNVMeService,
+            FQDNHostName());
     }
 
     Server = CreateServer(
