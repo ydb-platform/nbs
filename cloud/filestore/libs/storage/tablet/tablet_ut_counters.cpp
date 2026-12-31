@@ -691,6 +691,75 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         });
     }
 
+    Y_UNIT_TEST(ShouldTrackRemovedNodeSizeForUnlinkNodePerformanceProfile)
+    {
+        NProto::TDiagnosticsConfig diagConfig;
+        NProto::TFileSystemPerformanceProfile pp;
+        pp.MutableUnlinkNode()->SetRPS(1'000'000);
+        pp.MutableUnlinkNode()->SetThroughput(1);
+        *diagConfig.MutableSSDFileSystemPerformanceProfile() = pp;
+        *diagConfig.MutableHDDFileSystemPerformanceProfile() = pp;
+
+        TTestEnv env({}, {}, nullptr, CreateProfileLogStub(), diagConfig);
+        auto registry = env.GetRegistry();
+
+        const auto nodeIdx = env.AddDynamicNode();
+        const auto tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const ui64 size = 256_KB;
+        auto createFile = [&] (const TString& name) {
+            const auto id =
+                CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, name));
+            const auto handle = CreateHandle(tablet, id);
+            tablet.WriteData(handle, 0, size, 'a');
+            tablet.DestroyHandle(handle);
+            return id;
+        };
+        auto unlinkFile = [&] (const TString& name) {
+            return tablet.UnlinkNode(RootNodeId, name, false)
+                ->Record.GetRemovedNodeSize();
+        };
+
+        createFile("file1");
+        const auto id2 = createFile("file2");
+        CreateNode(tablet, TCreateNodeArgs::Link(RootNodeId, "link2", id2));
+        const auto id3 = createFile("file3");
+        const auto handle3 = CreateHandle(tablet, id3);
+
+        UNIT_ASSERT_VALUES_EQUAL(size, unlinkFile("file1"));
+        // the node has one more link
+        UNIT_ASSERT_VALUES_EQUAL(0, unlinkFile("file2"));
+        UNIT_ASSERT_VALUES_EQUAL(size, unlinkFile("link2"));
+        // the node has an open handle
+        UNIT_ASSERT_VALUES_EQUAL(0, unlinkFile("file3"));
+
+        tablet.DestroyHandle(handle3);
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{
+                {"sensor", "Count"},
+                {"request", "UnlinkNode"},
+                {"filesystem", "test"}}, 4},
+            {{
+                {"sensor", "RequestBytes"},
+                {"request", "UnlinkNode"},
+                {"filesystem", "test"}}, 2 * size},
+        });
+        visitor.ValidateExpectedCountersWithPredicate({
+            {{
+                {"sensor", "CurrentLoad"},
+                {"filesystem", "test"}}, [] (i64 val) { return val > 0; }},
+        });
+    }
+
     Y_UNIT_TEST(ShouldCorrectlyWriteCompactionStats)
     {
         NProto::TStorageConfig storageConfig;

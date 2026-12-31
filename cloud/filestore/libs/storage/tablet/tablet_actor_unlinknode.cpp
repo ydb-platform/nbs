@@ -213,6 +213,10 @@ void TUnlinkNodeInShardActor::HandleUnlinkNodeResponse(
         Request.GetFileSystemId().c_str(),
         Request.GetName().c_str());
 
+    if (auto* x = std::get_if<NProto::TUnlinkNodeResponse>(&Result)) {
+        x->SetRemovedNodeSize(msg->Record.GetRemovedNodeSize());
+    }
+
     ReplyAndDie(ctx, {});
 }
 
@@ -569,6 +573,11 @@ void TIndexTabletActor::ExecuteTx_UnlinkNode(
 
         WriteOpLogEntry(*db, args.OpLogEntry);
     } else {
+        const bool deferDestruction =
+            ShouldDeferNodeDestruction(ctx, *args.ChildNode, "UnlinkNode");
+        const bool removesNode =
+            UnlinkDestroysNode(*args.ChildNode) && !deferDestruction;
+
         auto e = UnlinkNode(
             *db,
             args.FileSystemEvents,
@@ -578,11 +587,15 @@ void TIndexTabletActor::ExecuteTx_UnlinkNode(
             args.ChildNode->MinCommitId,
             args.CommitId,
             /* removeNodeRef */ !Config->GetParentlessFilesOnly(),
-            ShouldDeferNodeDestruction(ctx, *args.ChildNode, "UnlinkNode"));
+            deferDestruction);
 
         if (HasError(e)) {
             args.Error = std::move(e);
             return;
+        }
+
+        if (removesNode) {
+            args.RemovedNodeSize = args.ChildNode->Attrs.GetSize();
         }
 
         // in parentless mode ParentNode is the unlinked node itself
@@ -686,11 +699,12 @@ void TIndexTabletActor::CompleteTx_UnlinkNode(
         ? Metrics->UnlinkNodeInShard : Metrics->UnlinkNode;
     requestMetrics.Update(
         1,
-        0,
+        args.RemovedNodeSize,
         ctx.Now() - args.RequestInfo->StartedTs);
 
     auto response =
         std::make_unique<TEvService::TEvUnlinkNodeResponse>(args.Error);
+    response->Record.SetRemovedNodeSize(args.RemovedNodeSize);
     CompleteResponse<TEvService::TUnlinkNodeMethod>(
         response->Record,
         args.RequestInfo->CallContext,
@@ -881,7 +895,10 @@ void TIndexTabletActor::CompleteTx_CompleteUnlinkNode(
 
     auto& requestMetrics = args.ProfileLogRequest.GetBehaveAsShard()
         ? Metrics->UnlinkNodeInShard : Metrics->UnlinkNode;
-    requestMetrics.Update(1, 0, ctx.Now() - args.RequestInfo->StartedTs);
+    requestMetrics.Update(
+        1,
+        args.Response.GetRemovedNodeSize(),
+        ctx.Now() - args.RequestInfo->StartedTs);
 
     auto response = std::make_unique<TEvService::TEvUnlinkNodeResponse>(
         FAILED(args.Error.GetCode()) ? args.Error : args.Response.GetError());
@@ -969,7 +986,7 @@ void TIndexTabletActor::HandleNodeUnlinkedInShard(
                     ? Metrics->UnlinkNodeInShard : Metrics->UnlinkNode;
                 requestMetrics.Update(
                     1,
-                    0,
+                    response->Record.GetRemovedNodeSize(),
                     ctx.Now() - msg->RequestInfo->StartedTs);
 
                 NCloud::Reply(ctx, *msg->RequestInfo, std::move(response));

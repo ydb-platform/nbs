@@ -988,6 +988,7 @@ struct TTxIndexTablet
         TMaybe<INodeIndexTabletDatabase::TNode> ParentNode;
         TMaybe<INodeIndexTabletDatabase::TNode> ChildNode;
         TMaybe<INodeIndexTabletDatabase::TNodeRef> ChildRef;
+        ui64 RemovedNodeSize = 0;
 
         NProto::TOpLogEntry OpLogEntry;
 
@@ -1012,6 +1013,7 @@ struct TTxIndexTablet
             ParentNode.Clear();
             ChildNode.Clear();
             ChildRef.Clear();
+            RemovedNodeSize = 0;
             OpLogEntry.Clear();
 
             // deliberately not calling TProfileAware::Clear()

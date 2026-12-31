@@ -3360,6 +3360,56 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     }
 
     SERVICE_TEST_DIR_CREATION_IN_SHARDS(
+        ShouldReportRemovedNodeSizeUponUnlinkExternalNode)
+    {
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        const auto dirId =
+            service
+                .CreateNode(
+                    headers,
+                    TCreateNodeArgs::Directory(RootNodeId, "dir"))
+                ->Record.GetNode()
+                .GetId();
+
+        const auto createHandleResponse = service.CreateHandle(
+            headers,
+            fsConfig.FsId,
+            dirId,
+            "file",
+            TCreateHandleArgs::CREATE)->Record;
+        const auto nodeId = createHandleResponse.GetNodeAttr().GetId();
+        const auto handle = createHandleResponse.GetHandle();
+        UNIT_ASSERT_VALUES_UNEQUAL(0, ExtractShardNo(nodeId));
+
+        const auto data = GenerateValidateData(256_KB);
+        service.WriteData(headers, fsConfig.FsId, nodeId, handle, 0, data);
+        service.DestroyHandle(headers, fsConfig.FsId, nodeId, handle);
+
+        service.UnlinkNode(headers, dirId, "file");
+
+        env.GetRegistry()->Update(env.GetRuntime().GetCurrentTime());
+        auto counters = env.GetRuntime().GetAppData().Counters
+            ->FindSubgroup("counters", "filestore")
+            ->FindSubgroup("component", "storage")
+            ->FindSubgroup("type", "hdd");
+        for (const auto* request: {"UnlinkNode", "UnlinkNodeInShard"}) {
+            auto requestCounters = counters->FindSubgroup("request", request);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                1,
+                requestCounters->GetCounter("Count")->GetAtomic(),
+                request);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                data.size(),
+                requestCounters->GetCounter("RequestBytes")->GetAtomic(),
+                request);
+        }
+    }
+
+    SERVICE_TEST_DIR_CREATION_IN_SHARDS(
         ShouldHandleGetNodeAttrByNameRacingWithRenameNodeOverExistingNode)
     {
         TShardedFileSystemConfig fsConfig;
