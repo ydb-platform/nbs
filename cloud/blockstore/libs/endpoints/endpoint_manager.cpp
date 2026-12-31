@@ -13,6 +13,7 @@
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/nbd/device.h>
 #include <cloud/blockstore/libs/nbd/error_handler.h>
+#include <cloud/blockstore/libs/nbd/utils.h>
 #include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
 #include <cloud/blockstore/libs/service/service.h>
@@ -1457,24 +1458,40 @@ NProto::TRefreshEndpointResponse TEndpointManager::RefreshEndpointImpl(
                              << ": NBD device is not ready, retry later");
     }
 
-    if (ipcType == NProto::IPC_NBD &&
-        endpoint->Request->GetNbdDeviceFile() &&
-        !endpoint->Device->SupportsOnlineResize())
-    {
-        return TErrorResponse(
-            E_PRECONDITION_FAILED,
-            "Online resize requires a mapped NBD device");
+    const auto targetSize =
+        sessionInfo.Volume.GetBlocksCount() * sessionInfo.Volume.GetBlockSize();
+    const auto& devicePath = endpoint->Request->GetNbdDeviceFile();
+    const bool canResize = ipcType != NProto::IPC_NBD || !devicePath ||
+                           endpoint->Device->SupportsOnlineResize();
+    if (!canResize) {
+        // allow devices that don't support online resize to finish refresh if
+        // they already have the requested size. this covers the case of csi
+        // driver retrying refresh after restaging
+        const auto [size, error] = NBD::GetDeviceSize(devicePath);
+        if (HasError(error)) {
+            return TErrorResponse(error);
+        }
+        if (size == 0) {
+            return TErrorResponse(
+                E_REJECTED,
+                "NBD device reports zero capacity, retry later");
+        }
+        if (size != targetSize) {
+            return TErrorResponse(
+                E_PRECONDITION_FAILED,
+                "Online resize requires a mapped NBD device");
+        }
     }
 
     endpoint->Volume.SetBlocksCount(sessionInfo.Volume.GetBlocksCount());
     endpoint->Volume.SetBlockSize(sessionInfo.Volume.GetBlockSize());
 
-    auto resize = it->second->Device->Resize(
-        sessionInfo.Volume.GetBlocksCount() *
-        sessionInfo.Volume.GetBlockSize());
-    auto error = Executor->WaitFor(resize);
-    if (HasError(error)) {
-        return TErrorResponse(error);
+    if (canResize) {
+        auto resize = endpoint->Device->Resize(targetSize);
+        auto error = Executor->WaitFor(resize);
+        if (HasError(error)) {
+            return TErrorResponse(error);
+        }
     }
 
     const auto refreshError = listener->RefreshEndpoint(socketPath, sessionInfo.Volume);
