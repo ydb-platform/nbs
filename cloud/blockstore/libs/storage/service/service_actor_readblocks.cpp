@@ -120,20 +120,18 @@ private:
     {
         auto* msg = ev->Get();
 
-        auto error = msg->GetError();
-
-        if (SUCCEEDED(error.GetCode())) {
+        if (SUCCEEDED(msg->GetStatus())) {
             auto sgListOrError = GetSgList(msg->Record, BlockSize);
 
             if (HasError(sgListOrError)) {
-                error = sgListOrError.GetError();
+                *msg->Record.MutableError() = sgListOrError.GetError();
             } else if (auto guard = Request->Get()->Record.Sglist.Acquire()) {
                 const auto& src = sgListOrError.GetResult();
                 size_t bytesCopied = SgListCopy(src, guard.Get());
                 Y_ABORT_UNLESS(bytesCopied == Request->Get()->Record.GetBlocksCount() * BlockSize);
             } else {
-                error.SetCode(E_REJECTED);
-                error.SetMessage("failed to fill output buffer");
+                *msg->Record.MutableError() =
+                    MakeError(E_REJECTED, "failed to fill output buffer");
             }
         }
 

@@ -215,10 +215,20 @@ NProto::TError TRdmaEndpoint::HandleReadBlocksRequest(
     TGuardedBuffer buffer(TString::Uninitialized(BlockSize * request.GetBlocksCount()));
     auto guardedSgList = buffer.GetGuardedSgList();
 
+    // The storage expects one buffer per block. The response is still
+    // serialized from the contiguous list.
+    auto sgListOrError = SgListNormalize(
+        TBlockDataRef(buffer.Get().data(), buffer.Get().size()),
+        BlockSize);
+    if (HasError(sgListOrError)) {
+        return sgListOrError.GetError();
+    }
+
     auto req = std::make_shared<NProto::TReadBlocksLocalRequest>();
     req->CopyFrom(request);
+    req->SetBlockSize(BlockSize);
 
-    req->Sglist = guardedSgList;
+    req->Sglist = guardedSgList.Create(sgListOrError.ExtractResult());
 
     auto future = Session->ReadBlocksLocal(
         std::move(callContext),
@@ -269,12 +279,20 @@ NProto::TError TRdmaEndpoint::HandleWriteBlocksRequest(
 {
     Y_ENSURE_RETURN(requestData.length() > 0, "invalid request");
 
-    TGuardedSgList guardedSgList({
-        { requestData.data(), requestData.length() }
-    });
+    // The storage expects one buffer per block.
+    auto sgListOrError = SgListNormalize(
+        TBlockDataRef(requestData.data(), requestData.length()),
+        BlockSize);
+    if (HasError(sgListOrError)) {
+        return sgListOrError.GetError();
+    }
+
+    TGuardedSgList guardedSgList(sgListOrError.ExtractResult());
 
     auto req = std::make_shared<NProto::TWriteBlocksLocalRequest>();
     req->CopyFrom(request);
+    req->SetBlockSize(BlockSize);
+    req->BlocksCount = requestData.length() / BlockSize;
 
     req->Sglist = guardedSgList;
 

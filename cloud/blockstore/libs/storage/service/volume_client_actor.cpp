@@ -1,5 +1,6 @@
 #include "volume_client_actor.h"
 
+#include "service_actor.h"
 #include "service_events_private.h"
 
 #include <cloud/blockstore/libs/endpoints/endpoint_events.h>
@@ -14,12 +15,15 @@
 #include <cloud/blockstore/libs/storage/model/log_title.h>
 #include <cloud/blockstore/libs/storage/service/service_events_private.h>
 
+#include <cloud/storage/core/libs/common/sglist.h>
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
 
 #include <contrib/ydb/core/tablet/tablet_pipe_client_cache.h>
 #include <contrib/ydb/library/actors/core/actor.h>
 #include <contrib/ydb/library/actors/core/hfunc.h>
 #include <contrib/ydb/library/actors/core/log.h>
+
+#include <util/generic/algorithm.h>
 
 #include <utility>
 
@@ -32,6 +36,54 @@ using namespace NKikimr;
 LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The converters copy exactly as many bytes as the request covers and the
+// partitions index the buffers by block, so the buffers must match the request
+// precisely. A closed SgList is not checked here: such a request fails later
+// with E_REJECTED.
+template <typename TRecord>
+bool HasValidBufferSize(const TRecord& record)
+{
+    auto guard = record.Sglist.Acquire();
+    if (!guard) {
+        return true;
+    }
+
+    return SgListGetSize(guard.Get()) ==
+           CalculateBytesCount(record, record.GetBlockSize());
+}
+
+// Partitions index a local SgList by block, so a read can skip the converter
+// only if its buffers form exactly one entry per block. Larger buffers are
+// split into a new list which refers to the same memory. Returns false if a
+// block is split between buffers; such a request goes through the converter,
+// which copies the data. Expects buffers of a valid size.
+bool NormalizeReadBuffers(NProto::TReadBlocksLocalRequest& record)
+{
+    const ui32 blockSize = record.GetBlockSize();
+
+    auto guard = record.Sglist.Acquire();
+    if (!guard) {
+        return false;
+    }
+
+    // The common case: nothing to split and nothing to allocate.
+    const auto& sglist = guard.Get();
+    if (AllOf(sglist, [=](const auto& b) { return b.Size() == blockSize; })) {
+        return true;
+    }
+
+    auto normalized = SgListNormalize(sglist, blockSize);
+    if (HasError(normalized)) {
+        return false;
+    }
+
+    // The guard is shared with the caller, only this copy of the list changes.
+    record.Sglist.SetSgList(normalized.ExtractResult());
+    return true;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -83,7 +135,10 @@ private:
 
     TActiveRequestMap ActiveRequests;
 
+    // ActiveRequests contains only requests of the current pipe: they are
+    // cancelled on every reset, so HandleResponse can rely on PipeIsLocal.
     TActorId PipeClient;
+    bool PipeIsLocal = false;
 
 public:
     TVolumeClientActor(
@@ -218,10 +273,13 @@ void TVolumeClientActor::HandleConnect(
             LogTitle.GetWithTime().c_str(),
             FormatError(error).c_str());
         PipeClient = {};
+        PipeIsLocal = false;
 
         CancelActiveRequests();
         return;
     }
+
+    PipeIsLocal = msg->ServerId.NodeId() == SelfId().NodeId();
 
     LOG_INFO(
         ctx,
@@ -239,6 +297,7 @@ void TVolumeClientActor::HandleDisconnect(
 
     if (ev->Sender == PipeClient) {
         PipeClient = {};
+        PipeIsLocal = false;
 
         auto error = MakeError(E_REJECTED, "Connection broken");
         OnConnectionError(ctx, error);
@@ -263,6 +322,7 @@ void TVolumeClientActor::HandleResetPipeClient(
     CancelActiveRequests();
     NTabletPipe::CloseClient(ctx, PipeClient);
     PipeClient = {};
+    PipeIsLocal = false;
 }
 
 template <typename TMethod>
@@ -283,6 +343,44 @@ void TVolumeClientActor::HandleRequest(
 
         NCloud::Reply(ctx, *ev, std::move(response));
         return;
+    }
+
+    if constexpr (IsLocalMethod<TMethod>) {
+        auto& record = ev->Get()->Record;
+
+        if (!HasValidBufferSize(record)) {
+            auto response = std::make_unique<typename TMethod::TResponse>(
+                MakeError(
+                    E_ARGUMENT,
+                    "Buffer size does not match the request size"));
+            NCloud::Reply(ctx, *ev, std::move(response));
+            return;
+        }
+
+        // Only reads go through a local pipe as is. The partition may still
+        // use the buffers of a write after a pipe reset has completed the
+        // request for the caller, so a write is always copied. A connecting
+        // pipe can still resolve to a different node and is treated as remote.
+        bool sendLocal = false;
+        if constexpr (IsReadMethod<TMethod>) {
+            sendLocal = PipeIsLocal && NormalizeReadBuffers(record);
+        }
+
+        if (!sendLocal) {
+            // The converter sends an ordinary request back to this actor and
+            // completes the local one when it gets the response.
+            const ui64 blockSize = record.GetBlockSize();
+            if constexpr (IsReadMethod<TMethod>) {
+                NCloud::Register(
+                    ctx,
+                    CreateReadBlocksRemoteActor(ev, blockSize, SelfId()));
+            } else {
+                NCloud::Register(
+                    ctx,
+                    CreateWriteBlocksRemoteActor(ev, blockSize, SelfId()));
+            }
+            return;
+        }
     }
 
     if (!PipeClient) {
@@ -312,9 +410,13 @@ void TVolumeClientActor::HandleRequest(
     // so far we don't support client requests with more than 1 call context
     // except for the batched requests in partition. However in future we may
     // have batching for client requests.
-    TraceSerializer->BuildTraceRequest(
-        *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
-        msg->CallContext->LWOrbit);
+    // A local pipe passes the event with its call context as is, so there is
+    // nothing to serialize.
+    if (!PipeIsLocal) {
+        TraceSerializer->BuildTraceRequest(
+            *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
+            msg->CallContext->LWOrbit);
+    }
 
     auto event = std::make_unique<IEventHandle>(
         ev->Recipient,
@@ -356,54 +458,61 @@ void TVolumeClientActor::HandleResponse(
     const bool invalidSession =
         msg->GetError().GetCode() == E_BS_INVALID_SESSION;
 
-    if (it->second.CallContext->LWOrbit.HasShuttles()) {
-        TraceSerializer->HandleTraceInfo(
-            msg->Record.GetHeaders().GetTrace(),
-            it->second.CallContext->LWOrbit,
-            it->second.SendTime,
-            GetCycleCount());
+    auto& request = it->second;
+
+    // A local pipe shares the call context with the volume, even for requests
+    // sent while the pipe was connecting. Only a remote hop has trace info and
+    // delays to import.
+    if (msg->Record.GetHeaders().HasTrace()) {
+        if (!PipeIsLocal && request.CallContext->LWOrbit.HasShuttles()) {
+            TraceSerializer->HandleTraceInfo(
+                msg->Record.GetHeaders().GetTrace(),
+                request.CallContext->LWOrbit,
+                request.SendTime,
+                GetCycleCount());
+        }
         msg->Record.MutableHeaders()->ClearTrace();
     }
 
     if constexpr (RequiresThrottling<TMethod>) {
         NProto::TThrottlerInfo& throttler =
             *msg->Record.MutableHeaders()->MutableThrottler();
-        const ui64 throttlerDelay = throttler.GetDelay();
-        it->second.CallContext->AddTime(
-            EProcessingStage::Postponed,
-            TDuration::MicroSeconds(throttlerDelay));
+        if (!PipeIsLocal) {
+            request.CallContext->AddTime(
+                EProcessingStage::Postponed,
+                TDuration::MicroSeconds(throttler.GetDelay()));
+            request.CallContext->AddTime(
+                EProcessingStage::Shaping,
+                TDuration::MicroSeconds(throttler.GetShapingDelay()));
+        }
+        request.CallContext->SetPossiblePostponeDuration(TDuration::Zero());
         throttler.SetDelay(0);
-        it->second.CallContext->SetPossiblePostponeDuration(TDuration::Zero());
-
-        it->second.CallContext->AddTime(
-            EProcessingStage::Shaping,
-            TDuration::MicroSeconds(throttler.GetShapingDelay()));
         throttler.SetShapingDelay(0);
     }
 
     LWTRACK(
         ResponseReceivedPipe,
-        it->second.CallContext->LWOrbit,
+        request.CallContext->LWOrbit,
         TMethod::Name,
-        it->second.CallContext->RequestId);
+        request.CallContext->RequestId);
 
     // forward response to the caller
     std::unique_ptr<NActors::IEventHandle> event;
     if (ev->HasEvent()) {
         event = std::make_unique<IEventHandle>(
-            it->second.Request->Sender,
+            request.Request->Sender,
             ev->Sender,
             ev->ReleaseBase().Release(),
             ev->Flags,
-            it->second.Request->Cookie);
+            request.Request->Cookie);
     } else {
         event = std::make_unique<IEventHandle>(
             ev->Type,
             ev->Flags,
-            it->second.Request->Sender,
+            request.Request->Sender,
             ev->Sender,
             ev->ReleaseChainBuffer(),
-            it->second.Request->Cookie);
+            request.Request->Cookie);
     }
 
     ActiveRequests.erase(it);
@@ -421,6 +530,7 @@ void TVolumeClientActor::HandleResponse(
         CancelActiveRequests();
         NTabletPipe::CloseClient(ctx, PipeClient);
         PipeClient = {};
+        PipeIsLocal = false;
     }
 
     ctx.Send(event.release());
