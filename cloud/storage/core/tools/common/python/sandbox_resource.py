@@ -49,8 +49,14 @@ def _request_chunk(
                 f"of {url}, which is expected to be {resource_size} bytes: "
                 f"status {response.status}, Content-Range {content_range}")
 
-        # fails if the response ends too early
-        return response.read()
+        # read() itself fails on a response that ends too early only if the
+        # response has Content-Length
+        chunk = response.read()
+        if len(chunk) != last - first + 1:
+            raise http.client.HTTPException(
+                f"got {len(chunk)} bytes instead of {last - first + 1}")
+
+        return chunk
 
 
 def _download_chunk(
