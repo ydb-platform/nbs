@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from yatest.common import process
 
@@ -9,9 +10,16 @@ from library.python.testing.recipe import declare_recipe, set_env
 from cloud.disk_manager.test.images.recipe.image_file_server_launcher import ImageFileServerLauncher
 from cloud.disk_manager.test.images.recipe.vmdk_image_generator import VMDKImageGenerator
 from cloud.disk_manager.test.images.recipe.raw_image_generator import RawImageGenerator
+from cloud.storage.core.tools.common.python.sandbox_resource import repair_sandbox_resource
 
 
 def start(argv):
+    # resource_id is the id of the image in
+    # cloud/disk_manager/test/images/resources/ya.make
+    def repair_resource(resource_id, path, expected_size):
+        if '--repair-sandbox-resources' in argv:
+            repair_sandbox_resource(resource_id, Path(path), expected_size)
+
     raw_image_file_path = yatest_common.source_path("cloud/disk_manager/test/images/recipe/data/raw.img")
     raw_image_file_size = 67108864
     raw_image_file_server = ImageFileServerLauncher(raw_image_file_path, raw_image_file_size)
@@ -89,6 +97,7 @@ def start(argv):
     vhd_ubuntu1604_image_file_path = yatest_common.build_path("cloud/disk_manager/test/images/resources/vhd_images/ubuntu1604-ci-stable")
     if os.path.exists(vhd_ubuntu1604_image_file_path):
         vhd_ubuntu1604_image_file_size = 4306535424
+        repair_resource("6318551696", vhd_ubuntu1604_image_file_path, vhd_ubuntu1604_image_file_size)
         vhd_ubuntu1604_image_file_server = ImageFileServerLauncher(
             vhd_ubuntu1604_image_file_path,
             vhd_ubuntu1604_image_file_size,
@@ -108,6 +117,7 @@ def start(argv):
     ubuntu1804_image_file_path = yatest_common.build_path("cloud/disk_manager/test/images/resources/qcow2_images/ubuntu-18.04-minimal-cloudimg-amd64.img")
     if os.path.exists(ubuntu1804_image_file_path):
         ubuntu1804_image_file_size = 332595200
+        repair_resource("2951476475", ubuntu1804_image_file_path, ubuntu1804_image_file_size)
         ubuntu1804_image_file_server = ImageFileServerLauncher(
             ubuntu1804_image_file_path,
             ubuntu1804_image_file_size,
@@ -123,6 +133,7 @@ def start(argv):
     ubuntu1604_image_file_path = yatest_common.build_path("cloud/disk_manager/test/images/resources/qcow2_images/ubuntu1604-ci-stable")
     if os.path.exists(ubuntu1604_image_file_path):
         ubuntu1604_image_file_size = 4162256896
+        repair_resource("8091212496", ubuntu1604_image_file_path, ubuntu1604_image_file_size)
         ubuntu1604_image_file_server = ImageFileServerLauncher(
             ubuntu1604_image_file_path,
             ubuntu1604_image_file_size,
@@ -138,6 +149,7 @@ def start(argv):
     ubuntu2204_vmdk_image_file_path = yatest_common.build_path("cloud/disk_manager/test/images/resources/vmdk_images/ubuntu-22.04-jammy-server-cloudimg-amd64.vmdk")
     if os.path.exists(ubuntu2204_vmdk_image_file_path):
         ubuntu2204_vmdk_image_file_size = 667248128
+        repair_resource("4709742882", ubuntu2204_vmdk_image_file_path, ubuntu2204_vmdk_image_file_size)
         ubuntu2204_vmdk_image_file_server = ImageFileServerLauncher(
             ubuntu2204_vmdk_image_file_path,
             ubuntu2204_vmdk_image_file_size,
@@ -154,6 +166,7 @@ def start(argv):
         "cloud/disk_manager/test/images/resources/vmdk_images/windows-vmdk-stream-optimised-multiple-grains.vmdk")
     if os.path.exists(windows_vmdk_image_file_path):
         windows_vmdk_image_file_size = 1354152960
+        repair_resource("5922914799", windows_vmdk_image_file_path, windows_vmdk_image_file_size)
         windows_vmdk_image_file_server = ImageFileServerLauncher(
             windows_vmdk_image_file_path,
             windows_vmdk_image_file_size,
