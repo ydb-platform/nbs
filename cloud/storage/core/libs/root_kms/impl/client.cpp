@@ -2,9 +2,11 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/diagnostics/monitoring.h>
 #include <cloud/storage/core/libs/encryption/encryption_key.h>
 #include <cloud/storage/core/libs/grpc/init.h>
 #include <cloud/storage/core/libs/grpc/time_point_specialization.h>
+#include <cloud/storage/core/libs/grpc/tls_utils.h>
 #include <cloud/storage/core/libs/root_kms/iface/client.h>
 
 #include <contrib/libs/grpc/include/grpcpp/channel.h>
@@ -15,6 +17,7 @@
 #include <contrib/ydb/public/api/client/yc_private/kms/symmetric_crypto_service.grpc.pb.h>
 #include <contrib/ydb/public/api/client/yc_private/kms/symmetric_crypto_service.pb.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/threading/future/future.h>
 
 #include <util/stream/file.h>
@@ -180,6 +183,8 @@ private:
     TGrpcInitializer GrpcInitializer;
 
     const ILoggingServicePtr Logging;
+    const IMonitoringServicePtr Monitoring;
+    const TString CountersGroupName;
 
     const TCreateRootKmsClientParams Params;
 
@@ -193,6 +198,8 @@ private:
 public:
     TRootKmsClient(
         ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring,
+        TString countersGroupName,
         TCreateRootKmsClientParams params);
 
     ~TRootKmsClient() override;
@@ -207,6 +214,7 @@ public:
         -> TFuture<TResultOrError<TEncryptedDataKey>> override;
 
 private:
+    void ReportCertificateExpiration(const TString& certChain);
     void ThreadFn();
 };
 
@@ -214,8 +222,12 @@ private:
 
 TRootKmsClient::TRootKmsClient(
         ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring,
+        TString countersGroupName,
         TCreateRootKmsClientParams params)
     : Logging(std::move(logging))
+    , Monitoring(std::move(monitoring))
+    , CountersGroupName(std::move(countersGroupName))
     , Params(std::move(params))
 {}
 
@@ -233,6 +245,15 @@ void TRootKmsClient::Start()
         .pem_private_key = ReadFile(Params.PrivateKeyFile),
         .pem_cert_chain = ReadFile(Params.CertChainFile)
     };
+
+    // gRPC sends the certificate only together with the private key
+    if (!sslOpts.pem_private_key.empty()) {
+        ReportCertificateExpiration(sslOpts.pem_cert_chain);
+    } else if (Params.CertChainFile) {
+        STORAGE_WARN(
+            "Client certificate " << Params.CertChainFile.Quote()
+            << " is not used: no private key");
+    }
 
     STORAGE_INFO("Connect to " << Params.Address);
 
@@ -299,6 +320,44 @@ auto TRootKmsClient::GenerateDataEncryptionKey(const TString& keyId)
     return future;
 }
 
+void TRootKmsClient::ReportCertificateExpiration(const TString& certChain)
+{
+    const auto& path = Params.CertChainFile;
+    if (!path) {
+        return;
+    }
+
+    auto notAfterTs = NTlsUtils::GetCertificateNotAfterTimestampSec(certChain);
+    if (HasError(notAfterTs)) {
+        STORAGE_WARN(
+            "Unable to parse certificate notAfter date for "
+            << path.Quote() << ": " << FormatError(notAfterTs.GetError()));
+        return;
+    }
+
+    const auto notValidAfter = TInstant::Seconds(notAfterTs.GetResult());
+
+    if (Monitoring) {
+        // The group of ICertificateWatcher, so one alert covers all
+        // certificates. The subgroup keeps the value apart from the watcher's,
+        // which follows the file, if both use the same path.
+        auto counters = Monitoring->GetCounters()
+            ->GetSubgroup("counters", CountersGroupName)
+            ->GetSubgroup("component", "certificates")
+            ->GetSubgroup("path", path)
+            ->GetSubgroup("client", "root_kms");
+
+        *counters->GetCounter("ExpireTs", false) = notValidAfter.Seconds();
+    }
+
+    const auto priority =
+        notValidAfter > TInstant::Now() ? TLOG_INFO : TLOG_WARNING;
+    STORAGE_LOG(
+        priority,
+        "Client certificate " << path.Quote() << " is loaded"
+        << ", expires at " << notValidAfter);
+}
+
 void TRootKmsClient::ThreadFn()
 {
     void* tag = nullptr;
@@ -318,6 +377,8 @@ void TRootKmsClient::ThreadFn()
 
 IRootKmsClientPtr CreateRootKmsClient(
     ILoggingServicePtr logging,
+    IMonitoringServicePtr monitoring,
+    TString countersGroupName,
     TCreateRootKmsClientParams params)
 {
     if (!params.RequestTimeout) {
@@ -326,6 +387,8 @@ IRootKmsClientPtr CreateRootKmsClient(
 
     return std::make_shared<TRootKmsClient>(
         std::move(logging),
+        std::move(monitoring),
+        std::move(countersGroupName),
         std::move(params));
 }
 

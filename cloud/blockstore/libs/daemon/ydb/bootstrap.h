@@ -43,6 +43,13 @@ struct TSpdkParts
     std::function<void(TLog& log)> LogInitializer;
 };
 
+struct TRootKmsClientFactoryArgs
+{
+    TRootKmsConfigPtr Config;
+    ILoggingServicePtr Logging;
+    IMonitoringServicePtr Monitoring;
+};
+
 struct TServerModuleFactories
 {
     TServerModuleFactories();
@@ -70,9 +77,8 @@ struct TServerModuleFactories
         NProto::TGrpcClientConfig config,
         ILoggingServicePtr logging)> KmsClientFactory;
 
-    std::function<IRootKmsClientPtr(
-        const ::NCloud::NProto::TRootKmsConfig& config,
-        ILoggingServicePtr logging)> RootKmsClientFactory;
+    std::function<IRootKmsClientPtr(const TRootKmsClientFactoryArgs& args)>
+        RootKmsClientFactory;
 
     std::function<ITraceServiceClientPtr(
         const ::NCloud::NProto::TGrpcClientConfig& config,

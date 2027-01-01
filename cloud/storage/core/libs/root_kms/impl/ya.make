@@ -11,6 +11,7 @@ PEERDIR(
     cloud/storage/core/libs/grpc
     cloud/storage/core/libs/root_kms/iface
 
+    library/cpp/monlib/dynamic_counters
     library/cpp/threading/future
 
     contrib/ydb/public/api/client/yc_private/kms
