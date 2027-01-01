@@ -97,7 +97,7 @@ type service struct {
 }
 
 func (s *service) validateFilesystemZone(zoneID string) error {
-	if s.factory.HasZone(zoneID) {
+	if s.factory.IsZoneSupported(zoneID) {
 		return nil
 	}
 

@@ -8,7 +8,10 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
+	nfs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/config"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
@@ -31,7 +34,7 @@ func TestFilesystemServiceZoneValidation(t *testing.T) {
 				scheduler: scheduler,
 				config:    &config.FilesystemConfig{},
 			}
-			factory.On("HasZone", "no-nfs").Return(false).Once()
+			factory.On("IsZoneSupported", "no-nfs").Return(false).Once()
 			id := &disk_manager.FilesystemId{
 				ZoneId:       "no-nfs",
 				FilesystemId: "fs",
@@ -177,7 +180,7 @@ func TestDeleteFilesystemZoneExceptions(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, "task", id)
-			factory.AssertNotCalled(t, "HasZone", mock.Anything)
+			factory.AssertNotCalled(t, "IsZoneSupported", mock.Anything)
 			scheduler.AssertExpectations(t)
 		})
 	}
@@ -195,7 +198,7 @@ func TestFilesystemServiceConfiguredZone(t *testing.T) {
 				scheduler: scheduler,
 				config:    &config.FilesystemConfig{},
 			}
-			factory.On("HasZone", "zone").Return(true).Once()
+			factory.On("IsZoneSupported", "zone").Return(true).Once()
 			fsID := &disk_manager.FilesystemId{
 				ZoneId:       "zone",
 				FilesystemId: "fs",
@@ -235,4 +238,46 @@ func TestFilesystemServiceConfiguredZone(t *testing.T) {
 			scheduler.AssertExpectations(t)
 		})
 	}
+}
+
+func TestDeleteFilesystemInUnsupportedZone(t *testing.T) {
+	ctx := context.Background()
+	factory := nfs.NewFactory(
+		ctx,
+		&nfs_config.ClientConfig{SupportedZones: []string{"zone-a"}},
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil,
+	)
+	scheduler := &task_mocks.SchedulerMock{}
+	s := &service{factory: factory, scheduler: scheduler}
+
+	taskID, err := s.DeleteFilesystem(
+		ctx,
+		&disk_manager.DeleteFilesystemRequest{
+			FilesystemId: &disk_manager.FilesystemId{
+				ZoneId:       "zone-b",
+				FilesystemId: "filesystem",
+			},
+		},
+	)
+
+	require.Empty(t, taskID)
+	require.Error(t, err)
+	require.True(t, task_errors.IsPublic(err))
+	status := grpc_status.Convert(err)
+	require.Equal(t, grpc_codes.InvalidArgument, status.Code())
+	require.Len(t, status.Details(), 1)
+	detail, ok := status.Details()[0].(*disk_manager.ErrorDetails)
+	require.True(t, ok)
+	require.False(t, detail.Internal)
+	scheduler.AssertNotCalled(
+		t,
+		"ScheduleNonCancellableTask",
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+	)
 }

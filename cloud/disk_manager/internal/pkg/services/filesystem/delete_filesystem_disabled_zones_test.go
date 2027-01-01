@@ -7,8 +7,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
+	nfs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/config"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	resources_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
@@ -321,4 +325,79 @@ func TestDeleteExternalFilesystemTaskDisabledZonesResumesParent(t *testing.T) {
 	scheduler.AssertNotCalled(t, "ScheduleTask", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	scheduler.AssertNotCalled(t, "WaitTask", mock.Anything, mock.Anything, mock.Anything)
 	mock.AssertExpectationsForObjects(t, storage, nfsFactory, scheduler)
+}
+
+func TestDeleteFilesystemInSupportedDisabledZoneWithoutEndpoints(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		supportedZones []string
+	}{
+		{name: "explicitly supported", supportedZones: []string{"zone-d"}},
+		{name: "empty supported zones"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := logging.SetLogger(
+				context.Background(),
+				logging.NewStderrLogger(logging.WarnLevel),
+			)
+			factory := nfs.NewFactory(
+				ctx,
+				&nfs_config.ClientConfig{SupportedZones: tc.supportedZones},
+				metrics.NewEmptyRegistry(),
+				metrics.NewEmptyRegistry(),
+				nil,
+			)
+			scheduler := tasks_mocks.NewSchedulerMock()
+			storage := resources_mocks.NewStorageMock()
+			execCtx := newExecutionContextMock()
+			var taskRequest *protos.DeleteFilesystemRequest
+			scheduler.On(
+				"ScheduleNonCancellableTask",
+				ctx,
+				"filesystem.DeleteFilesystem",
+				"",
+				"",
+				mock.Anything,
+			).Run(func(args mock.Arguments) {
+				taskRequest = args.Get(4).(*protos.DeleteFilesystemRequest)
+			}).Return("task", nil).Once()
+
+			// Validate and capture the request scheduled by the service.
+			s := &service{factory: factory, scheduler: scheduler}
+			taskID, err := s.DeleteFilesystem(
+				ctx,
+				&disk_manager.DeleteFilesystemRequest{
+					FilesystemId: &disk_manager.FilesystemId{
+						ZoneId:       "zone-d",
+						FilesystemId: "filesystem",
+					},
+				},
+			)
+			require.NoError(t, err)
+			require.Equal(t, "task", taskID)
+			require.NotNil(t, taskRequest)
+			require.NotNil(t, taskRequest.Filesystem)
+			require.Equal(t, "zone-d", taskRequest.Filesystem.ZoneId)
+			require.Equal(t, "filesystem", taskRequest.Filesystem.FilesystemId)
+
+			// Run the scheduled request and verify metadata cleanup.
+			storage.On(
+				"DeleteFilesystem", ctx, "filesystem", "toplevel_task_id",
+				mock.Anything,
+			).Return(&resources.FilesystemMeta{ZoneID: "zone-d"}, nil).Once()
+			storage.On(
+				"FilesystemDeleted", ctx, "filesystem", mock.Anything,
+			).Return(nil).Once()
+			task := &deleteFilesystemTask{
+				storage:       storage,
+				factory:       factory,
+				scheduler:     scheduler,
+				disabledZones: common.NewDisabledZones([]string{"zone-d"}),
+				request:       taskRequest,
+				state:         &protos.DeleteFilesystemTaskState{},
+			}
+			require.NoError(t, task.Run(ctx, execCtx))
+			mock.AssertExpectationsForObjects(t, scheduler, storage, execCtx)
+		})
+	}
 }

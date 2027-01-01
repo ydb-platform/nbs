@@ -133,3 +133,139 @@ func TestValidateClientTimeouts(t *testing.T) {
 		})
 	}
 }
+
+func TestIsZoneSupported(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *nfs_config.ClientConfig
+		zoneID string
+		want   bool
+	}{
+		{
+			name:   "empty list supports unconfigured zone",
+			config: &nfs_config.ClientConfig{},
+			zoneID: "zone-a",
+			want:   true,
+		},
+		{
+			name: "supported zone without endpoints",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a", "zone-b"},
+			},
+			zoneID: "zone-b",
+			want:   true,
+		},
+		{
+			name: "configured endpoints do not imply support",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-b": {Endpoints: []string{"endpoint"}},
+				},
+			},
+			zoneID: "zone-b",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := &factory{config: test.config}
+			require.Equal(t, test.want, f.IsZoneSupported(test.zoneID))
+		})
+	}
+}
+
+func TestValidateZoneConfig(t *testing.T) {
+	withEndpoints := &nfs_config.Zone{Endpoints: []string{"endpoint"}}
+	tests := []struct {
+		name     string
+		config   *nfs_config.ClientConfig
+		disabled []string
+		wantErr  string
+	}{
+		{name: "empty config"},
+		{
+			name: "supported enabled and disabled zones",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a", "zone-b"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-a": withEndpoints,
+				},
+			},
+			disabled: []string{"zone-b"},
+		},
+		{
+			name: "unsupported configured zone",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-b": withEndpoints,
+				},
+			},
+			wantErr: `configured zone "zone-b" is not supported`,
+		},
+		{
+			name: "unsupported disabled zone",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+			},
+			disabled: []string{"zone-b"},
+			wantErr:  `disabled zone "zone-b" is not supported`,
+		},
+		{
+			name: "disabled zone with endpoints",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-a": withEndpoints,
+				},
+			},
+			disabled: []string{"zone-a"},
+		},
+		{
+			name: "enabled zone missing from Zones",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+			},
+		},
+		{
+			name: "enabled zone without endpoints",
+			config: &nfs_config.ClientConfig{
+				SupportedZones: []string{"zone-a"},
+				Zones: map[string]*nfs_config.Zone{
+					"zone-a": {},
+				},
+			},
+		},
+		{
+			name: "empty supported list accepts configured and disabled zones",
+			config: &nfs_config.ClientConfig{
+				Zones: map[string]*nfs_config.Zone{
+					"zone-a": withEndpoints,
+				},
+			},
+			disabled: []string{"zone-b"},
+		},
+		{
+			name: "empty supported list accepts disabled configured zone",
+			config: &nfs_config.ClientConfig{
+				Zones: map[string]*nfs_config.Zone{
+					"zone-a": withEndpoints,
+				},
+			},
+			disabled: []string{"zone-a"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateZoneConfig(test.config, test.disabled)
+			if len(test.wantErr) != 0 {
+				require.EqualError(t, err, test.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}

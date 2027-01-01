@@ -267,7 +267,7 @@ type Client interface {
 ////////////////////////////////////////////////////////////////////////////////
 
 type Factory interface {
-	HasZone(zoneID string) bool
+	IsZoneSupported(zoneID string) bool
 
 	NewClient(ctx context.Context, zoneID string) (Client, error)
 

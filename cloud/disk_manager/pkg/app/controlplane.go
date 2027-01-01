@@ -339,6 +339,15 @@ func initControlplane(
 	backupS3 *backup.S3,
 ) (serve func() error, err error) {
 
+	err = nfs.ValidateZoneConfig(
+		config.GetNfsConfig(),
+		config.GetDisabledZonesConfig().GetZones(),
+	)
+	if err != nil {
+		logging.Error(ctx, "Invalid NFS zone configuration: %v", err)
+		return nil, err
+	}
+
 	logging.Info(ctx, "Initializing pool storage")
 	poolMetricsRegistry := mon.NewRegistry("pools")
 	poolStorage, err := pools_storage.NewStorage(

@@ -13,7 +13,7 @@ type FactoryMock struct {
 	mock.Mock
 }
 
-func (f *FactoryMock) HasZone(zoneID string) bool {
+func (f *FactoryMock) IsZoneSupported(zoneID string) bool {
 	return f.Called(zoneID).Bool(0)
 }
 
