@@ -151,7 +151,8 @@ class Ydb:
             additional_log_configs=None,
             bs_cache_file_path=None,
             grpc_ssl_enable=False,
-            extra_feature_flags=()):
+            extra_feature_flags=(),
+            use_ic_rdma_interface=""):
         if binary_path is None:
             binary_path = ydb_binary_path()
 
@@ -171,11 +172,16 @@ class Ydb:
             dynamic_storage_pools=list(dynamic_storage_pools),
         )
 
-        if enable_external_data_channel:
-            ic_config = configurator.yaml_config.setdefault(
+        ic_config = configurator.yaml_config.setdefault(
                 "interconnect_config",
                 {})
-            ic_config["enable_external_data_channel"] = True
+
+        if enable_external_data_channel or use_ic_rdma_interface:
+            ic_config["enable_external_data_channel"] = enable_external_data_channel
+
+        if use_ic_rdma_interface:
+            ic_config["use_rdma"] = True
+            ic_config["rdma_interface"] = use_ic_rdma_interface
 
         cluster = kikimr_cluster_factory(configurator=configurator)
         cluster.start()

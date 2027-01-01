@@ -79,7 +79,7 @@ std::shared_ptr<TRdmaCtx> TRdmaCtx::Create(std::shared_ptr<TDeviceCtx> deviceCtx
         return nullptr;
     }
 
-    ibv_gid gid;
+    ibv_gid gid{};
     err = ibv_query_gid(deviceCtx->Context, portNum, gidIndex, &gid);
     if (err) {
         Cerr << "ibv_query_gid failed on {device# " << deviceName << ", port# " << (int)portNum << ", gidIndex# " << gidIndex << "} : " << strerror(errno) << Endl;

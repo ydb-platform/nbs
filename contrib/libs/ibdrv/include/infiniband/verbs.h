@@ -45,6 +45,12 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <infiniband/verbs_api.h>
+#include <util/system/compiler.h>
+
+#if defined(_msan_enabled_) && defined(__cplusplus)
+#include <util/generic/scope.h>
+#include <sanitizer/msan_interface.h>
+#endif
 
 #ifdef __cplusplus
 #include <limits>
@@ -2320,6 +2326,13 @@ static inline int ___ibv_query_port(struct ibv_context *context,
 				    uint8_t port_num,
 				    struct ibv_port_attr *port_attr)
 {
+#if defined(_msan_enabled_) && defined(__cplusplus)
+	__msan_scoped_disable_interceptor_checks();
+	Y_DEFER {
+		__msan_unpoison(port_attr, sizeof(*port_attr));
+		__msan_scoped_enable_interceptor_checks();
+	};
+#endif
 	struct verbs_context *vctx = verbs_get_ctx_op(context, query_port);
 
 	if (!vctx) {
@@ -3267,6 +3280,10 @@ static inline int ibv_destroy_rwq_ind_table(struct ibv_rwq_ind_table *rwq_ind_ta
 static inline int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr,
 				struct ibv_send_wr **bad_wr)
 {
+#if defined(_msan_enabled_) && defined(__cplusplus)
+	__msan_scoped_disable_interceptor_checks();
+	Y_DEFER { __msan_scoped_enable_interceptor_checks(); };
+#endif
 	return qp->context->ops.post_send(qp, wr, bad_wr);
 }
 
