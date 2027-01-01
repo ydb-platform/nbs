@@ -1,7 +1,9 @@
 GO_TEST()
 
 GO_TEST_SRCS(
+    postponed_deleting_test.go
     restore_test.go
+    snapshot_readiness_test.go
 )
 
 SIZE(MEDIUM)

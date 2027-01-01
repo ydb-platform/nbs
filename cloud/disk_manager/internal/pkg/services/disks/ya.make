@@ -24,6 +24,8 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    create_disk_backup_source_test.go
+    create_disk_disabled_zones_test.go
     create_disk_from_base_disk_task_test.go
     create_empty_disk_task_test.go
     create_overlay_disk_task_test.go

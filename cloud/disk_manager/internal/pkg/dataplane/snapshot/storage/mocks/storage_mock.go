@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
@@ -41,6 +42,16 @@ func (s *StorageMock) SnapshotCreated(
 }
 
 func (s *StorageMock) DeletingSnapshot(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) (*storage.SnapshotMeta, error) {
+
+	args := s.Called(ctx, snapshotID, taskID)
+	return args.Get(0).(*storage.SnapshotMeta), args.Error(1)
+}
+
+func (s *StorageMock) DeletingSnapshotOrPostpone(
 	ctx context.Context,
 	snapshotID string,
 	taskID string,
@@ -166,6 +177,16 @@ func (s *StorageMock) CheckSnapshotReady(
 
 	args := s.Called(ctx, snapshotID)
 	return args.Get(0).(storage.SnapshotMeta), args.Error(1)
+}
+
+func (s *StorageMock) CheckSnapshotReadyOrBackedUp(
+	ctx context.Context,
+	snapshotID string,
+) (*storage.SnapshotMeta, error) {
+
+	args := s.Called(ctx, snapshotID)
+	meta, _ := args.Get(0).(*storage.SnapshotMeta)
+	return meta, args.Error(1)
 }
 
 func (s *StorageMock) CheckSnapshotAlive(

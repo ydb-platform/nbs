@@ -416,11 +416,81 @@ func (s *storageYDB) snapshotCreated(
 	return tx.Commit(ctx)
 }
 
+func (s *storageYDB) postponeSnapshotDeletionIfNeeded(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+	deletingAt time.Time,
+) error {
+
+	res, err := tx.Execute(
+		ctx,
+		fmt.Sprintf(
+			`
+			--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			select coalesce(use_backup_s3_fallback, false)
+				as use_backup_s3_fallback
+			from config where id = 0ul;
+		`,
+			s.tablesPath,
+		),
+	)
+	if err != nil {
+		return err
+	}
+	defer res.Close()
+
+	useBackupS3Fallback := false
+	if res.NextResultSet(ctx) && res.NextRow() {
+		err = res.ScanNamed(
+			persistence.OptionalWithDefault(
+				"use_backup_s3_fallback",
+				&useBackupS3Fallback,
+			),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return err
+	}
+
+	if useBackupS3Fallback {
+		_, err = tx.Execute(
+			ctx,
+			fmt.Sprintf(
+				`
+				--!syntax_v1
+				pragma TablePathPrefix = "%v";
+				declare $id as Utf8;
+				declare $deleting_at as Timestamp;
+				insert into postponed_deleting (snapshot_id, deleting_at)
+				values ($id, $deleting_at);
+			`,
+				s.tablesPath,
+			),
+			persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
+			persistence.ValueParam(
+				"$deleting_at", persistence.TimestampValue(deletingAt),
+			),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (s *storageYDB) deletingSnapshot(
 	ctx context.Context,
 	session *persistence.Session,
 	snapshotID string,
 	taskID string,
+	allowPostponement bool,
 ) (deleting *SnapshotMeta, err error) {
 
 	defer s.metrics.StatOperation("deletingSnapshot")(&err)
@@ -452,6 +522,18 @@ func (s *storageYDB) deletingSnapshot(
 	states, err := scanSnapshotStates(ctx, res)
 	if err != nil {
 		return nil, err
+	}
+
+	if allowPostponement && len(states) == 0 {
+		err = s.postponeSnapshotDeletionIfNeeded(
+			ctx,
+			tx,
+			snapshotID,
+			deletingAt,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// A backup copy holds the snapshot: deletion waits until it ends. Both
@@ -567,6 +649,7 @@ func (s *storageYDB) GetSnapshotsToDelete(
 		select *
 		from deleting
 		where deleting_at < $deleting_before
+		and snapshot_id not in (select snapshot_id from postponed_deleting)
 		limit $limit
 	`, s.tablesPath),
 		persistence.ValueParam("$deleting_before", persistence.TimestampValue(deletingBefore)),
@@ -1071,6 +1154,75 @@ func (s *storageYDB) CheckSnapshotReady(
 	}
 
 	return *state.toSnapshotMeta(), nil
+}
+
+func (s *storageYDB) CheckSnapshotReadyOrBackedUp(
+	ctx context.Context,
+	snapshotID string,
+) (*SnapshotMeta, error) {
+
+	res, err := s.db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+
+		select * from snapshots where id = $id;
+		select coalesce(use_backup_s3_fallback, false) as use_backup_s3_fallback
+		from config where id = 0ul;
+	`, s.tablesPath,
+	),
+		persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	var state *snapshotState
+	if res.NextResultSet(ctx) && res.NextRow() {
+		value, err := scanSnapshotState(res)
+		if err != nil {
+			return nil, err
+		}
+
+		state = &value
+	}
+
+	useBackupS3Fallback := false
+	if res.NextResultSet(ctx) && res.NextRow() {
+		err = res.ScanNamed(
+			persistence.OptionalWithDefault(
+				"use_backup_s3_fallback",
+				&useBackupS3Fallback,
+			),
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err = res.Err(); err != nil {
+		return nil, task_errors.NewRetriableError(err)
+	}
+
+	if state == nil {
+		if useBackupS3Fallback {
+			// Snapshot was not found in the database but it may be present in backup S3.
+			return nil, nil
+		}
+
+		return nil, task_errors.NewSilentNonRetriableErrorf(
+			"snapshot with id %v is not found", snapshotID,
+		)
+	}
+
+	if state.status != snapshotStatusReady {
+		return nil, task_errors.NewSilentNonRetriableErrorf(
+			"snapshot with id %v is not ready", snapshotID,
+		)
+	}
+
+	return state.toSnapshotMeta(), nil
 }
 
 func (s *storageYDB) CheckSnapshotAlive(

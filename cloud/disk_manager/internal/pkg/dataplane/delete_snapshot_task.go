@@ -45,7 +45,11 @@ func (t *deleteSnapshotTask) deletingSnapshot(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	snapshotMeta, err := t.storage.DeletingSnapshot(ctx, t.request.SnapshotId, execCtx.GetTaskID())
+	snapshotMeta, err := t.storage.DeletingSnapshotOrPostpone(
+		ctx,
+		t.request.SnapshotId,
+		execCtx.GetTaskID(),
+	)
 	if err != nil {
 		return err
 	}
@@ -55,7 +59,8 @@ func (t *deleteSnapshotTask) deletingSnapshot(
 		if t.disabledZones.IsDisabled(zoneID) {
 			logging.Warn(
 				ctx,
-				"Skipping checkpoint %v deletion for snapshot %v, disk %v: zone %v is disabled",
+				"Skipping checkpoint %v deletion for snapshot %v, "+
+					"disk %v: zone %v is disabled",
 				snapshotMeta.CheckpointID,
 				t.request.SnapshotId,
 				snapshotMeta.Disk.DiskId,

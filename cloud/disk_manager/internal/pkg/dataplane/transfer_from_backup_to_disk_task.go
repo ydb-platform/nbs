@@ -75,6 +75,10 @@ func (t *transferFromBackupToDiskTask) Run(
 		return err
 	}
 
+	if t.request.SrcDiskId != "" && loaded.Meta.DiskID != t.request.SrcDiskId {
+		return errors.NewNonRetriableErrorf("backup source disk does not match request")
+	}
+
 	err = t.pinBackup(
 		ctx,
 		execCtx,
@@ -105,7 +109,8 @@ func (t *transferFromBackupToDiskTask) Run(
 		t.request.DstDisk,
 		t.request.DstEncryption,
 		chunkSize,
-		t.config.GetTransferFromBackupToDiskIgnoreZeroChunks(),
+		t.config.GetTransferFromBackupToDiskIgnoreZeroChunks() &&
+			!t.request.WriteZeroChunks,
 		0, // Fill generation.
 		0, // Fill sequence number.
 	)

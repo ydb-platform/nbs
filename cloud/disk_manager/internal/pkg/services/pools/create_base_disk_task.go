@@ -5,6 +5,7 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
@@ -105,6 +106,8 @@ func (t *createBaseDiskTask) Run(
 					return err
 				}
 			} else {
+				srcKind := dataplane_protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE
+
 				taskID, err = t.scheduler.ScheduleZonalTask(
 					headers.SetIncomingIdempotencyKey(
 						ctx,
@@ -115,6 +118,7 @@ func (t *createBaseDiskTask) Run(
 					zoneID,
 					&dataplane_protos.TransferFromSnapshotToDiskRequest{
 						SrcSnapshotId: t.request.SrcImageId,
+						SrcKind:       srcKind,
 						DstDisk:       t.request.BaseDisk,
 					},
 				)

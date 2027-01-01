@@ -91,6 +91,14 @@ type Storage interface {
 		encryption *types.EncryptionDesc,
 	) error
 
+	// Marks the snapshot as deleting. For absent snapshots, backup S3 fallback
+	// postpones physical cleanup until their postponed_deleting marker is removed.
+	DeletingSnapshotOrPostpone(
+		ctx context.Context,
+		snapshotID string,
+		taskID string,
+	) (*SnapshotMeta, error)
+
 	DeletingSnapshot(
 		ctx context.Context,
 		snapshotID string,
@@ -150,6 +158,13 @@ type Storage interface {
 		ctx context.Context,
 		snapshotID string,
 	) (SnapshotMeta, error)
+
+	// Returns nil metadata only if the snapshot is absent and backup S3
+	// fallback is explicitly enabled.
+	CheckSnapshotReadyOrBackedUp(
+		ctx context.Context,
+		snapshotID string,
+	) (*SnapshotMeta, error)
 
 	CheckSnapshotAlive(ctx context.Context, snapshotID string) error
 

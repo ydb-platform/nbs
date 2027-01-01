@@ -26,15 +26,16 @@ SRCS(
     register.go
     register_restore.go
     replicate_disk_task.go
-    schedule_backup_chunks_tasks.go
-    transfer_from_backup_to_disk_task.go
     restore_snapshot_data_task.go
     restore_snapshots_dataplane_data_task.go
+    schedule_backup_chunks_tasks.go
+    transfer_from_backup_to_disk_task.go
     transfer_from_disk_to_disk_task.go
     transfer_from_snapshot_to_disk_task.go
 )
 
 GO_TEST_SRCS(
+    snapshot_fallback_task_test.go
     export_snapshot_checkpoint_test.go
     export_snapshot_errors_test.go
     export_image_task_test.go
