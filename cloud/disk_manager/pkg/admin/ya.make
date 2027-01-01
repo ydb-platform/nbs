@@ -1,6 +1,8 @@
 GO_LIBRARY()
 
 SRCS(
+    recovery_backup.go
+    restore_backup_chunks_to_normal_s3.go
     common.go
     disks.go
     export.go
@@ -22,6 +24,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_backup_chunks_to_normal_s3_test.go
     restore_snapshot_test.go
     restore_snapshots_dataplane_data_test.go
     export_task_test.go

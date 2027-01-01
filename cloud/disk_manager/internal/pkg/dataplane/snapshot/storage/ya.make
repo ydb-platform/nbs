@@ -1,6 +1,7 @@
 GO_LIBRARY()
 
 SRCS(
+    backup_chunks_copy.go
     common.go
     factory.go
     restore.go

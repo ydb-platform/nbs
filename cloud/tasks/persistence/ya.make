@@ -15,8 +15,9 @@ SRCS(
 )
 
 GO_TEST_SRCS(
-    s3_test.go
     s3_export_test.go
+    s3_list_test.go
+    s3_test.go
     ydb_test.go
 
     availability_monitoring_test.go
