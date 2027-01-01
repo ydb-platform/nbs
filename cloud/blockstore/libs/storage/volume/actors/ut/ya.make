@@ -12,6 +12,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
     contrib/ydb/library/actors/testlib
 )
 

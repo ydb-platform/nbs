@@ -11,4 +11,8 @@ SRCS(
     replica_table_ut.cpp
 )
 
+PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
+)
+
 END()

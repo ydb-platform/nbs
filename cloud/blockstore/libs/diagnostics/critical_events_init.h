@@ -23,7 +23,4 @@ void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 
 NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler();
 
-// For unit test purposes
-void ResetVolumeCriticalEventsCounter();
-
 }   // namespace NCloud::NBlockStore

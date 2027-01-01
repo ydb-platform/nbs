@@ -26,6 +26,7 @@ PEERDIR(
     cloud/blockstore/libs/storage/api
     cloud/blockstore/libs/storage/disk_registry/testlib
     cloud/blockstore/libs/storage/testlib
+    cloud/storage/core/libs/diagnostics/testlib
     library/cpp/testing/unittest
     contrib/ydb/core/testlib/basics
 )

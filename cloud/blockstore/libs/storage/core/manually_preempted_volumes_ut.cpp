@@ -2,14 +2,33 @@
 
 #include "config.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/folder/tempdir.h>
 #include <util/stream/file.h>
 
 namespace NCloud::NBlockStore::NStorage {
+
+namespace {
+
+// Initialize an isolated counter for synchronous file-error reports.
+NMonitoring::TDynamicCounters::TCounterPtr InitFileErrorCounter()
+{
+    auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+    NBlockStore::InitCriticalEventsCounter(counters);
+    auto counter = counters->FindCounter(
+        GetCriticalEventForManuallyPreemptedVolumesFileError());
+    UNIT_ASSERT(counter);
+    return counter;
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -88,14 +107,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 2);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 0);
 
         auto volume1res = loaded->GetVolume("volume1");
         UNIT_ASSERT_VALUES_EQUAL(volume1res.has_value(), true);
@@ -133,14 +151,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 0);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 0);
     }
 
     Y_UNIT_TEST(ShouldRaiseCriticalEventIfFileIsBroken)
@@ -166,14 +183,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 0);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 1);
     }
 
     Y_UNIT_TEST(ShouldCreateManuallyPreemptedVolumesFileIfItDoesNotExist)
@@ -192,14 +208,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
         UNIT_ASSERT(!fpath.IsFile());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 0);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 0);
         UNIT_ASSERT(fpath.IsFile());
     }
 
@@ -217,14 +232,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 0);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 1);
         UNIT_ASSERT(!fpath.IsFile());
     }
 
@@ -245,14 +259,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         TLog log;
-        TVector<TString> criticalEvents;
+        auto counter = InitFileErrorCounter();
         auto loaded = CreateManuallyPreemptedVolumes(
             storageConfig,
-            log,
-            criticalEvents);
+            log);
 
         UNIT_ASSERT_VALUES_EQUAL(loaded->GetSize(), 0);
-        UNIT_ASSERT_VALUES_EQUAL(criticalEvents.size(), 0);
+        UNIT_ASSERT_VALUES_EQUAL(counter->Val(), 0);
     }
 }
 

@@ -15,6 +15,7 @@ SRCS(
 PEERDIR(
     cloud/filestore/libs/rdma_test
     cloud/filestore/libs/storage/testlib
+    cloud/storage/core/libs/diagnostics/testlib
     contrib/ydb/core/testlib
 )
 

@@ -22,6 +22,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
     cloud/storage/core/libs/file_backed_containers
 )
 

@@ -25,6 +25,7 @@ PEERDIR(
     cloud/blockstore/libs/rdma_test
     cloud/blockstore/libs/storage/testlib
     cloud/blockstore/libs/storage/disk_agent/actors
+    cloud/storage/core/libs/diagnostics/testlib
 )
 
 END()

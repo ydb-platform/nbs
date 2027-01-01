@@ -3,6 +3,7 @@
 #include "public.h"
 
 #include "critical_events_init.h"
+#include "critical_events_private.h"
 
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/stats_handler.h>
@@ -234,13 +235,15 @@ NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler()
     return std::make_shared<TCriticalEventsStatsHandler>();
 }
 
-// For unit test purposes
-void ResetVolumeCriticalEventsCounter()
+void NPrivate::ResetVolumeCriticalEventsReporting()
 {
     with_lock (VolumeCriticalEvents.Lock) {
         VolumeCriticalEvents.Counters.clear();
         VolumeCriticalEvents.CountersRoot.Reset();
     }
+
+    InitVolumeCriticalEventsReportingMode(
+        NProto::EVolumeCriticalEventsReportingMode::APP_ONLY);
 }
 
 #define BLOCKSTORE_DEFINE_CRITICAL_EVENT_ROUTINE(name)                         \
