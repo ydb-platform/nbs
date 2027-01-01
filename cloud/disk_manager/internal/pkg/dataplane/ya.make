@@ -24,9 +24,11 @@ SRCS(
     migrate_snapshot.go
     migrate_snapshot_database_task.go
     register.go
+    register_restore.go
     replicate_disk_task.go
     schedule_backup_chunks_tasks.go
     transfer_from_backup_to_disk_task.go
+    restore_snapshot_data_task.go
     transfer_from_disk_to_disk_task.go
     transfer_from_snapshot_to_disk_task.go
 )
@@ -45,6 +47,7 @@ GO_TEST_SRCS(
     replicate_disk_task_test.go
     schedule_backup_chunks_tasks_test.go
     transfer_from_backup_to_disk_task_test.go
+    restore_snapshot_task_test.go
 )
 
 END()
@@ -63,6 +66,7 @@ RECURSE(
 )
 
 RECURSE_FOR_TESTS(
+    restore_task_tests
     tasks_tests
     tests
     transfer_tests

@@ -3,6 +3,7 @@ PROTO_LIBRARY()
 ONLY_TAGS(GO_PROTO)
 
 SRCS(
+    backup_source_kind.proto
     export_snapshot_task.proto
     backup_chunk_map.proto
     backup_chunks_task.proto
@@ -22,6 +23,7 @@ SRCS(
     replicate_disk_task.proto
     schedule_backup_chunks_tasks.proto
     transfer_from_backup_to_disk_task.proto
+    restore_snapshot_data_task.proto
     transfer_from_disk_to_disk_task.proto
     transfer_from_snapshot_to_disk_task.proto
 )

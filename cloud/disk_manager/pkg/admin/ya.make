@@ -21,6 +21,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    restore_snapshot_test.go
     export_task_test.go
     images_export_test.go
     snapshots_export_s3_test.go

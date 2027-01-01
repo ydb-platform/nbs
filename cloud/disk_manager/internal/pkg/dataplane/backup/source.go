@@ -2,9 +2,13 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	dataplane_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/metrics"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -176,4 +180,85 @@ func NewBackupSource(
 		storageSize: storageSize,
 		metrics:     metrics,
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// SnapshotMetaData is the portable metadata and indexed chunk map of one backup.
+// Empty IDs represent zero-filled chunks in the current backup format.
+type SnapshotMetaData struct {
+	Meta     SnapshotMeta
+	ChunkIDs []string
+}
+
+// ReadSnapshotMetaData reads metadata only. It never reads or transfers chunk data.
+func ReadSnapshotMetaData(
+	ctx context.Context,
+	store ObjectReader,
+	diskID string,
+	snapshotID string,
+	kind protos.BackupSourceKind,
+) (SnapshotMetaData, error) {
+
+	var key string
+
+	if snapshotID == "" {
+		return SnapshotMetaData{}, task_errors.NewNonRetriableErrorf("snapshot id is empty")
+	}
+
+	switch kind {
+	case protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT:
+		if diskID == "" {
+			return SnapshotMetaData{}, task_errors.NewNonRetriableErrorf("disk id is empty")
+		}
+		key = SnapshotMetaKey(diskID, snapshotID)
+	case protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE:
+		key = ImageMetaKey(snapshotID)
+	default:
+		return SnapshotMetaData{}, task_errors.NewNonRetriableErrorf("unknown backup kind %v", kind)
+	}
+
+	object, err := store.GetObject(ctx, key)
+	if err != nil {
+		return SnapshotMetaData{}, err
+	}
+
+	// Both metadata formats have the same fields needed for a dataplane restore.
+	// Images retain their source disk as provenance, not as an incremental base.
+	var m SnapshotMeta
+
+	if err = json.Unmarshal(object.Data, &m); err != nil {
+		return SnapshotMetaData{}, task_errors.NewNonRetriableError(err)
+	}
+
+	if kind == protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE {
+		var image ImageMeta
+
+		if err = json.Unmarshal(object.Data, &image); err != nil {
+			return SnapshotMetaData{}, task_errors.NewNonRetriableError(err)
+		}
+
+		m.DiskID = image.SrcDiskID
+	}
+
+	if m.ID != snapshotID || (kind == protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT && m.DiskID != diskID) || m.CreatingAt.IsZero() {
+		return SnapshotMetaData{}, task_errors.NewNonRetriableErrorf("invalid metadata for %s", snapshotID)
+	}
+
+	object, err = store.GetObject(ctx, ChunkMapKey(m.ID))
+	if err != nil {
+		return SnapshotMetaData{}, err
+	}
+
+	chunkMap := &protos.BackupChunkMap{}
+
+	if err = proto.Unmarshal(object.Data, chunkMap); err != nil {
+		return SnapshotMetaData{}, task_errors.NewNonRetriableError(err)
+	}
+
+	if uint64(len(chunkMap.ChunkIds)) > math.MaxUint32 {
+		return SnapshotMetaData{}, task_errors.NewNonRetriableErrorf("invalid chunk count for %s", m.ID)
+	}
+
+	return SnapshotMetaData{Meta: m, ChunkIDs: chunkMap.ChunkIds}, nil
 }

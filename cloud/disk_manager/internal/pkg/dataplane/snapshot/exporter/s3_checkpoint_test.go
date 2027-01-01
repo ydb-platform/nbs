@@ -170,6 +170,8 @@ func TestS3CheckpointWriteFailure(t *testing.T) {
 	for _, duringUpload := range []bool{false, true} {
 		t.Run(fmt.Sprint(duringUpload), func(t *testing.T) {
 			options := s3TestOptions()
+			// Use one part so no earlier completion can rewrite the checkpoint.
+			options.PartSize = 4 * chunkSize
 			dir := t.TempDir()
 			options.ProgressFile = filepath.Join(dir, "progress.json")
 			dest := newS3TestDestination()
