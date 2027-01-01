@@ -86,7 +86,11 @@ void ConvertStat(
         bfree = info.GetBlocksCount() - stats.GetUsedBlocksCount();
     }
 
-    ui64 ffree = info.GetNodesCount() - stats.GetUsedNodesCount();
+    ui64 ffree = 0;
+    // it is possible to use a little bit more nodes
+    if (info.GetNodesCount() > stats.GetUsedNodesCount()) {
+        ffree = info.GetNodesCount() - stats.GetUsedNodesCount();
+    }
 
     // Optimal transfer block size
     st.f_bsize = info.GetBlockSize();
