@@ -140,7 +140,7 @@ func (m *mounter) Resize(devicePath string, deviceMountPath string) (bool, error
 }
 
 func (m *mounter) FormatAndMount(source string, target string, fsType string, options []string) error {
-	formatOptions := []string{"-t", fsType}
+	var formatOptions []string
 	if fsType == "ext4" {
 		formatOptions = append(formatOptions, "-E", "nodiscard")
 	}

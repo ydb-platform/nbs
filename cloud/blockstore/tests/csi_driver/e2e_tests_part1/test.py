@@ -101,9 +101,10 @@ def test_nbs_csi_driver_volume_stat(mapped_nbd):
         csi.cleanup_after_test(env, volume_name, access_type, [pod_id])
 
 
-@pytest.mark.parametrize('fs_type', ["ext4", "xfs"])
-def test_node_volume_expand(fs_type):
-    env, run = csi.init(mapped_nbd=True)
+@pytest.mark.parametrize("mapped_nbd", [True, False], ids=["mapped", "raw"])
+@pytest.mark.parametrize("fs_type", ["ext4", "xfs"])
+def test_node_volume_expand(fs_type, mapped_nbd):
+    env, _ = csi.init(mapped_nbd=mapped_nbd)
     try:
         volume_name = "example-disk"
         volume_size = 1024 ** 3
@@ -112,10 +113,24 @@ def test_node_volume_expand(fs_type):
         access_type = "mount"
         env.csi.create_volume(name=volume_name, size=volume_size)
 
-        env.csi.stage_volume(volume_name, access_type)
+        env.csi.stage_volume(volume_name, access_type, fs_type=fs_type)
         env.csi.publish_volume(pod_id, volume_name, pod_name, access_type, fs_type)
 
         new_volume_size = 2 * volume_size
+        if not mapped_nbd:
+            initial_size = env.csi.volumestats(pod_id, volume_name)["usage"][0]["total"]
+            with pytest.raises(subprocess.CalledProcessError) as error:
+                env.csi.expand_volume(pod_id, volume_name, new_volume_size, access_type)
+            assert "code = FailedPrecondition" in error.value.stderr, error.value.stderr
+            assert "Failed to resize device" in error.value.stderr, error.value.stderr
+
+            # second expand is expected to succeed after restage
+            env.csi.unpublish_volume(pod_id, volume_name, access_type)
+            env.csi.unstage_volume(volume_name)
+            env.csi.stage_volume(volume_name, access_type, fs_type=fs_type)
+            env.csi.publish_volume(pod_id, volume_name, pod_name, access_type, fs_type)
+            assert env.csi.volumestats(pod_id, volume_name)["usage"][0]["total"] == initial_size
+
         env.csi.expand_volume(pod_id, volume_name, new_volume_size, access_type)
 
         stats = env.csi.volumestats(pod_id, volume_name)

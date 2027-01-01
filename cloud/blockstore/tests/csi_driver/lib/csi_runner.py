@@ -198,7 +198,8 @@ class NbsCsiDriverRunner:
             vhost_request_queues_count: int = 8,
             instance_id: str = "example-instance-id",
             staging_target_path: str = "",
-            access_mode: str = "single-node-writer"):
+            access_mode: str = "single-node-writer",
+            fs_type: str = ""):
         args = [
             "stagevolume",
             "--volume-id",
@@ -209,6 +210,8 @@ class NbsCsiDriverRunner:
             str(vhost_request_queues_count),
         ]
         args += ["--instance-id", instance_id, "--access-mode", access_mode]
+        if fs_type:
+            args += ["--fs-type", fs_type]
         if staging_target_path:
             args += ["--staging-target-path", staging_target_path]
         if is_nfs:

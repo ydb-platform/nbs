@@ -1,10 +1,19 @@
 # Volume expansion
 
-In pod mode, online expansion is enabled by default. The driver advertises
-node expansion only: `NodeExpandVolume` grows the NBS disk, refreshes the NBD
-endpoint, and expands the filesystem.
+## Online expansion in pod mode
 
-To require offline expansion, pass `--offline-resize` to the
+Pod mode defaults to online node expansion, which requires mapped NBD.
+Enable `AutomaticNbdDeviceManagement`, `NbdDeviceMapperEnabled` and
+`NbdNetlink` on the NBS server. Mapping is off by default, restage existing
+volumes to pick up the new config.
+
+On raw NBD, disk can grow before endpoint refresh fails with
+`FailedPrecondition`. Restage the volume to expose new capacity. Expansion retry
+can finish resizing the filesystem.
+
+## Offline expansion in pod mode
+
+For raw NBD devices, use offline expansion. Pass `--offline-resize` to the
 CSI driver in the controller Deployment and node DaemonSet. The driver
 advertises `VolumeExpansion.OFFLINE` and rejects controller expansion with
 `FailedPrecondition` while `StatVolume` reports clients. A failed `StatVolume`

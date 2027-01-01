@@ -550,6 +550,9 @@ def test_resize_device(env, nbs_cli, nbd_netlink, nbd_request_timeout, mapped, s
         start_endpoint()
         fill_device(new_size)
         check_device(new_size)
+        if not mapped:
+            result = nbs_cli("refreshendpoint", "--socket", socket, timeout=command_timeout)
+            assert result.returncode == 0, result.stdout or result.stderr
     finally:
         stop_endpoint()
         nbs_cli("destroyvolume", "--disk-id", disk_id, input=disk_id, timeout=command_timeout)
