@@ -312,7 +312,7 @@ func getTargetPath(podId string, volumeId string, accessType string) string {
 }
 
 func newNodeStageVolumeCommand(endpoint *string) *cobra.Command {
-	var volumeId, stagingTargetPath, accessType, vhostRequestQueuesCount, instanceId string
+	var volumeId, stagingTargetPath, accessType, fsType, vhostRequestQueuesCount, instanceId string
 	backend := BackendValue("nbs")
 	accessMode := AccessModeValue(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
 	cmd := cobra.Command{
@@ -331,6 +331,7 @@ func newNodeStageVolumeCommand(endpoint *string) *cobra.Command {
 
 			volumeContext := map[string]string{
 				"backend":            string(backend),
+				"fsType":             fsType,
 				"requestQueuesCount": vhostRequestQueuesCount,
 			}
 			if instanceId != "" {
@@ -374,6 +375,12 @@ func newNodeStageVolumeCommand(endpoint *string) *cobra.Command {
 		"access-type",
 		"mount",
 		"mount or block access type",
+	)
+	cmd.Flags().StringVar(
+		&fsType,
+		"fs-type",
+		"",
+		"filesystem type: ext4, xfs",
 	)
 	cmd.Flags().Var(
 		&backend,
