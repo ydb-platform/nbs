@@ -526,6 +526,8 @@ struct TTxIndexTablet
         TString SessionId;
         bool SessionRecovered = false;
         ui64 OwnerGeneration = 0;
+        // see TSession::CanBeSyncedLazily
+        bool CanBeSyncedLazily = false;
 
         TCreateSession(
                 TRequestInfoPtr requestInfo,
@@ -541,6 +543,7 @@ struct TTxIndexTablet
             SessionId.clear();
             SessionRecovered = false;
             OwnerGeneration = 0;
+            CanBeSyncedLazily = false;
         }
     };
 

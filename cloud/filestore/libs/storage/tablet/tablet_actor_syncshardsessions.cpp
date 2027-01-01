@@ -386,13 +386,31 @@ STFUNC(TSyncShardSessionsActor::StateWork)
 
 void TIndexTabletActor::StartSyncShardSessions(
     const TActorContext& ctx,
-    TVector<TString> shardIds,
     TRequestInfoPtr requestInfo)
 {
+    if (SyncShardSessionsInProgress) {
+        // The running sync might have already processed some shards, so the
+        // new one is postponed until it completes.
+        SyncShardSessionsPostponed = true;
+        return;
+    }
+
+    SyncShardSessionsInProgress = true;
+
+    if (!requestInfo) {
+        // the tablet starts the sync itself: nobody waits for the response
+        requestInfo = CreateRequestInfo(
+            SelfId(),
+            0,   // cookie
+            MakeIntrusive<TCallContext>());
+        requestInfo->StartedTs = ctx.Now();
+    }
+
+    const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
     auto actor = std::make_unique<TSyncShardSessionsActor>(
         LogTag,
         ctx.SelfID,
-        std::move(shardIds),
+        TVector<TString>(shardIds.begin(), shardIds.end()),
         Config->GetMaxSyncShardSessionsRequestsInFlight(),
         Config->GetSyncShardSessionsRequestTimeout(),
         std::move(requestInfo));
@@ -423,13 +441,7 @@ void TIndexTabletActor::HandlePrepareSyncShardSessions(
             continue;
         }
 
-        // Up to date: not an orphan, and the shard knows the latest subsession
-        // which writes.
-        // TODO(#8091): compare MaxSeqNo too. The latest subsession may only
-        // read: a shard which doesn't know it isn't told about it.
-        if (!shardSession.GetIsOrphan()
-                && shardSession.GetMaxRwSeqNo() >= session->GetMaxRwSeqNo())
-        {
+        if (session->IsShardSessionUpToDate(shardSession)) {
             upToDateSessions.insert(shardSession.GetSessionId());
         }
     }

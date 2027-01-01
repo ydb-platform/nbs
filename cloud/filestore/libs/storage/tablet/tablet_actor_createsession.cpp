@@ -283,6 +283,12 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
 {
     auto db = CreateIndexTabletDatabase(tx.DB);
 
+    // Decided before the request changes the session. A new session is
+    // always synced lazily.
+    const auto* session = FindSessionToRecover(args.Request);
+    args.CanBeSyncedLazily =
+        !session || session->CanBeSyncedLazily(args.Request);
+
     auto result = CreateOrRecoverSession(
         ctx,
         *db,
@@ -391,11 +397,36 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         return;
     }
 
+    if (Config->GetLazyShardSessionsEnabled() && args.CanBeSyncedLazily) {
+        // The shards get the session from the sync, they don't process this
+        // request.
+        // TODO(#6958): a shard in adapter mode doesn't turn off the features
+        // which it doesn't support, see TCreateShardSessionsActor::OnResponse.
+        // TODO(#8201): the shards don't delete the unconfirmed data of the
+        // session, see DeleteUnconfirmedDataForSession above.
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s CreateSession completed, the shards will get the session"
+            " lazily (%s)",
+            LogTag.c_str(),
+            FormatError(args.Error).c_str());
+
+        NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+
+        StartSyncShardSessions(
+            ctx,
+            nullptr);   // requestInfo
+        return;
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
         "%s CreateSession completed - local (%s)",
         LogTag.c_str(),
         FormatError(args.Error).c_str());
 
+    // TODO(#8091): a shard which doesn't have the session creates it with
+    // the id of the request. It's not the id of the session if the main
+    // tablet has found the session by the client id (RestoreClientSession).
+    // With LazyShardSessionsEnabled a shard may not have the session yet.
     CreateSessionsInShards(
         ctx,
         std::move(args.RequestInfo),

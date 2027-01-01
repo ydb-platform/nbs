@@ -388,9 +388,14 @@ STFUNC(TCleanupSessionsActor<TResponse>::StateWork)
 void TIndexTabletActor::ScheduleSyncSessions(const TActorContext& ctx)
 {
     if (!SyncSessionsScheduled) {
+        auto period = Config->GetIdleSessionTimeout() / 3;
+        const auto lazyPeriod = Config->GetShardSessionsSyncPeriod();
+        if (Config->GetLazyShardSessionsEnabled() && lazyPeriod) {
+            period = Min(period, lazyPeriod);
+        }
+
         ctx.Schedule(
-            // TODO: make a separate config setting
-            Config->GetIdleSessionTimeout() / 3,
+            period,
             new TEvIndexTabletPrivate::TEvSyncSessionsRequest());
         SyncSessionsScheduled = true;
     }
@@ -425,6 +430,17 @@ void TIndexTabletActor::HandleSyncSessions(
         return;
     }
 
+    if (SyncShardSessionsInProgress) {
+        // The syncs don't overlap. A periodic one is skipped: the timer is
+        // set again when the running sync completes.
+        using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
+        auto response = std::make_unique<TResponse>(MakeError(
+            E_TRY_AGAIN,
+            "sync of the shard sessions is in progress"));
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
@@ -432,10 +448,7 @@ void TIndexTabletActor::HandleSyncSessions(
     requestInfo->StartedTs = ctx.Now();
 
     if (Config->GetLazyShardSessionsEnabled()) {
-        StartSyncShardSessions(
-            ctx,
-            std::move(shardIds),
-            std::move(requestInfo));
+        StartSyncShardSessions(ctx, std::move(requestInfo));
         return;
     }
 
@@ -478,7 +491,17 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         msg->ShardSessionsInfos.size());
 
     WorkerActors.erase(ev->Sender);
+    SyncShardSessionsInProgress = false;
+
+    // the next periodic sync
     ScheduleSyncSessions(ctx);
+
+    if (SyncShardSessionsPostponed) {
+        SyncShardSessionsPostponed = false;
+        StartSyncShardSessions(
+            ctx,
+            nullptr);   // requestInfo
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

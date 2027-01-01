@@ -1101,4 +1101,9 @@ message TStorageConfig
     // with an error which it gets later.
     // 0 - no limit. Used with LazyShardSessionsEnabled.
     optional uint32 SyncShardSessionsRequestTimeout = 580;
+
+    // The period (in ms) of the shard sessions sync with
+    // LazyShardSessionsEnabled. IdleSessionTimeout / 3 is used if it's less
+    // or if the period is 0.
+    optional uint32 ShardSessionsSyncPeriod = 581;
 }
