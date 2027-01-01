@@ -7,15 +7,15 @@
 struct stat;
 struct statvfs;
 
-namespace NProto {
+namespace NCloud::NFileStore::NProto {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TFileStore;
-struct TFileStoreStats;
-struct TNodeAttr;
+class TFileStore;
+class TFileStoreStats;
+class TNodeAttr;
 
-}   // NProto
+}   // namespace NCloud::NFileStore::NProto
 
 namespace NCloud::NFileStore::NVFS {
 
