@@ -54,6 +54,8 @@ class LocalLoadTest:
             load_configs_from_cms=True,
             log_config=None,
             bs_failure_probability=None,
+            cells_config=None,
+            output_path=None,
     ):
 
         self.__endpoint = endpoint
@@ -64,6 +66,7 @@ class LocalLoadTest:
         self.configurator = KikimrConfigGenerator(
             erasure=None,
             binary_paths=[kikimr_binary_path],
+            output_path=output_path,
             use_in_memory_pdisks=use_in_memory_pdisks,
             dynamic_pdisks=dynamic_pdisks,
             dynamic_storage_pools=dynamic_storage_pools,
@@ -106,6 +109,8 @@ class LocalLoadTest:
             server_app_config=server_app_config,
             contract_validation=contract_validation,
             storage_config_patches=storage_config_patches,
+            cells_config=cells_config,
+            output_path=output_path,
             tracking_enabled=tracking_enabled,
             enable_access_service=enable_access_service,
             enable_tls=enable_tls,

@@ -25,6 +25,7 @@ PEERDIR(
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/kikimr
     cloud/blockstore/libs/service
+    cloud/blockstore/libs/storage/model
 
     cloud/storage/core/libs/actors
     cloud/storage/core/libs/grpc

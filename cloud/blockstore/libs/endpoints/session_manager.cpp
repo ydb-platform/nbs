@@ -10,6 +10,7 @@
 #include <cloud/blockstore/libs/client/switchable_session.h>
 #include <cloud/blockstore/libs/client/throttling.h>
 #include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/common/volume_error.h>
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
 #include <cloud/blockstore/libs/encryption/encryption_client.h>
@@ -623,8 +624,8 @@ TSessionManager::TSessionOrError TSessionManager::CreateSessionImpl(
     const auto& volume = describeResponse.GetVolume();
     const auto& cellId = describeResponse.GetCellId();
 
-    if (volume.GetDiskId() != request.GetDiskId()) {
-        // The original volume no longer exists. Use principal volume instead.
+    const bool diskIdChanged = volume.GetDiskId() != request.GetDiskId();
+    if (diskIdChanged) {
         request.SetDiskId(volume.GetDiskId());
     } else if (volume.GetPrincipalDiskId()) {
         // The original volume has lost leadership. Use principal volume instead.
@@ -640,6 +641,15 @@ TSessionManager::TSessionOrError TSessionManager::CreateSessionImpl(
 
     auto error = endpoint->Start(std::move(callContext), request.GetHeaders());
     if (HasError(error)) {
+        // Handover can remove the copy source between describe and mount.
+        // Retry StartEndpoint with the logical ID to keep its stored entry.
+        if (diskIdChanged && NStorage::IsVolumeNotFoundError(error)) {
+            return TErrorResponse(
+                E_REJECTED,
+                TStringBuilder()
+                    << "Resolved volume " << volume.GetDiskId().Quote()
+                    << " disappeared before mount: " << FormatError(error));
+        }
         return TErrorResponse(error);
     }
 
@@ -1139,9 +1149,11 @@ void TSessionManager::SwitchSessionForEndpoint(
     auto newStartRequest = endpoint->GetStartRequest();
     newStartRequest.SetDiskId(newDiskId);
 
-    // Describe new disk
-    auto describeResponse =
-        DescribeVolume(callContext, newDiskId, newStartRequest.GetHeaders());
+    // The new principal is a physical ID. A fallback could select the
+    // old source and leave the session and endpoint with different IDs.
+    auto headers = newStartRequest.GetHeaders();
+    headers.SetExactDiskIdMatch(true);
+    auto describeResponse = DescribeVolume(callContext, newDiskId, headers);
     if (HasError(describeResponse)) {
         STORAGE_WARN(
             "Describe volume " << newDiskId.Quote() << " failed: "

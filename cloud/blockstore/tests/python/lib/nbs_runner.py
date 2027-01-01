@@ -67,6 +67,7 @@ class LocalNbs(Daemon):
             access_service_type=AccessService,
             log_config=None,
             bs_failure_probability=None,
+            output_path=None,
     ):
 
         if dynamic_storage_pools is not None:
@@ -100,7 +101,7 @@ class LocalNbs(Daemon):
             self.__binary_path = yatest_common.binary_path(
                 "cloud/blockstore/apps/server/nbsd")
 
-        self.__output_path = yatest_common.output_path()
+        self.__output_path = output_path or yatest_common.output_path()
         self.__cwd = get_unique_path_for_current_test(
             output_path=self.__output_path,
             sub_folder=""
@@ -625,6 +626,9 @@ ModifyScheme {
                 "--ydbstats-file",
                 os.path.join(self.config_path(), "ydbstats.txt")
             ]
+
+        if self.cells_config is not None and self.cells_config.CellsEnabled:
+            append_conf_file_arg(command, self.config_path(), "--cells-file", "cells.txt")
 
         if self.compute_config is not None:
             command += ["--compute-file", os.path.join(self.config_path(), "compute.txt")]

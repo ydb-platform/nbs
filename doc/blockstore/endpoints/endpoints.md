@@ -50,6 +50,7 @@ Detailed information about all parameters is available in [proto file](https://g
 NBS server restores all active persistent endpoints in case of server restart.
 Information about active endpoints are stored in the file or keyring.
 
+See [Restoring a vhost endpoint during a volume copy](restore-during-copy.md).
 
 # Mount conflicts
 It is not possible to start two different Read-Write endpoints for the same volume.

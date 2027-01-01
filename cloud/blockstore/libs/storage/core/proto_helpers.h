@@ -3,6 +3,7 @@
 #include "public.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
+#include <cloud/blockstore/libs/common/volume_error.h>
 #include <cloud/blockstore/libs/kikimr/events.h>
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
@@ -267,7 +268,5 @@ NProto::TVolumePerformanceProfile VolumeConfigToVolumePerformanceProfile(
     const NKikimrBlockStore::TVolumeConfig& volumeConfig);
 
 TString PoolKindToString(const NProto::EDevicePoolKind poolKind);
-
-bool IsNotFoundSchemeShardError(const NProto::TError& error);
 
 }   // namespace NCloud::NBlockStore::NStorage

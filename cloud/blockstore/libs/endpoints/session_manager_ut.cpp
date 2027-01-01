@@ -615,6 +615,14 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
         auto service = std::make_shared<TTestService>();
         service->DescribeVolumeHandler =
             [&] (std::shared_ptr<NProto::TDescribeVolumeRequest> request) {
+                // Only the initial lookup may follow an alias. Switching
+                // back to the original ID must also use the exact name.
+                const bool initial =
+                    switchToSecondary && request->GetDiskId() == diskId;
+                UNIT_ASSERT_VALUES_EQUAL(
+                    !initial,
+                    request->GetHeaders().GetExactDiskIdMatch());
+
                 auto response = NProto::TDescribeVolumeResponse();
                 response.MutableVolume()->SetDiskId(request->GetDiskId());
                 return MakeFuture(std::move(response));
