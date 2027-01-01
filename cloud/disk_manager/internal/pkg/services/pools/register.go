@@ -7,6 +7,7 @@ import (
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
@@ -24,6 +25,7 @@ func RegisterForExecution(
 	nbsFactory nbs.Factory,
 	disabledZones *common.DisabledZones,
 	resourceStorage resources.Storage,
+	recoveryConfig *server_config.RecoveryConfig,
 ) error {
 
 	scheduleBaseDisksTaskScheduleInterval, err := time.ParseDuration(
@@ -256,34 +258,41 @@ func RegisterForExecution(
 		return err
 	}
 
-	taskScheduler.ScheduleRegularTasks(
-		ctx,
-		"pools.ScheduleBaseDisks",
-		tasks.TaskSchedule{
-			ScheduleInterval: scheduleBaseDisksTaskScheduleInterval,
-			MaxTasksInflight: 1,
-		},
-	)
+	if recoveryConfig.GetImagesAndSnapshotsMetadataRestored() &&
+		recoveryConfig.GetDisksAndSlotsMetadataRestored() {
 
-	if config.GetRegularBaseDiskOptimizationEnabled() {
 		taskScheduler.ScheduleRegularTasks(
 			ctx,
-			"pools.OptimizeBaseDisks",
+			"pools.ScheduleBaseDisks",
 			tasks.TaskSchedule{
-				ScheduleInterval: optimizeBaseDisksTaskScheduleInterval,
+				ScheduleInterval: scheduleBaseDisksTaskScheduleInterval,
+				MaxTasksInflight: 1,
+			},
+		)
+
+		if config.GetRegularBaseDiskOptimizationEnabled() {
+			taskScheduler.ScheduleRegularTasks(
+				ctx,
+				"pools.OptimizeBaseDisks",
+				tasks.TaskSchedule{
+					ScheduleInterval: optimizeBaseDisksTaskScheduleInterval,
+					MaxTasksInflight: 1,
+				},
+			)
+		}
+	}
+
+	if recoveryConfig.GetDisksAndSlotsMetadataRestored() {
+
+		taskScheduler.ScheduleRegularTasks(
+			ctx,
+			"pools.DeleteBaseDisks",
+			tasks.TaskSchedule{
+				ScheduleInterval: deleteBaseDisksTaskScheduleInterval,
 				MaxTasksInflight: 1,
 			},
 		)
 	}
-
-	taskScheduler.ScheduleRegularTasks(
-		ctx,
-		"pools.DeleteBaseDisks",
-		tasks.TaskSchedule{
-			ScheduleInterval: deleteBaseDisksTaskScheduleInterval,
-			MaxTasksInflight: 1,
-		},
-	)
 
 	taskScheduler.ScheduleRegularTasks(
 		ctx,
