@@ -84,6 +84,11 @@ public:
      * Reads those of the pages [firstPageNo, firstPageNo + pageCount) which
      * are not cached into the cache with one request. Skips the pages for
      * which there is no room in the cache.
+     *
+     * @param firstPageNo - start of the precharged range.
+     * @param pageCount - size of the precharged range.
+     * @return - success or storage error or E_BADMSG for the cases when result
+     *  validation fails.
      */
     [[nodiscard]] virtual NProto::TError
     LoadPages(ui64 firstPageNo, ui64 pageCount) const = 0;
@@ -92,10 +97,19 @@ public:
      * Drops all cached pages. Only committed pages may be cached at the
      * moment of the call, otherwise an error is returned and all page store
      * contents are dropped.
+     *
+     * @return - errors out if some of the cached pages are dirty.
      */
     virtual NProto::TError Clear() = 0;
 
     [[nodiscard]] virtual TPageStoreStats CollectStats() const = 0;
+
+    /**
+     * Marks the first N pages as non-evictable.
+     *
+     * @param pageCount - the N.
+     */
+    virtual void SetPinnedPageCount(ui64 pageCount) = 0;
 };
 
 using IPageStorePtr = std::shared_ptr<IPageStore>;
@@ -203,7 +217,6 @@ public:
 struct TPageStoreConfig
 {
     ui64 PageSize;
-    ui64 PinnedPageCount;
     ui64 MaxCachedPageCount;
 };
 

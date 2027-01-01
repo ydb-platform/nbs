@@ -17,7 +17,6 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr size_t PageSize = 4_KB;
-constexpr ui64 PinnedPageCount = 0;
 constexpr ui64 MaxCachedPageCount = 1024;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -56,7 +55,6 @@ TEST(FormatPageTest, ChecksVersions)
 {
     auto pageStore = CreateMemPageStore({
         .PageSize = PageSize,
-        .PinnedPageCount = PinnedPageCount,
         .MaxCachedPageCount = MaxCachedPageCount,
     });
 
@@ -133,7 +131,6 @@ TEST(FormatPageTest, ErrorsOnGarbage)
 {
     auto pageStore = CreateMemPageStore({
         .PageSize = PageSize,
-        .PinnedPageCount = PinnedPageCount,
         .MaxCachedPageCount = MaxCachedPageCount,
     });
 
@@ -182,7 +179,6 @@ TEST(FormatPageTest, ErrorsOnWrongPageNo)
 {
     auto pageStore = CreateMemPageStore({
         .PageSize = PageSize,
-        .PinnedPageCount = PinnedPageCount,
         .MaxCachedPageCount = MaxCachedPageCount,
     });
 

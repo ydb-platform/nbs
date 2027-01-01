@@ -116,60 +116,80 @@ public:
     };
 
 private:
-    const ui64 PinnedPageCount;
+    ui64 PinnedPageCount = 0;
 
-    using TLookupMap = THashMap<ui64, TSlot*>;
-    TLookupMap PageNo2Slot;
-    TDeque<TSlot> Slots;
-    ui64 ClockHand = 0;
-
-    ui64 Pins = 0;
-    ui64 Hits = 0;
-    ui64 Misses = 0;
-    ui64 Evictions = 0;
-
-public:
-    explicit TPageCache(ui64 pinnedPageCount, ui64 maxPages)
-        : PinnedPageCount(pinnedPageCount)
-        , Slots(maxPages)
-    {}
-
-public:
-    TSlot* Find(ui64 pageNo)
+    struct TCacheState
     {
-        auto it = PageNo2Slot.find(pageNo);
-        if (it == PageNo2Slot.end()) {
-            return nullptr;
+        using TLookupMap = THashMap<ui64, TSlot*>;
+        TLookupMap PageNo2Slot;
+        TDeque<TSlot> Slots;
+        ui64 ClockHand = 0;
+    };
+
+    TCacheState PinnedPages;
+    TCacheState Pages;
+
+    TPageStoreStats Stats;
+
+public:
+    explicit TPageCache(ui64 maxPages)
+    {
+        Pages.Slots.resize(maxPages);
+    }
+
+public:
+    void SetPinnedPageCount(ui64 pageCount)
+    {
+        if (pageCount < PinnedPageCount) {
+            MovePages(
+                pageCount,
+                PinnedPageCount - pageCount,
+                PinnedPages,
+                Pages);
+        } else if (pageCount > PinnedPageCount) {
+            MovePages(
+                PinnedPageCount,
+                pageCount - PinnedPageCount,
+                Pages,
+                PinnedPages);
         }
 
-        return it->second;
+        PinnedPageCount = pageCount;
+    }
+
+    TSlot* Find(ui64 pageNo)
+    {
+        const bool isPinned = pageNo < PinnedPageCount;
+        return isPinned ? FindIn(PinnedPages, pageNo) : FindIn(Pages, pageNo);
     }
 
     NProto::TError Acquire(ui64 pageNo, TSlot** slot)
     {
-        TLookupMap::insert_ctx insertCtx{};
-        auto it = PageNo2Slot.find(pageNo, insertCtx);
-        if (it == PageNo2Slot.end()) {
-            ++Misses;
-
-            auto error = AcquireSlot(slot);
-            if (HasError(error)) {
-                return error;
-            }
-
-            (*slot)->PageNo = pageNo;
-            PageNo2Slot.insert_direct(std::make_pair(pageNo, *slot), insertCtx);
-
-            if (pageNo < PinnedPageCount) {
-                ++Pins;
-            }
+        const bool isPinned = pageNo < PinnedPageCount;
+        NProto::TError error;
+        if (isPinned) {
+            error = AcquireIn(
+                pageNo,
+                false /* evictionAllowed */,
+                PinnedPages,
+                Stats,
+                slot);
         } else {
-            ++Hits;
-
-            *slot = it->second;
+            error = AcquireIn(
+                pageNo,
+                true /* evictionAllowed */,
+                Pages,
+                Stats,
+                slot);
         }
 
-        (*slot)->Accessed = true;
+        if (HasError(error)) {
+            return error;
+        }
+
+        Stats.CachedPageCount =
+            PinnedPages.PageNo2Slot.size() + Pages.PageNo2Slot.size();
+        Stats.PinnedPageCount = PinnedPages.PageNo2Slot.size();
         return {};
     }
 
@@ -186,11 +206,209 @@ public:
 
     NProto::TError Clear()
     {
+        auto error = Clear(PinnedPages);
+        if (HasError(error)) {
+            return error;
+        }
+
+        Stats.PinnedPageCount = PinnedPages.PageNo2Slot.size();
+        Stats.CachedPageCount =
+            PinnedPages.PageNo2Slot.size() + Pages.PageNo2Slot.size();
+
+        error = Clear(Pages);
+        if (HasError(error)) {
+            return error;
+        }
+
+        Stats.CachedPageCount =
+            PinnedPages.PageNo2Slot.size() + Pages.PageNo2Slot.size();
+        return {};
+    }
+
+    [[nodiscard]] TPageStoreStats CollectStats() const
+    {
+        return Stats;
+    }
+
+private:
+    static TSlot* FindIn(TCacheState& state, ui64 pageNo)
+    {
+        auto it = state.PageNo2Slot.find(pageNo);
+        if (it == state.PageNo2Slot.end()) {
+            return nullptr;
+        }
+
+        return it->second;
+    }
+
+    static NProto::TError AcquireIn(
+        ui64 pageNo,
+        bool evictionAllowed,
+        TCacheState& state,
+        TPageStoreStats& stats,
+        TSlot** slot)
+    {
+        TCacheState::TLookupMap::insert_ctx insertCtx{};
+        auto it = state.PageNo2Slot.find(pageNo, insertCtx);
+        if (it == state.PageNo2Slot.end()) {
+            ++stats.CacheMisses;
+
+            auto error = AcquireSlotIn(
+                evictionAllowed,
+                state,
+                stats,
+                slot);
+            if (HasError(error)) {
+                return error;
+            }
+
+            (*slot)->PageNo = pageNo;
+            state.PageNo2Slot.insert_direct(
+                std::make_pair(pageNo, *slot),
+                insertCtx);
+        } else {
+            ++stats.CacheHits;
+
+            *slot = it->second;
+        }
+
+        (*slot)->Accessed = true;
+        return {};
+    }
+
+    static NProto::TError AcquireSlotIn(
+        bool evictionAllowed,
+        TCacheState& state,
+        TPageStoreStats& stats,
+        TSlot** slot)
+    {
+        for (ui64 i = 0; i < 2 * state.Slots.size(); ++i) {
+            const ui64 j = state.ClockHand++ % state.Slots.size();
+            auto& s = state.Slots[j];
+
+            if (s.PageNo == InvalidPageNo) {
+                Y_ABORT_UNLESS(!s.Locked);
+                *slot = &s;
+                return {};
+            }
+
+            if (!evictionAllowed) {
+                continue;
+            }
+
+            //
+            // Skipping:
+            // * the pages that are being read right now (Locked)
+            // * the pages with dirty versions
+            //
+
+            if (s.Locked || s.PV.Dirty) {
+                continue;
+            }
+
+            if (!s.Accessed) {
+                ++stats.Evictions;
+
+                state.PageNo2Slot.erase(s.PageNo);
+                s.PageNo = InvalidPageNo;
+                s.PV = {};
+                *slot = &s;
+                return {};
+            }
+
+            s.Accessed = false;
+        }
+
+        if (!evictionAllowed) {
+            return MakeError(
+                E_FAIL,
+                TStringBuilder() << "logic error - evictions not allowed"
+                    << ", PageNo2Slot.size()=" << state.PageNo2Slot.size()
+                    << ", Slots.size()=" << state.Slots.size()
+                    << ", ClockHand=" << state.ClockHand);
+        }
+
+        return MakeError(E_REJECTED, "could not acquire slot");
+    }
+
+    static void MovePages(
+        ui64 firstPageNo,
+        ui64 pageCount,
+        TCacheState& from,
+        TCacheState& to)
+    {
+        ui64 emptySlots = 0;
+        for (ui64 i = 0; i < pageCount; ++i) {
+            const ui64 pageNo = firstPageNo + i;
+            auto it = from.PageNo2Slot.find(pageNo);
+            if (it == from.PageNo2Slot.end()) {
+                ++emptySlots;
+                continue;
+            }
+
+            auto& slot = *it->second;
+
+            //
+            // Copying this slot to `to`.
+            //
+
+            to.Slots.push_back(std::move(slot));
+            to.PageNo2Slot[pageNo] = &to.Slots.back();
+
+            //
+            // Removing the original from `from`.
+            //
+
+            from.PageNo2Slot.erase(it);
+            RemoveSlot(from, slot);
+        }
+
+        //
+        // We still need to make sure that we add the right number of slots into
+        // `to` and remove the same number of slots from `from`.
+        //
+
+        to.Slots.resize(to.Slots.size() + emptySlots);
+        for (ui64 i = from.Slots.size(); i > 0 && emptySlots > 0; --i) {
+            auto& s = from.Slots[i - 1];
+            if (s.PageNo != InvalidPageNo) {
+                continue;
+            }
+
+            RemoveSlot(from, s);
+            --emptySlots;
+        }
+
+        Y_ABORT_UNLESS(
+            emptySlots == 0,
+            "empty slots left after move: %lu",
+            emptySlots);
+    }
+
+    static void RemoveSlot(TCacheState& state, TSlot& slot)
+    {
+        if (&slot != &state.Slots.back()) {
+            const ui64 pageNo = state.Slots.back().PageNo;
+            auto it = state.PageNo2Slot.find(pageNo);
+            Y_ABORT_UNLESS(
+                it != state.PageNo2Slot.end(),
+                "pageNo not found in from.PageNo2Slot: %lu",
+                pageNo);
+
+            slot = std::move(state.Slots.back());
+            it->second = &slot;
+        }
+
+        state.Slots.pop_back();
+    }
+
+    static NProto::TError Clear(TCacheState& state)
+    {
         //
         // Check for invalid usage.
         //
 
-        for (auto& [p, s]: PageNo2Slot) {
+        for (auto& [p, s]: state.PageNo2Slot) {
             if (s->PV.Dirty) {
                 return MakeError(
                     E_INVALID_STATE,
@@ -202,76 +420,19 @@ public:
         // We're fine, clearing.
         //
 
-        TLookupMap rep;
+        TCacheState::TLookupMap rep;
 
-        for (auto& [p, s]: PageNo2Slot) {
+        for (auto& [p, s]: state.PageNo2Slot) {
             if (s->Locked) {
                 rep[p] = s;
                 continue;
             }
 
-            if (s->PageNo < PinnedPageCount) {
-                --Pins;
-            }
-
             *s = {};
         }
 
-        PageNo2Slot.swap(rep);
+        state.PageNo2Slot.swap(rep);
         return {};
-    }
-
-    [[nodiscard]] TPageStoreStats CollectStats() const
-    {
-        TPageStoreStats stats;
-        stats.PinnedPageCount = Pins;
-        stats.CachedPageCount = PageNo2Slot.size();
-        stats.CacheHits = Hits;
-        stats.CacheMisses = Misses;
-        stats.Evictions = Evictions;
-        return stats;
-    }
-
-private:
-    NProto::TError AcquireSlot(TSlot** slot)
-    {
-        for (ui64 i = 0; i < 2 * Slots.size(); ++i) {
-            const ui64 j = ClockHand++ % Slots.size();
-            auto& s = Slots[j];
-
-            const bool isPinnedSlot = s.PageNo < PinnedPageCount;
-
-            if (s.PageNo == InvalidPageNo) {
-                Y_ABORT_UNLESS(!s.Locked);
-                *slot = &s;
-                return {};
-            }
-
-            //
-            // Skipping:
-            // * pinned pages
-            // * the pages that are being read right now (Locked)
-            // * the pages with dirty versions
-            //
-
-            if (s.Locked || isPinnedSlot || s.PV.Dirty) {
-                continue;
-            }
-
-            if (!s.Accessed) {
-                ++Evictions;
-
-                PageNo2Slot.erase(s.PageNo);
-                s.PageNo = InvalidPageNo;
-                s.PV = {};
-                *slot = &s;
-                return {};
-            }
-
-            s.Accessed = false;
-        }
-
-        return MakeError(E_REJECTED, "could not acquire slot");
     }
 };
 
@@ -282,10 +443,8 @@ class TPageStore: public IPageStore
 private:
     IStorageGroupPtr Storage;
 
-protected:
-    const TPageStoreConfig Config;
-
 private:
+    const TPageStoreConfig Config;
     mutable TPageCache PageCache;
     mutable silk::FiberMutex Mutex;
 
@@ -297,7 +456,7 @@ public:
     TPageStore(IStorageGroupPtr storage, const TPageStoreConfig& config)
         : Storage(std::move(storage))
         , Config(config)
-        , PageCache(Config.PinnedPageCount, Config.MaxCachedPageCount)
+        , PageCache(Config.MaxCachedPageCount)
     {}
 
 public:
@@ -325,6 +484,7 @@ public:
     NProto::TError LoadPages(ui64 firstPageNo, ui64 pageCount) const override;
     NProto::TError Clear() override;
     TPageStoreStats CollectStats() const override;
+    void SetPinnedPageCount(ui64 pageCount) override;
 
 private:
     NProto::TError DoReadPage(
@@ -522,6 +682,12 @@ TPageStoreStats TPageStore::CollectStats() const
 {
     std::lock_guard g(Mutex);
     return PageCache.CollectStats();
+}
+
+void TPageStore::SetPinnedPageCount(ui64 pageCount)
+{
+    std::lock_guard g(Mutex);
+    PageCache.SetPinnedPageCount(pageCount);
 }
 
 NProto::TError TPageStore::ReadPageForLookup(ui64 pageNo, TBuffer* page) const

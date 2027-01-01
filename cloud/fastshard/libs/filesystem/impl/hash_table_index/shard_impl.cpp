@@ -255,9 +255,9 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     const ui64 cachedPageCount = metadataPageCount + maxCachedDataPageCount;
     PageStore = CreatePageStore(Storage, {
         .PageSize = PageSize,
-        .PinnedPageCount = metadataPageCount,
         .MaxCachedPageCount = cachedPageCount,
     });
+    PageStore->SetPinnedPageCount(metadataPageCount);
     SILK_INFO("pagestore pinned pages=%lu", metadataPageCount);
     SILK_INFO("pagestore cached pages=%lu", cachedPageCount);
 
