@@ -4,6 +4,7 @@ PY_SRCS(
     core_pattern.py
     daemon.py
     port_reservation.py
+    sandbox_resource.py
 )
 
 PEERDIR(
