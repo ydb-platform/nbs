@@ -1478,6 +1478,7 @@ func newPrivateCmd(
 		newRestoreFilesystemShardCmd(clientConfig, serverConfig),
 		newScheduleTransferFromBackupToDiskTaskCmd(clientConfig, serverConfig),
 		newScheduleRestoreSnapshotDataTaskCmd(clientConfig, serverConfig),
+		newScheduleRestoreSnapshotsDataplaneDataCmd(clientConfig, serverConfig),
 	)
 
 	return cmd

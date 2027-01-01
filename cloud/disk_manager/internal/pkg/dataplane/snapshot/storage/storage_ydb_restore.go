@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
@@ -65,4 +67,27 @@ func (s *storageYDB) CancelRestore(
 			return s.cancelRestore(ctx, session, id, owner, batchSize)
 		},
 	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (s *storageYDB) FinalizeRestoreChunkBlobs(
+	ctx context.Context,
+	batchSize int,
+	readMetadata func(context.Context, string) (chunks.ChunkBlob, error),
+) error {
+
+	if batchSize <= 0 {
+		return errors.NewNonRetriableErrorf(
+			"restore batch size must be positive",
+		)
+	}
+
+	return s.db.Execute(ctx, func(
+		ctx context.Context,
+		session *persistence.Session,
+	) error {
+
+		return s.finalizeRestoreChunkBlobs(ctx, session, batchSize, readMetadata)
+	})
 }

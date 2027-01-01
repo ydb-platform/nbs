@@ -1223,3 +1223,174 @@ def test_export_tasks_use_compute_credentials_and_resume_after_restart(use_s3):
         manifest = setup.verify_s3_backup(response["manifest_key"], checksum, disk_size, "task-resumed")
         assert manifest["snapshot_id"] == snapshot_id
         setup.wait_for_export_parts([])
+
+
+def _restore_query(setup, query):
+    payload = json.dumps({
+        "query": query,
+        "database": "/Root",
+        "action": "execute-query",
+        "syntax": "yql_v1",
+        "transaction_mode": "serializable-read-write",
+        "limit_rows": 10000,
+        "base64": False,
+    }).encode()
+    url = (
+        f"http://localhost:{setup.ydb.mon_port}/"
+        "viewer/json/query?schema=multi&base64=false"
+    )
+    request = urllib.request.Request(
+        url, data=payload, headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        result = json.load(response)
+    assert not result.get("error"), result
+    assert not result.get("issues"), result
+    tables = result.get("result", [])
+    if not tables:
+        return []
+    columns = [column["name"] for column in tables[0]["columns"]]
+    return [dict(zip(columns, row)) for row in (tables[0].get("rows") or [])]
+
+
+def _restore_backup_config(setup):
+    return f"""
+RestoreBackupConfig {{
+    S3Config {{
+        Endpoint: "http://localhost:{setup.backup_s3.port}"
+        CredentialsFilePath: {json.dumps(str(setup.backup_credentials))}
+        Region: "ru-central1"
+    }}
+    S3Bucket: "{setup.backup_bucket}"
+    S3KeyPrefix: "source"
+}}
+RestoreSnapshotsDataplaneDataInflightLimit: 2
+RestoreSnapshotDataBatchSize: 1
+"""
+
+
+def test_restore_snapshots_dataplane_data():
+    with _SnapshotExportTestSetup(use_s3=True, enable_backup=True) as setup:
+        disk_size = 12 * 1024 * 1024
+        source_disk = "restore-source"
+        disk = setup.create_new_disk(source_disk, disk_size)
+        mib_blocks = 1024 * 1024 // disk.block_size
+        # Partly filled chunks compress; the final chunk remains zero.
+        setup.write_random_blocks(source_disk, 0, mib_blocks)
+        expected = {}
+        for index in range(6):
+            snapshot_id = f"restore-snapshot-{index}"
+            setup.write_random_blocks(
+                source_disk, 4 * mib_blocks + index, 1,
+            )
+            expected[snapshot_id] = setup.checksum_disk(source_disk)
+            setup.create_snapshot(source_disk, snapshot_id)
+            setup.backup_snapshot(snapshot_id)
+
+        image_id = "restore-image"
+        setup.admin(
+            "images", "create", "--id", image_id,
+            "--src-snapshot-id", "restore-snapshot-0",
+            "--folder-id", "folder",
+        )
+        setup.admin("images", "backup", "--id", image_id)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            image = json.loads(setup.admin("images", "get", "--id", image_id))
+            if image.get("backup_completed"):
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("Image backup did not complete")
+        expected[image_id] = expected["restore-snapshot-0"]
+        fingerprint = setup.backup_fingerprint()
+
+        # Restore into fresh tables; keep normal S3 payloads available.
+        setup.controlplane_disk_manager.stop_daemon()
+        setup.dataplane_disk_manager.stop_daemon()
+        config = Path(setup.dataplane_disk_manager.config_file)
+        content = config.read_text()
+        content = content.replace(
+            "DataplaneConfig: <",
+            "DataplaneConfig: <\n" + _restore_backup_config(setup),
+            1,
+        )
+        content = content.replace(
+            "SnapshotConfig: <",
+            'SnapshotConfig: <\nStorageFolder: "snapshot_restored"',
+            1,
+        )
+        config.write_text(content)
+        subprocess.check_call([
+            yatest_common.binary_path(
+                "cloud/disk_manager/cmd/disk-manager-init-db/"
+                "disk-manager-init-db"
+            ),
+            "--config", str(config),
+        ])
+        setup.dataplane_disk_manager.start()
+        assert _restore_query(
+            setup, "select * from `snapshot_restored/snapshots`;",
+        ) == []
+        command = setup._admin_command(
+            str(config), "private", "schedule-restore-snapshots-dataplane-data",
+        )
+        output = subprocess.check_output(
+            command + ["--sync"], timeout=180,
+        ).decode()
+        assert output.startswith("Task: "), output
+
+        snapshots = _restore_query(
+            setup, "select id from `snapshot_restored/snapshots`;",
+        )
+        assert {row["id"] for row in snapshots} == set(expected)
+        refs = _restore_query(
+            setup,
+            'select chunk_id, referer from `snapshot_restored/chunk_blobs` '
+            'where referer != "";',
+        )
+        counts = {}
+        for row in refs:
+            counts[row["chunk_id"]] = counts.get(row["chunk_id"], 0) + 1
+        assert max(counts.values()) > 1, counts
+        aggregates = _restore_query(
+            setup,
+            'select chunk_id, refcnt, checksum, compression '
+            'from `snapshot_restored/chunk_blobs` where referer = "";',
+        )
+        aggregates.sort(key=lambda row: row["chunk_id"])
+        assert len(aggregates) == len(counts)
+        assert any(row["compression"] for row in aggregates)
+        for row in aggregates:
+            assert int(row["refcnt"]) == counts[row["chunk_id"]]
+            metadata = setup.backup_client.head_object(
+                Bucket=setup.backup_bucket,
+                Key=f'source/chunks/{row["chunk_id"]}',
+            )["Metadata"]
+            assert int(row["checksum"]) == int(metadata["checksum"])
+            assert row["compression"] == metadata.get("compression", "")
+
+        # A second master skips existing snapshots and replays finalization.
+        subprocess.check_output(command + ["--sync"], timeout=180)
+        replayed = _restore_query(
+            setup,
+            'select chunk_id, refcnt, checksum, compression '
+            'from `snapshot_restored/chunk_blobs` where referer = "";',
+        )
+        replayed.sort(key=lambda row: row["chunk_id"])
+        assert replayed == aggregates
+        assert setup.backup_fingerprint() == fingerprint
+        setup.controlplane_disk_manager.start()
+        for snapshot_id, checksum in expected.items():
+            restored_disk = f"disk-from-{snapshot_id}"
+            source_flag = (
+                "--src-image-id" if snapshot_id == image_id
+                else "--src-snapshot-id"
+            )
+            setup.admin(
+                "disks", "create", "--id", restored_disk,
+                "--cloud-id", "cloud", "--folder-id", "folder",
+                "--zone-id", "zone-a", "--size", str(disk_size),
+                source_flag, snapshot_id,
+            )
+            assert setup.checksum_disk(restored_disk) == checksum

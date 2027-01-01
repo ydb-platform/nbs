@@ -289,3 +289,18 @@ const (
 func (s *StorageS3) newS3Key(chunkID string) string {
 	return fmt.Sprintf("%v/%v", s.keyPrefix, chunkID)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Parses checksum and compression without reading or decompressing a payload.
+func ParseS3Metadata(
+	metadataMap map[string]*string,
+) (checksum uint32, compression string, err error) {
+
+	metadata, err := newS3Metadata(metadataMap)
+	if err != nil {
+		return 0, "", err
+	}
+
+	return metadata.checksum, metadata.compression, nil
+}
