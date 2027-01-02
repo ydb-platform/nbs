@@ -1371,10 +1371,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             .TotalPageCount = 8,
             .TotalSessionCount = 9,
             .UsedSessionCount = 10,
-            .UsedLockCount = 14,
-            .TotalLockCount = 15,
-            .UsedDupCacheEntryCount = 12,
-            .TotalDupCacheEntryCount = 13,
+            .UsedLockCount = 11,
+            .TotalLockCount = 12,
+            .UsedDupCacheEntryCount = 13,
+            .TotalDupCacheEntryCount = 14,
         };
         shard.InitResult.SetValue({});
         tablet.WaitReady();
@@ -1407,10 +1407,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             {label("FastShardTotalPagesCount"), 8},
             {label("FastShardTotalSessionsCount"), 9},
             {label("FastShardUsedSessionsCount"), 10},
-            {label("FastShardUsedLocksCount"), 14},
-            {label("FastShardTotalLocksCount"), 15},
-            {label("FastShardUsedDupCacheEntriesCount"), 12},
-            {label("FastShardTotalDupCacheEntriesCount"), 13},
+            {label("FastShardUsedLocksCount"), 11},
+            {label("FastShardTotalLocksCount"), 12},
+            {label("FastShardUsedDupCacheEntriesCount"), 13},
+            {label("FastShardTotalDupCacheEntriesCount"), 14},
             {label("FastShardStatsCollectionErrors"), 0},
         });
 
@@ -1418,25 +1418,25 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         // The stats are collected anew every UpdateCountersInterval.
         //
 
-        shard.BasicStats.UsedNodeCount = 11;
+        shard.BasicStats.UsedNodeCount = 15;
         updateCounters();
 
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
-            {label("FastShardUsedNodesCount"), 11},
+            {label("FastShardUsedNodesCount"), 15},
         });
 
         //
         // A failed collection is counted, the stats keep the last values.
         //
 
-        shard.BasicStats.UsedNodeCount = 12;
+        shard.BasicStats.UsedNodeCount = 16;
         shard.BasicStatsError = MakeError(E_REJECTED);
         updateCounters();
 
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
-            {label("FastShardUsedNodesCount"), 11},
+            {label("FastShardUsedNodesCount"), 15},
             {label("FastShardStatsCollectionErrors"), 1},
         });
     }
