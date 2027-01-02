@@ -167,6 +167,43 @@ Y_UNIT_TEST_SUITE(TQuotaStoreTest)
         UNIT_ASSERT(quotaIds.contains(3));
     }
 
+    Y_UNIT_TEST(ShouldCalculateHash)
+    {
+        TQuotaStore store;
+        UNIT_ASSERT_VALUES_EQUAL(0u, store.CalculateHash());
+
+        store.UpdateQuota(MakeQuota(1, 100, 1_GB));
+        store.UpdateQuota(MakeQuota(2, 200, 2_GB));
+        const ui64 hash = store.CalculateHash();
+        UNIT_ASSERT_VALUES_UNEQUAL(0u, hash);
+
+        TQuotaStore other;
+        auto quota = MakeQuota(2, 300, 2_GB);
+        quota.SetName("quota");
+        other.UpdateQuota(quota);
+        other.UpdateQuota(MakeQuota(1, 400, 1_GB));
+        other.UpdateUsage(1, 1_MB, 1);
+        UNIT_ASSERT_VALUES_EQUAL(hash, other.CalculateHash());
+
+        other.UpdateQuota(MakeQuota(1, 400, 3_GB));
+        UNIT_ASSERT_VALUES_UNEQUAL(hash, other.CalculateHash());
+
+        store.RemoveQuota(2);
+        UNIT_ASSERT_VALUES_UNEQUAL(hash, store.CalculateHash());
+
+        store.RemoveQuota(1);
+        UNIT_ASSERT_VALUES_EQUAL(0u, store.CalculateHash());
+
+        store.UpdateQuota(MakeQuota(1, 100, 1_GB));
+        store.UpdateQuota(MakeQuota(2, 200, 1_GB));
+        const ui64 equalLimitsHash = store.CalculateHash();
+
+        store.UpdateQuota(MakeQuota(1, 100, 2_GB));
+        store.UpdateQuota(MakeQuota(2, 200, 2_GB));
+        // equal limits of different quotas don't cancel each other out
+        UNIT_ASSERT_VALUES_UNEQUAL(equalLimitsHash, store.CalculateHash());
+    }
+
     Y_UNIT_TEST(ShouldReturnNullptrForUnknownUsage)
     {
         TQuotaStore store;

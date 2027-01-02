@@ -1,5 +1,6 @@
 #include "quota.h"
 
+#include <util/digest/multi.h>
 #include <util/generic/algorithm.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -69,6 +70,17 @@ TVector<NProto::TQuota> TQuotaStore::GetQuotas() const
 ui32 TQuotaStore::GetQuotaCount() const
 {
     return static_cast<ui32>(QuotaById.size());
+}
+
+ui64 TQuotaStore::CalculateHash() const
+{
+    ui64 hash = 0;
+    for (const auto& [quotaId, quota]: QuotaById) {
+        hash ^= IntHash<ui64>(
+            MultiHash(quotaId, quota.GetMaxBytes(), quota.GetMaxNodes()));
+    }
+
+    return hash;
 }
 
 void TQuotaStore::LoadUsage(const TQuotaUsage& usage)

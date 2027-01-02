@@ -1547,6 +1547,7 @@ public:
 
     TVector<NProto::TQuota> GetQuotas() const;
     ui32 GetQuotaCount() const;
+    ui64 CalculateQuotasHash() const;
 
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
     const NProto::TQuota* FindQuotaByName(const TString& name) const;

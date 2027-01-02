@@ -21,6 +21,11 @@ ui32 TIndexTabletState::GetQuotaCount() const
     return Impl->Quotas.GetQuotaCount();
 }
 
+ui64 TIndexTabletState::CalculateQuotasHash() const
+{
+    return Impl->Quotas.CalculateHash();
+}
+
 const NProto::TQuota* TIndexTabletState::FindQuota(ui32 quotaId) const
 {
     return Impl->Quotas.FindQuota(quotaId);
