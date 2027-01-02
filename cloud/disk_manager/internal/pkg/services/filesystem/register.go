@@ -114,6 +114,15 @@ func RegisterForExecution(
 		return err
 	}
 
+	err = registry.RegisterForExecution("filesystem.UpdateQuota", func() tasks.Task {
+		return &updateQuotaTask{
+			factory: factory,
+		}
+	})
+	if err != nil {
+		return err
+	}
+
 	err = registry.RegisterForExecution("filesystem.DeleteQuota", func() tasks.Task {
 		return &deleteQuotaTask{
 			storage:       storage,

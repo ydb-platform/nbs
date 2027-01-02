@@ -46,6 +46,7 @@ message DeleteQuotaRequest {
 message UpdateQuotaRequest {
     FilesystemId filesystem_id = 1;
     string quota_id = 2;
+    // Both limits are replaced. 0 means unlimited.
     uint64 max_bytes = 3;
     uint64 max_nodes = 4;
 }

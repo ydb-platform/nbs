@@ -34,6 +34,11 @@ type Service interface {
 		req *disk_manager.CreateQuotaRequest,
 	) (string, error)
 
+	UpdateQuota(
+		ctx context.Context,
+		req *disk_manager.UpdateQuotaRequest,
+	) (string, error)
+
 	DeleteQuota(
 		ctx context.Context,
 		req *disk_manager.DeleteQuotaRequest,

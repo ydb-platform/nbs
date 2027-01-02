@@ -584,6 +584,47 @@ func TestFilesystemServiceCreateDeleteQuota(t *testing.T) {
 	require.Error(t, err)
 
 	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.UpdateQuota(
+		reqCtx,
+		&disk_manager.UpdateQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "quota",
+			MaxBytes:     2 * 1024 * 1024,
+			MaxNodes:     20,
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.NoError(t, err)
+
+	quota, err = client.GetQuota(
+		ctx,
+		&disk_manager.GetQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "quota",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2*1024*1024), quota.MaxBytes)
+	require.Equal(t, uint64(20), quota.MaxNodes)
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
+	operation, err = client.UpdateQuota(
+		reqCtx,
+		&disk_manager.UpdateQuotaRequest{
+			FilesystemId: filesystemID,
+			QuotaId:      "other",
+			MaxBytes:     1024 * 1024,
+			MaxNodes:     10,
+		},
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, operation)
+	err = internal_client.WaitOperation(ctx, client, operation.Id)
+	require.ErrorContains(t, err, "quota does not exist")
+
+	reqCtx = testcommon.GetRequestContext(t, ctx)
 	operation, err = client.DeleteQuota(
 		reqCtx,
 		&disk_manager.DeleteQuotaRequest{

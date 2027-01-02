@@ -14,6 +14,7 @@ SRCS(
     delete_quota_task.proto
     filesystem.proto
     resize_filesystem.proto
+    update_quota_task.proto
 )
 
 END()
