@@ -34,13 +34,12 @@ Y_UNIT_TEST_SUITE(TBlockBufferTest)
             }
             Data = TBuffer(std::move(data));
             BlockBuffer = CreateBlockBuffer(AlignedRange, Data);
-            CopyFileData(
+            Out = CopyFileData<TString>(
                 "logtag",
                 Range,
                 AlignedRange,
                 fileSize,
-                *BlockBuffer,
-                &Out);
+                *BlockBuffer);
         }
     };
 

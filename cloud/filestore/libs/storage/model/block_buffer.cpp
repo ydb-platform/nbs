@@ -2,8 +2,6 @@
 
 #include <cloud/filestore/libs/storage/model/utils.h>
 
-#include <cloud/storage/core/libs/common/verify.h>
-
 #include <util/system/spinlock.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -192,56 +190,6 @@ IBlockBufferPtr CreateBlockBuffer(TByteRange byteRange, TRcBuf buffer)
 IBlockBufferPtr CreateLazyBlockBuffer(TByteRange byteRange)
 {
     return std::make_shared<TLazyBlockBuffer>(byteRange);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-void CopyFileData(
-    const TString& logTag,
-    const TByteRange origin,
-    const TByteRange aligned,
-    const ui64 fileSize,
-    IBlockBuffer& buffer,
-    TString* out)
-{
-    const auto end = Min(fileSize, origin.End());
-    if (end <= origin.Offset) {
-        return;
-    }
-
-    out->ReserveAndResize(end - origin.Offset);
-    char* outPtr = out->begin();
-
-    ui32 i = 0;
-
-    // processing unaligned head
-    if (origin.Offset > aligned.Offset) {
-        const auto block = buffer.GetBlock(i);
-        const auto shift = origin.Offset - aligned.Offset;
-        const auto sz = Min(block.size() - shift, out->size());
-        STORAGE_VERIFY(
-            outPtr + sz <= out->end(),
-            TWellKnownEntityTypes::FILESYSTEM,
-            logTag);
-        memcpy(outPtr, block.data() + shift, sz);
-        outPtr += sz;
-
-        ++i;
-    }
-
-    while (i < aligned.BlockCount()) {
-        const auto block = buffer.GetBlock(i);
-        // Min needed to properly process unaligned tail
-        const auto len = Min<ui64>(out->end() - outPtr, block.size());
-        if (!len) {
-            // origin.End() is greater than fileSize
-            break;
-        }
-        memcpy(outPtr, block.data(), len);
-        outPtr += len;
-
-        ++i;
-    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

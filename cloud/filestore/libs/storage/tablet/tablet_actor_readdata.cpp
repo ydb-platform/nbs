@@ -194,15 +194,6 @@ void FillDescribeDataResponse(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void MoveBufferToPayload(TEvService::TEvReadDataResponse& response)
-{
-    response.Record.SetLength(response.Record.GetBuffer().size());
-    response.AddPayload(TRope(std::move(*response.Record.MutableBuffer())));
-    response.Record.MutableBuffer()->clear();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TReadDataVisitor final
     : public IFreshBlockVisitor
     , public IMixedBlockVisitor
@@ -552,17 +543,30 @@ void TReadDataActor::ReplyAndDie(
         // reply to caller
         auto response = std::make_unique<TEvService::TEvReadDataResponse>(error);
         if (SUCCEEDED(error.GetCode())) {
-            CopyFileData(
-                LogTag,
-                OriginByteRange,
-                ActualRange,
-                TotalSize,
-                *Buffer,
-                response->Record.MutableBuffer());
+            TRcBuf externalPayload;
+            if (ExternalReadDataPayload) {
+                externalPayload = CopyFileData<TRcBuf>(
+                    LogTag,
+                    OriginByteRange,
+                    ActualRange,
+                    TotalSize,
+                    *Buffer,
+                    ctx.ActorSystem()->GetRcBufAllocator());
+            } else {
+                *response->Record.MutableBuffer() = CopyFileData<TString>(
+                    LogTag,
+                    OriginByteRange,
+                    ActualRange,
+                    TotalSize,
+                    *Buffer);
+            }
 
             if (ShouldCalculateChecksums) {
                 CalculateChecksums(
-                    response->Record.GetBuffer(),
+                    ExternalReadDataPayload ? TStringBuf(
+                                                  externalPayload.GetData(),
+                                                  externalPayload.Size())
+                                            : response->Record.GetBuffer(),
                     BlockSize,
                     true /* ignoreBufferOverflow */,
                     FileSystemId,
@@ -570,7 +574,8 @@ void TReadDataActor::ReplyAndDie(
             }
 
             if (ExternalReadDataPayload) {
-                MoveBufferToPayload(*response);
+                response->Record.SetLength(externalPayload.Size());
+                response->AddPayload(TRope(std::move(externalPayload)));
             }
         }
 
@@ -1205,25 +1210,40 @@ void TIndexTabletActor::CompleteTx_ReadData(
             *args.Buffer);
 
         auto response = std::make_unique<TEvService::TEvReadDataResponse>();
-        CopyFileData(
-            LogTag,
-            args.OriginByteRange,
-            args.ActualRange(),
-            args.Node->Attrs.GetSize(),
-            *args.Buffer,
-            response->Record.MutableBuffer());
+        TRcBuf externalPayload;
+        bool useExternalPayload = Config->GetExternalReadDataPayload();
+        if (useExternalPayload) {
+            externalPayload = CopyFileData<TRcBuf>(
+                LogTag,
+                args.OriginByteRange,
+                args.ActualRange(),
+                args.Node->Attrs.GetSize(),
+                *args.Buffer,
+                ctx.ActorSystem()->GetRcBufAllocator());
+        } else {
+            *response->Record.MutableBuffer() = CopyFileData<TString>(
+                LogTag,
+                args.OriginByteRange,
+                args.ActualRange(),
+                args.Node->Attrs.GetSize(),
+                *args.Buffer);
+        }
 
         if (Config->GetBlockChecksumsInProfileLogEnabled()) {
             CalculateChecksums(
-                response->Record.GetBuffer(),
+                useExternalPayload ? TStringBuf(
+                                         externalPayload.GetData(),
+                                         externalPayload.Size())
+                                   : response->Record.GetBuffer(),
                 GetBlockSize(),
                 true /* ignoreBufferOverflow */,
                 GetFileSystemId(),
                 args.ProfileLogRequest);
         }
 
-        if (Config->GetExternalReadDataPayload()) {
-            MoveBufferToPayload(*response);
+        if (useExternalPayload) {
+            response->Record.SetLength(externalPayload.Size());
+            response->AddPayload(TRope(std::move(externalPayload)));
         }
 
         CompleteResponse<TEvService::TReadDataMethod>(
