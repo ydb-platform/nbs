@@ -1104,6 +1104,14 @@ void TIndexTabletActor::HandleFastShardStatsCollected(
     Store(
         Metrics->FastShardTotalSessionsCount,
         stats.GetTotalSessionCount());
+    Store(Metrics->FastShardUsedLocksCount, stats.GetUsedLockCount());
+    Store(Metrics->FastShardTotalLocksCount, stats.GetTotalLockCount());
+    Store(
+        Metrics->FastShardUsedDupCacheEntriesCount,
+        stats.GetUsedDupCacheEntryCount());
+    Store(
+        Metrics->FastShardTotalDupCacheEntriesCount,
+        stats.GetTotalDupCacheEntryCount());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

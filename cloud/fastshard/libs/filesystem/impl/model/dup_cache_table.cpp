@@ -108,8 +108,11 @@ ui64 TDupCacheTable::Init(
 
 NProto::TError TDupCacheTable::Put(
     const TDupCacheTableSlot& slot,
-    TWriteContext& writeContext)
+    TWriteContext& writeContext,
+    bool* added)
 {
+    *added = false;
+
     if (!slot.SessionKey || slot.SessionKey == TombstoneSessionKey) {
         return MakeError(E_ARGUMENT, TStringBuilder()
             << "invalid session key: " << slot.SessionKey);
@@ -123,6 +126,7 @@ NProto::TError TDupCacheTable::Put(
         &existing,
         &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
+        *added = true;
         return Slots->Put(writeContext.Lsn, slot, writeContext.PageGroups);
     }
 
@@ -139,8 +143,10 @@ NProto::TError TDupCacheTable::Put(
 
 NProto::TError TDupCacheTable::DeleteSession(
     ui64 sessionKey,
-    TWriteContext& writeContext)
+    TWriteContext& writeContext,
+    ui64* deletedCount)
 {
+    *deletedCount = 0;
     for (ui64 entryNo = 0; entryNo < DupCacheEntriesPerSession; ++entryNo) {
         TDupCacheTableSlot slot{};
         auto error = Slots->Delete(
@@ -148,9 +154,15 @@ NProto::TError TDupCacheTable::DeleteSession(
             MakeKey(sessionKey, entryNo),
             &slot,
             writeContext.PageGroups);
-        if (HasError(error) && error.GetCode() != E_FS_NOENT) {
+        if (error.GetCode() == E_FS_NOENT) {
+            continue;
+        }
+
+        if (HasError(error)) {
             return error;
         }
+
+        ++*deletedCount;
     }
 
     return {};

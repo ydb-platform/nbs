@@ -9,11 +9,18 @@ NProto::TError THashTableIndexShardImpl::LoadDupCache()
     std::lock_guard g(Mutex);
 
     DupCache.Clear();
+    UsedDupCacheEntryCount = 0;
 
     ui64 entryCount = 0;
     auto error = DupCacheTable.ForEachEntry(
         [&] (const TDupCacheTableSlot& slot)
         {
+            //
+            // An entry which can't be loaded still occupies a slot.
+            //
+
+            ++UsedDupCacheEntryCount;
+
             auto error = DupCache.Load(slot);
             if (HasError(error)) {
                 SILK_WARN(
@@ -128,7 +135,8 @@ bool THashTableIndexShardImpl::ReplayCreateHandle(
 // Writes the response into the dup cache within the write context of the
 // request. A response which can't be cached (the table is full or the
 // response is too big) is not an error: the request just won't be
-// deduplicated. entryId is zero if nothing is written.
+// deduplicated. entryId is zero if nothing is written. entryAdded is true if
+// the entry took a free slot of the table rather than replaced an entry.
 //
 
 NProto::TError THashTableIndexShardImpl::AddDupCacheEntry(
@@ -137,9 +145,11 @@ NProto::TError THashTableIndexShardImpl::AddDupCacheEntry(
     ui64 requestId,
     const NFileStore::NProto::TCreateHandleResponse& response,
     TWriteContext& writeContext,
-    ui64* entryId)
+    ui64* entryId,
+    bool* entryAdded)
 {
     *entryId = 0;
+    *entryAdded = false;
     if (!requestId) {
         return {};
     }
@@ -159,7 +169,7 @@ NProto::TError THashTableIndexShardImpl::AddDupCacheEntry(
         return {};
     }
 
-    error = DupCacheTable.Put(slot, writeContext);
+    error = DupCacheTable.Put(slot, writeContext, entryAdded);
     if (error.GetCode() == E_FS_OUT_OF_SPACE) {
         SILK_WARN(
             "[%s] AddDupCacheEntry::DupCacheTable.Put error=%s",
