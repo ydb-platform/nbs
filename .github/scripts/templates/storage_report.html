@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>S3 storage usage · {{ repository }}</title>
+    <style>
+        :root { color-scheme: light dark; }
+        body { font-family: Inter, system-ui, sans-serif; line-height: 1.5; }
+        main { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; }
+        h1, h2, h3, p { margin: 0 0 .75rem; }
+        header, section { margin-bottom: 2rem; }
+        a { color: LinkText; }
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: .5rem .75rem; text-align: left; vertical-align: top; }
+        th { background: color-mix(in srgb, CanvasText 8%, Canvas); }
+        td { border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, Canvas); }
+        .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .key { overflow-wrap: anywhere; }
+        details { margin: .75rem 0; }
+        summary { cursor: pointer; font-weight: 600; }
+        details > :not(summary) { margin-top: .75rem; }
+        pre { max-height: 24rem; overflow: auto; padding: .75rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+        code { font-family: "IBM Plex Mono", ui-monospace, monospace; }
+        button { font: inherit; cursor: pointer; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>S3 storage usage</h1>
+        <p><code>s3://{{ bucket }}/{{ repository }}/</code> · {{ timestamp }}</p>
+        <p><strong title="{{ '{:,}'.format(total_size) }} bytes">{{ total_size | size }}</strong> across {{ run_count }} workflow runs</p>
+    </header>
+
+    {% if runs %}
+    <section aria-labelledby="largest-runs">
+        <h2 id="largest-runs">Largest {{ runs | length }} runs</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">Run</th>
+                        <th scope="col">Workflow</th>
+                        <th scope="col" class="number">Total size</th>
+                        <th scope="col" class="number">Core dumps</th>
+                        <th scope="col" class="number">Core dump size</th>
+                        <th scope="col" class="number">Files over 512 MiB</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in runs %}
+                    <tr>
+                        <td><a href="#run-{{ run.id }}">{{ run.id }}</a></td>
+                        <td>{{ run.workflow }}</td>
+                        <td class="number" title="{{ '{:,}'.format(run.size) }} bytes">{{ run.size | size }}</td>
+                        <td class="number">{{ run.core_count }}</td>
+                        <td class="number" title="{{ '{:,}'.format(run.core_size) }} bytes">{{ run.core_size | size }}</td>
+                        <td class="number">{{ run.files | length }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    {% for run in runs %}
+    <section aria-labelledby="run-{{ run.id }}">
+        <h2 id="run-{{ run.id }}"><a href="{{ run.url }}">Run {{ run.id }}</a> · {{ run.workflow }}</h2>
+        {% if run.files %}
+        <details open>
+            <summary>Files over 512 MiB ({{ run.files | length }})</summary>
+            <table>
+                <thead><tr><th scope="col">Object key</th><th scope="col" class="number">Size</th></tr></thead>
+                <tbody>
+                    {% for key, size in run.files %}
+                    <tr>
+                        <td class="key"><a href="{{ key | object_url }}"><code>{{ key }}</code></a></td>
+                        <td class="number" title="{{ '{:,}'.format(size) }} bytes">{{ size | size }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </details>
+        {% else %}
+        <p>No files over 512 MiB.</p>
+        {% endif %}
+        <details>
+            <summary>Cleanup commands</summary>
+            <p>Commands delete up to 1,000 captured object keys per request. Core dumps are files ending in <code>.core</code>.</p>
+            {% for label, count, command in run.cleanup %}
+            <details>
+                <summary>{{ label }} ({{ count }})</summary>
+                {% if count %}
+                {% set command_id = "command-" ~ run.id ~ "-" ~ loop.index %}
+                <button type="button" data-copy="{{ command_id }}" hidden>Copy Bash command</button>
+                <span role="status"></span>
+                <pre><code id="{{ command_id }}">{{ command }}</code></pre>
+                {% else %}
+                <p>No matching files.</p>
+                {% endif %}
+            </details>
+            {% endfor %}
+        </details>
+    </section>
+    {% endfor %}
+    {% else %}
+    <p>No workflow runs found.</p>
+    {% endif %}
+</main>
+<script>
+    if (navigator.clipboard) {
+        for (const button of document.querySelectorAll('button[data-copy]')) {
+            button.hidden = false;
+            button.addEventListener('click', async () => {
+                const status = button.nextElementSibling;
+                const command = document.getElementById(button.dataset.copy);
+                try {
+                    await navigator.clipboard.writeText(command.textContent);
+                    status.textContent = 'Copied';
+                } catch {
+                    status.textContent = 'Select and copy the command below.';
+                }
+            });
+        }
+    }
+</script>
+</body>
+</html>

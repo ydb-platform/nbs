@@ -1,0 +1,47 @@
+name: S3 storage report
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: http.version
+  GIT_CONFIG_VALUE_0: HTTP/1.1
+
+jobs:
+  report:
+    name: Publish S3 storage report
+    runs-on: [self-hosted, runner_light]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          sparse-checkout: '.github'
+          clean: true
+      - name: Disable sparse checkout (workaround for actions/checkout/issues/2249)
+        if: ${{ always() }}
+        run: git config core.sparseCheckout false
+        continue-on-error: true
+      - name: Prepare AWS CLI
+        uses: ./.github/actions/s3cmd
+        with:
+          s3_bucket: ${{ vars.POOLED_HEAVY_AWS_BUCKET }}
+          s3_endpoint: ${{ vars.POOLED_HEAVY_AWS_ENDPOINT }}
+          s3_website_suffix: ${{ vars.POOLED_HEAVY_AWS_WEBSITE_SUFFIX }}
+          s3_key_id: ${{ secrets.POOLED_HEAVY_AWS_KEY_ID }}
+          s3_key_secret: ${{ secrets.POOLED_HEAVY_AWS_SECRET_KEY }}
+          folder_prefix: nebius-
+          build_preset: release
+      - name: Publish S3 storage report
+        shell: bash
+        run: |
+          report_url=$(python3 .github/scripts/index.py "s3://${S3_BUCKET}/${GITHUB_REPOSITORY}/" \
+              --generate-storage-report --apply \
+              --storage-report-s3-path "$S3_BUCKET_PATH/test_reports/storage-report.html")
+          printf '### S3 storage report\n\n[Open the storage report](%s)\n' "$report_url" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          S3_BUCKET: ${{ vars.POOLED_HEAVY_AWS_BUCKET }}
