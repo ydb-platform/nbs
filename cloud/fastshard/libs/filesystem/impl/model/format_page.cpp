@@ -12,6 +12,27 @@ void TFormatPage::Init(ui64 pageNo, IPageStorePtr pageStore)
     PageStore = std::move(pageStore);
 }
 
+void TFormatPage::SetLayout(ui64 pageCount, TStringBuf componentLayout)
+{
+    Y_ABORT_UNLESS(
+        componentLayout.size() <= ComponentLayoutCapacity,
+        "component layout too big: %lu",
+        componentLayout.size());
+
+    Slot.PageCount = pageCount;
+    Slot.NextComponentPageNo = Slot.PageNo + pageCount;
+    memset(Slot.ComponentLayout, 0, ComponentLayoutCapacity);
+    memcpy(
+        Slot.ComponentLayout,
+        componentLayout.data(),
+        componentLayout.size());
+}
+
+TStringBuf TFormatPage::GetStoredComponentLayout() const
+{
+    return {StoredSlot.ComponentLayout, ComponentLayoutCapacity};
+}
+
 NProto::TError TFormatPage::RegisterStart(
     EComponentId componentId,
     ui32 minVersion,
@@ -33,6 +54,7 @@ NProto::TError TFormatPage::RegisterStart(
     memcpy(slotPtr, page.Data(), sizeof(slot));
     const bool isEmpty =
         *slotPtr == 0 && memcmp(slotPtr, slotPtr + 1, sizeof(slot) - 1) == 0;
+    StoredSlot = slot;
     if (!isEmpty) {
         if (slot.PageNo != Slot.PageNo) {
             return MakeError(

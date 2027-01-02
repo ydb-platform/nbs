@@ -6,6 +6,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <util/generic/vector.h>
 #include <util/string/builder.h>
 
 namespace NCloud::NFastShard {
@@ -22,12 +23,77 @@ struct IComponent
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// A persistent structure of a component: its pages.
+struct TComponentPageRange
+{
+    ui64 FirstPageNo = 0;
+    ui64 PageCount = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Builds the description of a component and its component-specific layout:
+// the page ranges of its persistent structures in the order of registration.
+//
+
+class TDescriptionBuilder
+{
+private:
+    TStringBuilder S;
+    TVector<TComponentPageRange> Ranges;
+
+public:
+    explicit TDescriptionBuilder(EComponentId componentId)
+    {
+        S << "C=" << GetComponentName(componentId)
+            << " I=" << static_cast<ui32>(componentId);
+    }
+
+    TDescriptionBuilder& RegisterRange(
+        const TStringBuf label,
+        ui64 firstPageNo,
+        ui64 pageCount)
+    {
+        S << " O[" << label << "]=" << firstPageNo;
+        Ranges.push_back({.FirstPageNo = firstPageNo, .PageCount = pageCount});
+        return *this;
+    }
+
+    TString Build() const
+    {
+        return S;
+    }
+
+    TString BuildLayout() const
+    {
+        return TString(
+            reinterpret_cast<const char*>(Ranges.data()),
+            Ranges.size() * sizeof(TComponentPageRange));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 template <EComponentId ComponentId, ui32 MinVersion, ui32 Version>
 class TComponentBase: public IComponent
 {
 protected:
+    static constexpr EComponentId Id = ComponentId;
+
     TFormatPage FormatPage;
     TString Description;
+
+    //
+    // Called at the end of Init: the description and the layout get into the
+    // format page upon CheckFormat.
+    //
+
+    void RegisterLayout(const TDescriptionBuilder& debuilder, ui64 pageCount)
+    {
+        Description = debuilder.Build();
+        FormatPage.SetLayout(pageCount, debuilder.BuildLayout());
+    }
 
 public:
     [[nodiscard]] TString Describe() const override
@@ -43,31 +109,6 @@ public:
             Version,
             Description,
             writeContext);
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-class TDescriptionBuilder
-{
-private:
-    TStringBuilder S;
-
-public:
-    explicit TDescriptionBuilder(const TStringBuf componentName)
-    {
-        S << "C=" << componentName;
-    }
-
-    TDescriptionBuilder& RegisterOffset(const TStringBuf label, ui64 offset)
-    {
-        S << " O[" << label << "]=" << offset;
-        return *this;
-    }
-
-    TString Build()
-    {
-        return S;
     }
 };
 

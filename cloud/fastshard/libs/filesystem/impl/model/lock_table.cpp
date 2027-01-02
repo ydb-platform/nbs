@@ -217,16 +217,15 @@ ui64 TLockTable::Init(
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
-    TDescriptionBuilder debuilder("LockTable");
+    TDescriptionBuilder debuilder(Id);
 
     const ui64 pageSize = pageStore->GetPageSize();
 
     FormatPage.Init(firstPageNo, pageStore);
     firstPageNo += 1;
 
-    debuilder.RegisterOffset("Slots", firstPageNo);
-
     const ui64 pageCount = CalcSlotPageCount(nodesPerGroup, pageSize);
+    debuilder.RegisterRange("Slots", firstPageNo, pageCount);
     TLockTableSlot tombstone{};
     tombstone.NodeId = Max<ui64>();
     Slots = std::make_unique<TSlots>(
@@ -243,7 +242,7 @@ ui64 TLockTable::Init(
                 sizeof(nodeId));
         });
 
-    Description = debuilder.Build();
+    RegisterLayout(debuilder, 1 + pageCount);
 
     return 1 + pageCount;
 }

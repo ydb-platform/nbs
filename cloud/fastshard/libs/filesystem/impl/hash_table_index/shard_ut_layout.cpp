@@ -1,6 +1,8 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/factory/group_factory.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
+#include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/component.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -350,6 +352,91 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     EXPECT_FALSE(html.Str().Contains("{{")) << html.Str();
 
     shard->TearDown().Wait();
+}
+
+TEST(HashTableIndexShardLayoutTest, StoresLayoutInFormatPages)
+{
+    TStorageFixture fx;
+    auto group = std::make_shared<TInMemoryStorageGroup>(
+        4_KB,
+        fx.Config.GetExpectedGroupCapacity() / 4_KB);
+
+    auto shard = CreateHashTableIndexFileSystemShard(
+        "fs0",
+        ShardNo,
+        1 /* generation */,
+        group,
+        fx.Config);
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    TStringStream json;
+    shard->DumpLayoutJson(json);
+    shard->TearDown().Wait();
+
+    NJson::TJsonValue parsed;
+    ASSERT_TRUE(NJson::ReadJsonTree(json.Str(), &parsed)) << json.Str();
+    const auto& components = parsed["components"].GetArray();
+
+    //
+    // Every component but the data pages starts with its format page. The
+    // components follow each other, the page allocator ends with the data
+    // pages.
+    //
+
+    const EComponentId ids[] = {
+        EComponentId::SuperBlock,
+        EComponentId::NodeTable,
+        EComponentId::NameTable,
+        EComponentId::HandleTable,
+        EComponentId::LockTable,
+        EComponentId::SessionTable,
+        EComponentId::DupCacheTable,
+        EComponentId::PageIndex,
+        EComponentId::PageAllocator,
+    };
+    ASSERT_EQ(std::size(ids) + 1, components.size()) << json.Str();
+
+    const auto& data = components.back();
+    const ui64 dataEndPageNo = (data["offsetBytes"].GetUInteger()
+        + data["sizeBytes"].GetUInteger()) / 4_KB;
+
+    for (ui64 i = 0; i < std::size(ids); ++i) {
+        const ui64 pageNo = components[i]["offsetBytes"].GetUInteger() / 4_KB;
+        const ui64 nextPageNo = i + 1 < std::size(ids)
+            ? components[i + 1]["offsetBytes"].GetUInteger() / 4_KB
+            : dataEndPageNo;
+
+        TFormatPageSlot slot;
+        memcpy(&slot, group->Pages[pageNo].Data(), sizeof(slot));
+        EXPECT_EQ(ids[i], slot.ComponentId) << i;
+        EXPECT_EQ(pageNo, slot.PageNo) << i;
+        EXPECT_EQ(nextPageNo - pageNo, slot.PageCount) << i;
+        EXPECT_EQ(nextPageNo, slot.NextComponentPageNo) << i;
+
+        //
+        // The page ranges of the persistent structures start after the
+        // format page and the last one ends where the component ends.
+        //
+
+        constexpr ui64 MaxRangeCount =
+            ComponentLayoutCapacity / sizeof(TComponentPageRange);
+        TComponentPageRange ranges[MaxRangeCount];
+        memcpy(ranges, slot.ComponentLayout, sizeof(ranges));
+        EXPECT_EQ(pageNo + 1, ranges[0].FirstPageNo) << i;
+
+        ui64 rangeCount = 0;
+        while (rangeCount < std::size(ranges) && ranges[rangeCount].PageCount)
+        {
+            ++rangeCount;
+        }
+
+        ASSERT_LT(0U, rangeCount) << i;
+        const auto& last = ranges[rangeCount - 1];
+        EXPECT_EQ(nextPageNo, last.FirstPageNo + last.PageCount) << i;
+    }
 }
 
 TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
