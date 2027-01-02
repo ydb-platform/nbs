@@ -16,6 +16,7 @@
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 
+#include <contrib/ydb/core/mind/local.h>
 #include <contrib/ydb/core/testlib/actors/block_events.h>
 
 #include <util/generic/guid.h>
@@ -6713,7 +6714,8 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         config.SetBalancerActionDelayInterval(0);
 
         ui32 nodeIdx = SetupTestEnv(env, config);
-        TServiceClient service(env.GetRuntime(), nodeIdx);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
         service.CreateVolume();
 
         TString sessionId;
@@ -6725,6 +6727,154 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         service.WaitForVolume(DefaultDiskId);
         service.ReadBlocks(DefaultDiskId, 0, sessionId);
 
+        auto changeBinding = [&](EChangeBindingOp action)
+        {
+            auto request =
+                std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                    DefaultDiskId,
+                    action,
+                    NProto::EPreemptionSource::SOURCE_BALANCER,
+                    true);
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response =
+                service
+                    .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        };
+
+        changeBinding(EChangeBindingOp::RELEASE_TO_HIVE);
+        service.WaitForVolume(DefaultDiskId);
+        service.ReadBlocks(DefaultDiskId, 0, sessionId);
+
+        TActorId startRecipient;
+        TActorId pullMountActor;
+        bool pullProcessed = false;
+        bool pullHadLocalStart = false;
+
+        auto startObserver =
+            runtime.AddObserver<TEvServicePrivate::TEvStartVolumeResponse>(
+                [&](auto& ev)
+                {
+                    if (SUCCEEDED(ev->Get()->GetStatus())) {
+                        startRecipient = ev->Recipient;
+                    }
+                });
+        auto pullObserver = runtime.AddObserver<
+            TEvServicePrivate::TEvGentlePreemptionRequestProcessed>(
+            [&](auto& ev)
+            {
+                if (ev->Sender == startRecipient &&
+                    SUCCEEDED(ev->Get()->GetStatus()))
+                {
+                    pullMountActor = ev->Recipient;
+                }
+            });
+        auto mountObserver =
+            runtime.AddObserver<TEvServicePrivate::TEvMountRequestProcessed>(
+                [&](auto& ev)
+                {
+                    if (ev->Sender == pullMountActor) {
+                        pullProcessed = true;
+                        pullHadLocalStart = ev->Get()->HadLocalStart;
+                    }
+                });
+
+        changeBinding(EChangeBindingOp::ACQUIRE_FROM_HIVE);
+
+        UNIT_ASSERT(startRecipient);
+        UNIT_ASSERT(pullMountActor);
+        UNIT_ASSERT(pullProcessed);
+        UNIT_ASSERT(pullHadLocalStart);
+
+        service.UnmountVolume(DefaultDiskId, sessionId);
+    }
+
+    enum class EPushCase
+    {
+        AfterUnlock,
+        BeforeReboot,
+        BootPending,
+        Shutdown,
+        Retry
+    };
+
+    void TestGentlePush(EPushCase scenario)
+    {
+        TTestEnv env;
+
+        NProto::TStorageServiceConfig config;
+        config.SetBalancerActionDelayInterval(0);
+
+        ui32 nodeIdx = SetupTestEnv(env, config);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+
+        service.CreateVolume();
+
+        ui64 volumeTabletId = 0;
+        TActorId localVolumeSysActor;
+        bool pushStarted = false;
+        bool localTabletDead = false;
+        ui32 startVolumeActorStoppedCount = 0;
+
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvSSProxy::EvDescribeVolumeResponse: {
+                        const auto tabletId =
+                            ev->Get<TEvSSProxy::TEvDescribeVolumeResponse>()
+                                ->PathDescription
+                                .GetBlockStoreVolumeDescription()
+                                .GetVolumeTabletId();
+                        if (tabletId) {
+                            volumeTabletId = tabletId;
+                        }
+                        break;
+                    }
+                    case TEvTablet::EvRestored: {
+                        const auto* msg = ev->Get<TEvTablet::TEvRestored>();
+                        if (!pushStarted && msg->TabletID == volumeTabletId) {
+                            localVolumeSysActor = ev->Sender;
+                        }
+                        break;
+                    }
+                    case TEvTablet::EvTabletDead: {
+                        if (ev->Sender == localVolumeSysActor) {
+                            localTabletDead = true;
+                        }
+                        break;
+                    }
+                    case TEvServicePrivate::EvStartVolumeActorStopped: {
+                        ++startVolumeActorStoppedCount;
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        auto sessionId = service.MountVolume()->Record.GetSessionId();
+        service.WriteBlocks(
+            DefaultDiskId,
+            TBlockRange64::MakeOneBlock(0),
+            sessionId,
+            1);
+        UNIT_ASSERT(localVolumeSysActor);
+
+        TBlockEvents<TEvHiveProxy::TEvUnlockTabletRequest> unlocks(runtime);
+        TBlockEvents<TEvLocal::TEvBootTablet> remoteBoots(
+            runtime,
+            [scenario, volumeTabletId](const auto& ev)
+            {
+                return scenario == EPushCase::AfterUnlock &&
+                       ev->Get()->Record.GetInfo().GetTabletID() ==
+                           volumeTabletId;
+            });
+
+        const auto limit = TDuration::Seconds(10);
+        pushStarted = true;
         {
             auto request =
                 std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
@@ -6733,28 +6883,80 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
                     NProto::EPreemptionSource::SOURCE_BALANCER,
                     true);
             service.SendRequest(MakeStorageServiceId(), std::move(request));
-            auto response =
-                service
-                    .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+        }
+        runtime.WaitFor("unlock", [&] { return unlocks.size(); }, limit);
+        const auto starter = unlocks.front()->Sender;
+        if (scenario == EPushCase::AfterUnlock) {
+            unlocks.Unblock(1);
+            runtime.DispatchEvents(
+                {.FinalEvents = {TEvHiveProxy::EvUnlockTabletResponse}});
         }
 
-        service.WaitForVolume(DefaultDiskId);
-        service.ReadBlocks(DefaultDiskId, 0, sessionId);
+        runtime.Send(
+            new IEventHandle(
+                scenario == EPushCase::Shutdown ? starter : localVolumeSysActor,
+                TActorId(),
+                new TEvents::TEvPoisonPill()),
+            nodeIdx);
+        runtime.DispatchEvents(
+            {.CustomFinalCondition = [&] { return localTabletDead; }});
+
+        runtime.SimulateSleep(TDuration::MilliSeconds(1));
+        if (scenario == EPushCase::Retry) {
+            for (int i = 0; i < 2; ++i) {
+                unlocks.pop_front();
+                auto* error = new TEvHiveProxy::TEvUnlockTabletResponse(
+                    MakeError(E_REJECTED));
+                runtime.Send(starter, {}, error, nodeIdx);
+                runtime.WaitFor("retry", [&] { return unlocks.size(); }, limit);
+            }
+            service.ReadBlocks(DefaultDiskId, 0, sessionId);
+        }
+        TBlockEvents<TEvHiveProxy::TEvBootExternalResponse> boots(
+            runtime,
+            [starter](const auto& ev) { return ev->Recipient == starter; });
+
+        if (scenario == EPushCase::BootPending) {
+            runtime.WaitFor("boot", [&] { return boots.size(); }, limit);
+        }
+        if (scenario != EPushCase::AfterUnlock) {
+            unlocks.Unblock(1);
+        }
+        remoteBoots.Stop().Unblock();
+
+        runtime.WaitFor(
+            "start volume actor stopped",
+            [&] { return startVolumeActorStoppedCount > 0; },
+            TDuration::Seconds(30));
+
+        boots.Unblock(scenario == EPushCase::BootPending ? 1 : 0);
+        runtime.SimulateSleep(TDuration::Seconds(2));
+        UNIT_ASSERT(boots.empty() && unlocks.empty());
+        UNIT_ASSERT_VALUES_EQUAL(1, startVolumeActorStoppedCount);
 
         {
-            auto request =
-                std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
-                    DefaultDiskId,
-                    EChangeBindingOp::ACQUIRE_FROM_HIVE,
-                    NProto::EPreemptionSource::SOURCE_BALANCER,
-                    true);
-            service.SendRequest(MakeStorageServiceId(), std::move(request));
             auto response =
                 service
                     .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
         }
 
-        service.UnmountVolume(DefaultDiskId, sessionId);
+        service.WriteBlocks(
+            DefaultDiskId,
+            TBlockRange64::MakeOneBlock(0),
+            sessionId,
+            1);
+    }
+
+    Y_UNIT_TEST(ShouldNotRebootLocalTabletAfterGentleReleaseToHive)
+    {
+        TestGentlePush(EPushCase::AfterUnlock);
+        TestGentlePush(EPushCase::BeforeReboot);
+        TestGentlePush(EPushCase::BootPending);
+        TestGentlePush(EPushCase::Shutdown);
+        TestGentlePush(EPushCase::Retry);
     }
 
     Y_UNIT_TEST(ShouldReportTabletHostInMountResponse)

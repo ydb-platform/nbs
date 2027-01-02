@@ -18,7 +18,6 @@
 #include <cloud/blockstore/libs/storage/model/log_title.h>
 #include <cloud/blockstore/libs/storage/volume_proxy/volume_proxy.h>
 
-#include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
@@ -222,6 +221,10 @@ private:
         const TEvServicePrivate::TEvReleaseVolumeToHiveRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void HandleReleaseVolumeToHiveResponse(
+        const TEvServicePrivate::TEvReleaseVolumeToHiveResponse::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     void HandleVolumeTabletStatus(
         const TEvServicePrivate::TEvVolumeTabletStatus::TPtr& ev,
         const NActors::TActorContext& ctx);
@@ -232,10 +235,6 @@ private:
 
     void HandleChangeVolumeBindingRequest(
         const TEvService::TEvChangeVolumeBindingRequest::TPtr& ev,
-        const NActors::TActorContext& ctx);
-
-    void HandleUnlockTabletResponse(
-        const NCloud::NStorage::TEvHiveProxy::TEvUnlockTabletResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 };
 

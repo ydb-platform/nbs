@@ -3,7 +3,6 @@
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
-
 using namespace NKikimr;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -52,17 +51,17 @@ void TVolumeSessionActor::HandleReleaseVolumeToHiveRequest(
     VolumeRequestInfo =
         CreateRequestInfo(ev->Sender, ev->Cookie, ev->Get()->CallContext);
 
-    NCloud::Send<NCloud::NStorage::TEvHiveProxy::TEvUnlockTabletRequest>(
+    NCloud::Send<TEvServicePrivate::TEvReleaseVolumeToHiveRequest>(
         ctx,
-        NCloud::NStorage::MakeHiveProxyServiceId(),
-        0,   // cookie
-        TabletId);
+        StartVolumeActor);
 }
 
-void TVolumeSessionActor::HandleUnlockTabletResponse(
-    const NCloud::NStorage::TEvHiveProxy::TEvUnlockTabletResponse::TPtr& ev,
-    const NActors::TActorContext& ctx)
+void TVolumeSessionActor::HandleReleaseVolumeToHiveResponse(
+    const TEvServicePrivate::TEvReleaseVolumeToHiveResponse::TPtr& ev,
+    const TActorContext& ctx)
 {
+    // Only release errors are reported here. Successful release is
+    // completed in HandleStartVolumeActorStopped
     if (VolumeRequestInfo && CurrentRequest == RELEASE_TO_HIVE_REQUEST) {
         const auto* msg = ev->Get();
 
@@ -71,27 +70,15 @@ void TVolumeSessionActor::HandleUnlockTabletResponse(
             LOG_ERROR(
                 ctx,
                 TBlockStoreComponents::SERVICE,
-                "%s UnlockTablet failed with error: %s",
+                "%s Failed to release volume to Hive: %s",
                 LogTitle.GetWithTime().c_str(),
                 FormatError(error).c_str());
 
-            auto response = std::make_unique<
-                TEvServicePrivate::TEvReleaseVolumeToHiveResponse>(msg->Error);
-            NCloud::Reply(ctx, *VolumeRequestInfo, std::move(response));
+            NCloud::Reply(ctx, *VolumeRequestInfo,
+                  IEventBasePtr(ev->ReleaseBase().Release()));
             VolumeRequestInfo = {};
             CurrentRequest = NONE;
-            return;
         }
-
-        LOG_INFO(
-            ctx,
-            TBlockStoreComponents::SERVICE,
-            "%s Unlocked volume for ReleaseVolumeToHive",
-            LogTitle.GetWithTime().c_str());
-
-        // The hive is to boot a remote volume tablet and demote the local one.
-        // TEvReleaseVolumeToHiveRequest's processing continues in
-        // TVolumeSessionActor::HandleStartVolumeActorStopped.
     }
 }
 
