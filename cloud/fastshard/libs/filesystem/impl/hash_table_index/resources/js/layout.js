@@ -49,6 +49,11 @@ function fslRenderStats(data, result) {
         ["Pages", data.usedPageCount, data.totalPageCount],
         ["Sessions", data.usedSessionCount, data.totalSessionCount],
         ["Locks", data.usedLockCount, data.totalLockCount],
+        [
+            "DupCache",
+            data.usedDupCacheEntryCount,
+            data.totalDupCacheEntryCount,
+        ],
     ];
 
     var table = document.createElement("table");

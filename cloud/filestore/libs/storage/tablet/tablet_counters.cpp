@@ -230,6 +230,18 @@ void TTabletMetrics::Register(
             FastShardTotalSessionsCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedLocksCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalLocksCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedDupCacheEntriesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalDupCacheEntriesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
             FastShardStatsCollectionErrors,
             EMetricType::MT_DERIVATIVE);
     }

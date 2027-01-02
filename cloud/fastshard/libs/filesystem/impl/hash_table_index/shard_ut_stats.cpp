@@ -109,11 +109,13 @@ struct TShardFixture
     TCreateHandleResponse CreateHandle(
         const TString& clientId,
         const TString& sessionId,
-        const TString& name)
+        const TString& name,
+        ui64 requestId = 0)
     {
         TCreateHandleRequest request;
         request.MutableHeaders()->SetClientId(clientId);
         request.MutableHeaders()->SetSessionId(sessionId);
+        request.MutableHeaders()->SetRequestId(requestId);
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetMode(0644);
@@ -199,6 +201,10 @@ void ExpectEqual(
     EXPECT_EQ(expected.TotalSessionCount, actual.TotalSessionCount);
     EXPECT_EQ(expected.UsedLockCount, actual.UsedLockCount);
     EXPECT_EQ(expected.TotalLockCount, actual.TotalLockCount);
+    EXPECT_EQ(expected.UsedDupCacheEntryCount, actual.UsedDupCacheEntryCount);
+    EXPECT_EQ(
+        expected.TotalDupCacheEntryCount,
+        actual.TotalDupCacheEntryCount);
 }
 
 }   // namespace
@@ -299,4 +305,71 @@ TEST(HashTableIndexShardStatsTest, BasicStatsMatchFullScan)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ExpectEqual(basic, fx.BasicStats());
     ExpectEqual(fx.Stats(), fx.BasicStats());
+}
+
+TEST(HashTableIndexShardStatsTest, BasicDupCacheStatsMatchFullScan)
+{
+    TShardFixture fx;
+    auto error = fx.Start();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    error = fx.CreateSession("client1", "session1");
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    error = fx.CreateSession("client2", "session2");
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    const auto expectUsedCount = [&](ui64 count)
+    {
+        const auto basic = fx.BasicStats();
+        EXPECT_EQ(count, basic.UsedDupCacheEntryCount);
+        ExpectEqual(fx.Stats(), basic);
+    };
+
+    const auto createHandle = [&](
+        const TString& clientId,
+        const TString& sessionId,
+        const TString& name,
+        ui64 requestId)
+    {
+        return fx.CreateHandle(clientId, sessionId, name, requestId)
+            .GetError()
+            .GetCode();
+    };
+
+    expectUsedCount(0);
+
+    ASSERT_EQ(S_OK, createHandle("client1", "session1", "file1", 1));
+    ASSERT_EQ(S_OK, createHandle("client1", "session1", "file2", 2));
+    ASSERT_EQ(S_OK, createHandle("client2", "session2", "file3", 1));
+    expectUsedCount(3);
+
+    //
+    // A replayed request adds no entry, neither does a failed one.
+    //
+
+    ASSERT_EQ(S_OK, createHandle("client1", "session1", "file1", 1));
+    fx.Group->WriteError.Set(MakeError(E_REJECTED), 1 /* ttl */);
+    ASSERT_EQ(E_REJECTED, createHandle("client1", "session1", "file4", 3));
+    expectUsedCount(3);
+
+    //
+    // The entries of a replaced or destroyed session are deleted.
+    //
+
+    error = fx.CreateSession("client1", "session1-new");
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    expectUsedCount(1);
+
+    ASSERT_EQ(S_OK, createHandle("client1", "session1-new", "file5", 4));
+    error = fx.DestroySession("client2", "session2");
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    expectUsedCount(1);
+
+    //
+    // The count is rebuilt upon restart.
+    //
+
+    error = fx.Restart();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    expectUsedCount(1);
 }

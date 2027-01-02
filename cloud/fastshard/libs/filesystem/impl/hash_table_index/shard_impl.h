@@ -107,6 +107,14 @@ private:
     // The in-memory copy of DupCacheTable, guarded by Mutex.
     TDupCache DupCache;
 
+    //
+    // The number of the entries of the committed state of DupCacheTable,
+    // guarded by Mutex. Counted upon LoadDupCache, updated after the log
+    // record of each change is written.
+    //
+
+    ui64 UsedDupCacheEntryCount = 0;
+
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
 
@@ -368,7 +376,8 @@ private:
         const TString& sessionId,
         ui64 slotNo,
         TWriteContext& writeContext,
-        TSessionTableSlot* slot);
+        TSessionTableSlot* slot,
+        ui64* deletedDupCacheEntryCount);
 
     NProto::TError InitSession(
         const TString& sessionId,
@@ -395,7 +404,8 @@ private:
         ui64 requestId,
         const NFileStore::NProto::TCreateHandleResponse& response,
         TWriteContext& writeContext,
-        ui64* entryId);
+        ui64* entryId,
+        bool* entryAdded);
 
     NProto::TError LoadDupCache();
 

@@ -40,6 +40,14 @@ TString StatsToJson(const NFastShard::TFileSystemShardStats& stats)
     writer.WriteULongLong(stats.UsedSessionCount);
     writer.WriteKey("totalSessionCount");
     writer.WriteULongLong(stats.TotalSessionCount);
+    writer.WriteKey("usedLockCount");
+    writer.WriteULongLong(stats.UsedLockCount);
+    writer.WriteKey("totalLockCount");
+    writer.WriteULongLong(stats.TotalLockCount);
+    writer.WriteKey("usedDupCacheEntryCount");
+    writer.WriteULongLong(stats.UsedDupCacheEntryCount);
+    writer.WriteKey("totalDupCacheEntryCount");
+    writer.WriteULongLong(stats.TotalDupCacheEntryCount);
     writer.WriteKey("lastNodeId");
     writer.WriteULongLong(stats.LastNodeId);
     writer.WriteKey("lastHandleId");

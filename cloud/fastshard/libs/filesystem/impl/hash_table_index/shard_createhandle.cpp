@@ -225,13 +225,15 @@ THashTableIndexShardImpl::CreateHandle(
     *response.MutableNodeAttr() = std::move(attr);
 
     ui64 dupCacheEntryId = 0;
+    bool dupCacheEntryAdded = false;
     error = AddDupCacheEntry(
         lc,
         session,
         request.GetHeaders().GetRequestId(),
         response,
         writeContext,
-        &dupCacheEntryId);
+        &dupCacheEntryId,
+        &dupCacheEntryAdded);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -285,6 +287,9 @@ THashTableIndexShardImpl::CreateHandle(
             DupCache.Drop(session.SessionKey, dupCacheEntryId);
         } else {
             DupCache.Commit(session.SessionKey, dupCacheEntryId);
+            if (dupCacheEntryAdded) {
+                ++UsedDupCacheEntryCount;
+            }
         }
 
         l.unlock();

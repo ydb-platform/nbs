@@ -77,6 +77,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
     TSessionTableSlot slot{};
     ui64 slotNo = 0;
     ui64 replacedSessionKey = 0;
+    ui64 deletedDupCacheEntryCount = 0;
     error = Sessions.GetByClientIdForUpdate(
         clientId,
         writeContext,
@@ -101,7 +102,12 @@ THashTableIndexShardImpl::CreateSessionInternal(
                 storedSessionId.Quote().c_str(),
                 sessionId.Quote().c_str());
             replacedSessionKey = slot.SessionKey;
-            error = ReplaceSession(sessionId, slotNo, writeContext, &slot);
+            error = ReplaceSession(
+                sessionId,
+                slotNo,
+                writeContext,
+                &slot,
+                &deletedDupCacheEntryCount);
         }
     }
 
@@ -138,6 +144,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
     if (replacedSessionKey) {
         l.lock();
         DupCache.DeleteSession(replacedSessionKey);
+        UsedDupCacheEntryCount -= deletedDupCacheEntryCount;
         l.unlock();
     }
 
@@ -354,7 +361,11 @@ THashTableIndexShardImpl::DestroySessionInternal(
         return response;
     }
 
-    error = DupCacheTable.DeleteSession(slot.SessionKey, writeContext);
+    ui64 deletedDupCacheEntryCount = 0;
+    error = DupCacheTable.DeleteSession(
+        slot.SessionKey,
+        writeContext,
+        &deletedDupCacheEntryCount);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -387,6 +398,7 @@ THashTableIndexShardImpl::DestroySessionInternal(
 
     l.lock();
     DupCache.DeleteSession(slot.SessionKey);
+    UsedDupCacheEntryCount -= deletedDupCacheEntryCount;
     l.unlock();
 
     SILK_DEBUG("[%s] DestroySessionInternal complete", lc.Describe().c_str());
@@ -433,14 +445,18 @@ NProto::TError THashTableIndexShardImpl::ReplaceSession(
     const TString& sessionId,
     ui64 slotNo,
     TWriteContext& writeContext,
-    TSessionTableSlot* slot)
+    TSessionTableSlot* slot,
+    ui64* deletedDupCacheEntryCount)
 {
     //
     // The new session gets a new key, so the dup cache entries of the
     // replaced session would never be used again.
     //
 
-    auto error = DupCacheTable.DeleteSession(slot->SessionKey, writeContext);
+    auto error = DupCacheTable.DeleteSession(
+        slot->SessionKey,
+        writeContext,
+        deletedDupCacheEntryCount);
     if (HasError(error)) {
         return error;
     }

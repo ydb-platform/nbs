@@ -25,6 +25,8 @@ struct TFixture
         .MaxCachedPageCount = 16384,
     });
     TDupCacheTable Table;
+    // Set by Put.
+    bool Added = false;
 
     TFixture()
     {
@@ -47,7 +49,8 @@ struct TFixture
         slot.SessionKey = sessionKey;
         slot.EntryId = entryId;
         slot.RequestId = requestId;
-        return Write([&](TWriteContext& wc) { return Table.Put(slot, wc); });
+        return Write(
+            [&](TWriteContext& wc) { return Table.Put(slot, wc, &Added); });
     }
 
     TVector<TDupCacheTableSlot> Entries()
@@ -90,9 +93,12 @@ TEST(DupCacheTableTest, ReplacesRingPositionAndDeletesSession)
         }
     }
 
+    ui64 deletedCount = 0;
     error = fx.Write(
-        [&](TWriteContext& wc) { return fx.Table.DeleteSession(1, wc); });
+        [&](TWriteContext& wc)
+        { return fx.Table.DeleteSession(1, wc, &deletedCount); });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(1U, deletedCount);
 
     entries = fx.Entries();
     ASSERT_EQ(1U, entries.size());
@@ -120,6 +126,7 @@ TEST(DupCacheTableTest, CollectsStats)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     error = fx.Put(2 /* sessionKey */, 1 /* entryId */, 200);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_TRUE(fx.Added);
     EXPECT_EQ(3U, stats().UsedDupCacheEntryCount);
 
     //
@@ -128,12 +135,20 @@ TEST(DupCacheTableTest, CollectsStats)
 
     error = fx.Put(1 /* sessionKey */, 1 + DupCacheEntriesPerSession, 102);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_FALSE(fx.Added);
     EXPECT_EQ(3U, stats().UsedDupCacheEntryCount);
 
+    ui64 deletedCount = 0;
     error = fx.Write(
         [&](TWriteContext& wc)
-        { return fx.Table.DeleteSession(1 /* sessionKey */, wc); });
+        {
+            return fx.Table.DeleteSession(
+                1 /* sessionKey */,
+                wc,
+                &deletedCount);
+        });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(2U, deletedCount);
     EXPECT_EQ(1U, stats().UsedDupCacheEntryCount);
     EXPECT_EQ(fx.Table.GetSlotCount(), stats().TotalDupCacheEntryCount);
 }

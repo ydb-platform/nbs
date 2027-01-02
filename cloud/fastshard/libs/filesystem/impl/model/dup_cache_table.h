@@ -85,23 +85,28 @@ public:
      *
      * @param slot - The entry. SessionKey must not be zero.
      * @param writeContext - Write context of the update.
+     * @param added - (out) True if the entry took a free position, false if
+     *  it replaced an entry.
      * @return - S_OK, E_FS_OUT_OF_SPACE if the table is full, or another
      *  error if the update failed.
      */
     NProto::TError Put(
         const TDupCacheTableSlot& slot,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        bool* added);
 
     /**
      * Deletes all the entries of the session.
      *
      * @param sessionKey - Session key.
      * @param writeContext - Write context of the update.
+     * @param deletedCount - (out) The number of the deleted entries.
      * @return - S_OK or the error of the update.
      */
     NProto::TError DeleteSession(
         ui64 sessionKey,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        ui64* deletedCount);
 
     /**
      * Calls the function for each entry of the committed state of the table.

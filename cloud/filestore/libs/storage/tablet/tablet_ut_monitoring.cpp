@@ -137,6 +137,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Monitoring)
             "totalHandleCount",
             "usedPageCount",
             "totalPageCount",
+            "usedLockCount",
+            "totalLockCount",
+            "usedDupCacheEntryCount",
+            "totalDupCacheEntryCount",
         })
         {
             UNIT_ASSERT_C(json.Has(key), response->Json);

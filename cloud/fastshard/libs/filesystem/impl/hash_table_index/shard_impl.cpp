@@ -420,6 +420,7 @@ void THashTableIndexShardImpl::InitDataStructures()
         DupCacheTable.Init(sessionCount, firstPageNo, PageStore);
     firstPageNo += dupCacheTablePageCount;
     DupCache.Clear();
+    UsedDupCacheEntryCount = 0;
 
     const ui64 pageIndexOffset = firstPageNo * PageSize;
     SILK_INFO("page index offset=%lu", pageIndexOffset);
@@ -713,10 +714,8 @@ NProto::TError THashTableIndexShardImpl::CollectBasicStats(
         Min(PageIndex.GetSlotCount(), PageAllocator.GetBitCount())
         * PageClusterPageCount;
 
-    //
-    // The dup cache entry counts are left out: there is no persistent
-    // counter for them, only the scan in CollectStats.
-    //
+    stats->UsedDupCacheEntryCount = UsedDupCacheEntryCount;
+    stats->TotalDupCacheEntryCount = DupCacheTable.GetSlotCount();
 
     return {};
 }
