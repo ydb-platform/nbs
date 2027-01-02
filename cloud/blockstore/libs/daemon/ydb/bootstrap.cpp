@@ -502,6 +502,7 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitCellsConfig();
     ConfigInitializer->InitLocalNVMeConfig();
     ConfigInitializer->InitVolumeThrottlingConfig();
+    ConfigInitializer->InitLatencySliConfig();
 }
 
 void TBootstrapYdb::InitSpdk()

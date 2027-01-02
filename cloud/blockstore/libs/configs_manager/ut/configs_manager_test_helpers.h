@@ -116,6 +116,7 @@ protected:
     xxx(GetFeaturesConfig)                                                     \
     xxx(GetStorageConfig)                                                      \
     xxx(GetDiagnosticsConfig)                                                  \
+    xxx(GetLatencySliConfig)                                                   \
     xxx(GetDiscoveryServiceConfig)                                             \
     xxx(GetEndpointConfig)                                                     \
     xxx(GetDiskRegistryProxyConfig)                                            \

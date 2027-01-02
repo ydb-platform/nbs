@@ -82,6 +82,10 @@ TConfigInitializerYdb::BuildCurrentBlockstoreConfig() const
         config.MutableDiagnostics()->CopyFrom(
             DiagnosticsConfig->GetConfigProto());
     }
+    if (LatencySliConfig) {
+        config.MutableLatencySli()->CopyFrom(
+            LatencySliConfig->GetConfigProto());
+    }
     if (StatsConfig) {
         config.MutableYdbStats()->CopyFrom(StatsConfig->GetConfigProto());
     }

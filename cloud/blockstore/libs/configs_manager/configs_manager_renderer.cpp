@@ -78,6 +78,8 @@ NProto::TBlockstoreConfig BuildEffectiveConfig(
         currentConfig.GetLocalNVMeConfig()->GetConfigProto();
     *config.MutableVolumeThrottling() =
         *currentConfig.GetVolumeThrottlingConfig();
+    *config.MutableLatencySli() =
+        currentConfig.GetLatencySliConfig()->GetConfigProto();
 
     return config;
 }
