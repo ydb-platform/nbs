@@ -53,6 +53,7 @@ ui64 THandleTable::Init(
     IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder(Id);
+    THandleTableLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -63,6 +64,8 @@ ui64 THandleTable::Init(
     firstPageNo += 1;
 
     {
+        debuilder.RegisterOffset("Handles", firstPageNo);
+
         const ui64 slotsPerPage = pageSize / HandleSlotSize;
         const ui64 pageCount =
             RoundUp(handlesPerGroup, slotsPerPage) / slotsPerPage;
@@ -82,12 +85,14 @@ ui64 THandleTable::Init(
                     sizeof(handle));
             });
 
-        debuilder.RegisterRange("Handles", firstPageNo, pageCount);
+        layout.Handles = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
     {
+        debuilder.RegisterOffset("NodeId2HandleCount", firstPageNo);
+
         const ui64 slotsPerPage = pageSize / NodeHandlesSlotSize;
         const ui64 pageCount =
             RoundUp(nodesPerGroup, slotsPerPage) / slotsPerPage;
@@ -107,12 +112,15 @@ ui64 THandleTable::Init(
                     sizeof(nodeId));
             });
 
-        debuilder.RegisterRange("NodeId2HandleCount", firstPageNo, pageCount);
+        layout.NodeId2HandleCount = {
+            .FirstPageNo = firstPageNo,
+            .PageCount = pageCount,
+        };
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    RegisterLayout(debuilder, totalPageCount);
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

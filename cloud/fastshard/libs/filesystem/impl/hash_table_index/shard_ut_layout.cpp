@@ -3,6 +3,14 @@
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/component.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/dup_cache_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/lock_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/name_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/node_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/session_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/superblock.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -128,6 +136,16 @@ struct TStorageFixture
         }
     }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TLayout>
+TLayout ParseLayout(const TFormatPageSlot& slot)
+{
+    TLayout layout;
+    memcpy(&layout, slot.ComponentLayout, sizeof(layout));
+    return layout;
+}
 
 }   // namespace
 
@@ -403,40 +421,65 @@ TEST(HashTableIndexShardLayoutTest, StoresLayoutInFormatPages)
     const ui64 dataEndPageNo = (data["offsetBytes"].GetUInteger()
         + data["sizeBytes"].GetUInteger()) / 4_KB;
 
+    TVector<TFormatPageSlot> slots(std::size(ids));
     for (ui64 i = 0; i < std::size(ids); ++i) {
         const ui64 pageNo = components[i]["offsetBytes"].GetUInteger() / 4_KB;
         const ui64 nextPageNo = i + 1 < std::size(ids)
             ? components[i + 1]["offsetBytes"].GetUInteger() / 4_KB
             : dataEndPageNo;
 
-        TFormatPageSlot slot;
+        auto& slot = slots[i];
         memcpy(&slot, group->Pages[pageNo].Data(), sizeof(slot));
         EXPECT_EQ(ids[i], slot.ComponentId) << i;
         EXPECT_EQ(pageNo, slot.PageNo) << i;
         EXPECT_EQ(nextPageNo - pageNo, slot.PageCount) << i;
         EXPECT_EQ(nextPageNo, slot.NextComponentPageNo) << i;
+    }
 
-        //
-        // The page ranges of the persistent structures start after the
-        // format page and the last one ends where the component ends.
-        //
+    //
+    // Each component parses its layout by copying it into its own struct.
+    // The page ranges of the persistent structures follow the format page
+    // one after another up to the end of the component.
+    //
 
-        constexpr ui64 MaxRangeCount =
-            ComponentLayoutCapacity / sizeof(TComponentPageRange);
-        TComponentPageRange ranges[MaxRangeCount];
-        memcpy(ranges, slot.ComponentLayout, sizeof(ranges));
-        EXPECT_EQ(pageNo + 1, ranges[0].FirstPageNo) << i;
-
-        ui64 rangeCount = 0;
-        while (rangeCount < std::size(ranges) && ranges[rangeCount].PageCount)
-        {
-            ++rangeCount;
+    const auto expectRanges =
+        [&](ui64 i, std::initializer_list<TComponentPageRange> ranges)
+    {
+        ui64 pageNo = slots[i].PageNo + 1;
+        for (const auto& range: ranges) {
+            EXPECT_EQ(pageNo, range.FirstPageNo) << i;
+            EXPECT_LT(0U, range.PageCount) << i;
+            pageNo = range.FirstPageNo + range.PageCount;
         }
 
-        ASSERT_LT(0U, rangeCount) << i;
-        const auto& last = ranges[rangeCount - 1];
-        EXPECT_EQ(nextPageNo, last.FirstPageNo + last.PageCount) << i;
-    }
+        EXPECT_EQ(slots[i].NextComponentPageNo, pageNo) << i;
+    };
+
+    expectRanges(0, {ParseLayout<TSuperBlockLayout>(slots[0]).Content});
+    expectRanges(1, {ParseLayout<TNodeTableLayout>(slots[1]).Slots});
+    expectRanges(2, {ParseLayout<TNameTableLayout>(slots[2]).Slots});
+    const auto handles = ParseLayout<THandleTableLayout>(slots[3]);
+    expectRanges(3, {handles.Handles, handles.NodeId2HandleCount});
+    expectRanges(4, {ParseLayout<TLockTableLayout>(slots[4]).Slots});
+    expectRanges(5, {ParseLayout<TSessionTableLayout>(slots[5]).Slots});
+    expectRanges(6, {ParseLayout<TDupCacheTableLayout>(slots[6]).Slots});
+    expectRanges(7, {ParseLayout<TPageIndexLayout>(slots[7]).Slots});
+
+    //
+    // The data pages of the page allocator are aligned to the page cluster
+    // size, so they don't follow the bitmap immediately.
+    //
+
+    const auto allocator = ParseLayout<TPageAllocatorLayout>(slots[8]);
+    EXPECT_EQ(slots[8].PageNo + 1, allocator.Bitmap.FirstPageNo);
+    EXPECT_LT(0U, allocator.Bitmap.PageCount);
+    EXPECT_EQ(
+        data["offsetBytes"].GetUInteger() / 4_KB,
+        allocator.Data.FirstPageNo);
+    EXPECT_EQ(data["sizeBytes"].GetUInteger() / 4_KB, allocator.Data.PageCount);
+    EXPECT_EQ(
+        slots[8].NextComponentPageNo,
+        allocator.Data.FirstPageNo + allocator.Data.PageCount);
 }
 
 TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)

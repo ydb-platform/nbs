@@ -9,10 +9,11 @@ every filesystem operation is applied atomically.
 Each component starts with a format page which holds its component id (see
 `EComponentId`), its layout version and its layout: the page count of the
 component, the first page of the next component and a 256-byte
-component-specific part. The components store the page ranges of their
-persistent structures there. `Init` checks the format pages before the shard
-gets ready: a page with another component id or an unsupported version fails
-the check. The layout is not checked yet.
+component-specific part. Each component stores there its own layout struct
+(e.g. `THandleTableLayout`) with the page ranges of its persistent structures
+and parses it by copying the bytes back into the same struct. `Init` checks
+the format pages before the shard gets ready: a page with another component id
+or an unsupported version fails the check. The layout is not checked yet.
 
 ## Tables
 

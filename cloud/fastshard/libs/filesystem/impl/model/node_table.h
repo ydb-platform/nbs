@@ -71,6 +71,14 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TNodeTableLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TNodeTableBase = TComponentBase<
     EComponentId::NodeTable,
     NodeTableLayoutMinVersion,

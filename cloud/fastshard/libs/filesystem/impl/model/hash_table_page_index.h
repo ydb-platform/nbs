@@ -68,6 +68,14 @@ struct TLoggingContext
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TPageIndexLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using THashTablePageIndexBase = TComponentBase<
     EComponentId::PageIndex,
     PageIndexLayoutMinVersion,
@@ -168,6 +176,15 @@ public:
      */
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The component-specific layout stored in the format page.
+struct TPageAllocatorLayout
+{
+    TComponentPageRange Bitmap;
+    TComponentPageRange Data;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

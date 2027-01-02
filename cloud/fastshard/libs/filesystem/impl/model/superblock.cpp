@@ -44,6 +44,7 @@ void ApplyDelta(ui64& counter, i64 delta)
 ui64 TSuperBlock::Init(ui64 firstPageNo, IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder(Id);
+    TSuperBlockLayout layout;
 
     ui64 totalPageCount = 0;
 
@@ -53,14 +54,15 @@ ui64 TSuperBlock::Init(ui64 firstPageNo, IPageStorePtr pageStore)
     firstPageNo += 1;
 
     {
-        debuilder.RegisterRange("Content", firstPageNo, 1 /* pageCount */);
+        debuilder.RegisterOffset("Content", firstPageNo);
         PageNo = firstPageNo;
+        layout.Content = {.FirstPageNo = firstPageNo, .PageCount = 1};
 
         totalPageCount += 1;
         firstPageNo += 1;
     }
 
-    RegisterLayout(debuilder, totalPageCount);
+    RegisterLayout(debuilder, totalPageCount, layout);
     PageStore = std::move(pageStore);
 
     return totalPageCount;

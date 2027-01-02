@@ -61,6 +61,14 @@ struct TSuperBlockCounterDelta
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TSuperBlockLayout
+{
+    TComponentPageRange Content;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TSuperBlockBase = TComponentBase<
     EComponentId::SuperBlock,
     SuperBlockLayoutMinVersion,

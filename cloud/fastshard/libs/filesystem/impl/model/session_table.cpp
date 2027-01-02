@@ -141,6 +141,7 @@ ui64 TSessionTable::Init(
     IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder(Id);
+    TSessionTableLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -151,6 +152,8 @@ ui64 TSessionTable::Init(
     firstPageNo += 1;
 
     {
+        debuilder.RegisterOffset("Slots", firstPageNo);
+
         const ui64 slotsPerPage = pageSize / SessionSlotSize;
         const ui64 pageCount =
             Min(RoundUp(sessionCount, slotsPerPage),
@@ -169,12 +172,12 @@ ui64 TSessionTable::Init(
             [](const TStringBuf& clientId) -> ui64
             { return CityHash64(clientId.data(), clientId.size()); });
 
-        debuilder.RegisterRange("Slots", firstPageNo, pageCount);
+        layout.Slots = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    RegisterLayout(debuilder, totalPageCount);
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

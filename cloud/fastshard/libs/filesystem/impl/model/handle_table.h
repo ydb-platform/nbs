@@ -41,6 +41,15 @@ static_assert(sizeof(TNodeHandlesSlot) <= NodeHandlesSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct THandleTableLayout
+{
+    TComponentPageRange Handles;
+    TComponentPageRange NodeId2HandleCount;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using THandleTableBase = TComponentBase<
     EComponentId::HandleTable,
     HandleTableLayoutMinVersion,

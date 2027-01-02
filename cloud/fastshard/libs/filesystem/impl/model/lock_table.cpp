@@ -224,8 +224,12 @@ ui64 TLockTable::Init(
     FormatPage.Init(firstPageNo, pageStore);
     firstPageNo += 1;
 
+    debuilder.RegisterOffset("Slots", firstPageNo);
+
     const ui64 pageCount = CalcSlotPageCount(nodesPerGroup, pageSize);
-    debuilder.RegisterRange("Slots", firstPageNo, pageCount);
+    const TLockTableLayout layout{
+        .Slots = {.FirstPageNo = firstPageNo, .PageCount = pageCount},
+    };
     TLockTableSlot tombstone{};
     tombstone.NodeId = Max<ui64>();
     Slots = std::make_unique<TSlots>(
@@ -242,7 +246,7 @@ ui64 TLockTable::Init(
                 sizeof(nodeId));
         });
 
-    RegisterLayout(debuilder, 1 + pageCount);
+    RegisterLayout(debuilder, 1 + pageCount, layout);
 
     return 1 + pageCount;
 }

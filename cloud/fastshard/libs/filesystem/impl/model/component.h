@@ -6,8 +6,9 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-#include <util/generic/vector.h>
 #include <util/string/builder.h>
+
+#include <type_traits>
 
 namespace NCloud::NFastShard {
 
@@ -23,7 +24,8 @@ struct IComponent
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// A persistent structure of a component: its pages.
+// The pages of a persistent structure of a component. The components keep
+// them in their layout structs, see TComponentBase::RegisterLayout.
 struct TComponentPageRange
 {
     ui64 FirstPageNo = 0;
@@ -32,16 +34,10 @@ struct TComponentPageRange
 
 ////////////////////////////////////////////////////////////////////////////////
 
-//
-// Builds the description of a component and its component-specific layout:
-// the page ranges of its persistent structures in the order of registration.
-//
-
 class TDescriptionBuilder
 {
 private:
     TStringBuilder S;
-    TVector<TComponentPageRange> Ranges;
 
 public:
     explicit TDescriptionBuilder(EComponentId componentId)
@@ -50,26 +46,15 @@ public:
             << " I=" << static_cast<ui32>(componentId);
     }
 
-    TDescriptionBuilder& RegisterRange(
-        const TStringBuf label,
-        ui64 firstPageNo,
-        ui64 pageCount)
+    TDescriptionBuilder& RegisterOffset(const TStringBuf label, ui64 offset)
     {
-        S << " O[" << label << "]=" << firstPageNo;
-        Ranges.push_back({.FirstPageNo = firstPageNo, .PageCount = pageCount});
+        S << " O[" << label << "]=" << offset;
         return *this;
     }
 
     TString Build() const
     {
         return S;
-    }
-
-    TString BuildLayout() const
-    {
-        return TString(
-            reinterpret_cast<const char*>(Ranges.data()),
-            Ranges.size() * sizeof(TComponentPageRange));
     }
 };
 
@@ -86,13 +71,24 @@ protected:
 
     //
     // Called at the end of Init: the description and the layout get into the
-    // format page upon CheckFormat.
+    // format page upon CheckFormat. TLayout is the component's own struct,
+    // the format page stores its bytes as they are - a reader parses them by
+    // copying them into the same struct.
     //
 
-    void RegisterLayout(const TDescriptionBuilder& debuilder, ui64 pageCount)
+    template <typename TLayout>
+    void RegisterLayout(
+        const TDescriptionBuilder& debuilder,
+        ui64 pageCount,
+        const TLayout& layout)
     {
+        static_assert(std::is_trivially_copyable_v<TLayout>);
+        static_assert(sizeof(TLayout) <= ComponentLayoutCapacity);
+
         Description = debuilder.Build();
-        FormatPage.SetLayout(pageCount, debuilder.BuildLayout());
+        FormatPage.SetLayout(
+            pageCount,
+            {reinterpret_cast<const char*>(&layout), sizeof(layout)});
     }
 
 public:

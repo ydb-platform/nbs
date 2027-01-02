@@ -63,6 +63,7 @@ ui64 TDupCacheTable::Init(
     IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder(Id);
+    TDupCacheTableLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -73,6 +74,8 @@ ui64 TDupCacheTable::Init(
     firstPageNo += 1;
 
     {
+        debuilder.RegisterOffset("Slots", firstPageNo);
+
         const ui64 slotsPerPage = pageSize / DupCacheSlotSize;
         const ui64 pageCount =
             Min(RoundUp(sessionCount * DupCacheEntriesPerSession, slotsPerPage),
@@ -95,12 +98,12 @@ ui64 TDupCacheTable::Init(
                     sizeof(k));
             });
 
-        debuilder.RegisterRange("Slots", firstPageNo, pageCount);
+        layout.Slots = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    RegisterLayout(debuilder, totalPageCount);
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }
