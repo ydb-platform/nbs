@@ -97,7 +97,8 @@ ui64 THashTablePageIndex::Init(
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
-    TDescriptionBuilder debuilder("PageIndex");
+    TDescriptionBuilder debuilder(Id);
+    TPageIndexLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -133,11 +134,15 @@ ui64 THashTablePageIndex::Init(
                     sizeof(TNodePageClusterKey));
             });
 
+        layout.Slots = {
+            .FirstPageNo = firstPageNo,
+            .PageCount = indexPageCount,
+        };
         totalPageCount += indexPageCount;
         firstPageNo += indexPageCount;
     }
 
-    Description = debuilder.Build();
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }
@@ -244,7 +249,8 @@ ui64 TPageAllocator::Init(
     PinCounts.clear();
     PendingDeallocations.clear();
 
-    TDescriptionBuilder debuilder("PageAllocator");
+    TDescriptionBuilder debuilder(Id);
+    TPageAllocatorLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -266,6 +272,10 @@ ui64 TPageAllocator::Init(
             pageSize,
             std::move(pageStore));
         MetadataSize += Bitmap->GetPageCount() * pageSize;
+        layout.Bitmap = {
+            .FirstPageNo = firstPageNo,
+            .PageCount = Bitmap->GetPageCount(),
+        };
         const ui64 bitmapEndPageNo = firstPageNo + Bitmap->GetPageCount();
         FirstStoragePageClusterId =
             RoundUp(bitmapEndPageNo, PageClusterPageCount)
@@ -281,7 +291,11 @@ ui64 TPageAllocator::Init(
     }
 
     debuilder.RegisterOffset("Data", GetDataOffset() / pageSize);
-    Description = debuilder.Build();
+    layout.Data = {
+        .FirstPageNo = GetDataOffset() / pageSize,
+        .PageCount = BitCount * PageClusterPageCount,
+    };
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

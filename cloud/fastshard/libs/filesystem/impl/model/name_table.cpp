@@ -41,7 +41,8 @@ ui64 TNameTable::Init(
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
-    TDescriptionBuilder debuilder("NameTable");
+    TDescriptionBuilder debuilder(Id);
+    TNameTableLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -74,11 +75,12 @@ ui64 TNameTable::Init(
             [](const TStringBuf& name) -> ui64
             { return CityHash64(name.data(), name.size()); });
 
+        layout.Slots = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    Description = debuilder.Build();
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

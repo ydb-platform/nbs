@@ -1,5 +1,6 @@
 #pragma once
 
+#include <util/generic/strbuf.h>
 #include <util/system/types.h>
 
 namespace NCloud::NFastShard {
@@ -25,5 +26,11 @@ enum class EComponentId: ui32
     PageIndex = 8,
     PageAllocator = 9,
 };
+
+/**
+ * @param componentId - Component id.
+ * @return - The name of the component.
+ */
+[[nodiscard]] TStringBuf GetComponentName(EComponentId componentId);
 
 }   // namespace NCloud::NFastShard

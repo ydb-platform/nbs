@@ -99,7 +99,8 @@ ui64 TNodeTable::Init(
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
-    TDescriptionBuilder debuilder("NodeTable");
+    TDescriptionBuilder debuilder(Id);
+    TNodeTableLayout layout;
 
     PageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -130,11 +131,12 @@ ui64 TNodeTable::Init(
                     sizeof(nodeId));
             });
 
+        layout.Slots = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    Description = debuilder.Build();
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

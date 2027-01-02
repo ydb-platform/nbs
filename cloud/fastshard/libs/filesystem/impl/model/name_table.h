@@ -30,6 +30,14 @@ static_assert(sizeof(TNameTableSlot) <= NameSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TNameTableLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TNameTableBase = TComponentBase<
     EComponentId::NameTable,
     NameTableLayoutMinVersion,

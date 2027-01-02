@@ -299,3 +299,64 @@ TEST(FormatPageTest, ErrorsOnWrongComponentId)
     e = registerStart(EComponentId::NodeTable);
     EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
 }
+
+TEST(FormatPageTest, StoresLayout)
+{
+    auto pageStore = CreateMemPageStore({
+        .PageSize = PageSize,
+        .PinnedPageCount = PinnedPageCount,
+        .MaxCachedPageCount = MaxCachedPageCount,
+    });
+
+    const ui64 pageNo = 11;
+    const ui32 version = 1;
+
+    const auto registerStart = [&](ui64 pageCount, TStringBuf layout)
+    {
+        TFormatPage formatPage;
+        formatPage.Init(pageNo, pageStore);
+        formatPage.SetLayout(pageCount, layout);
+
+        TWriteContext writeContext;
+        writeContext.Lsn = pageStore->AllocateLsn();
+        auto e = formatPage.RegisterStart(
+            EComponentId::NodeTable,
+            version /* minVersion */,
+            version,
+            "something",
+            writeContext);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+        Flush(writeContext, *pageStore);
+
+        return TString(formatPage.GetStoredComponentLayout());
+    };
+
+    const auto padded = [](TStringBuf layout)
+    {
+        TString s(layout);
+        s.resize(ComponentLayoutCapacity, 0);
+        return s;
+    };
+
+    //
+    // A new page has no stored layout, the next start finds the layout of
+    // the previous one.
+    //
+
+    EXPECT_EQ(padded({}), registerStart(5 /* pageCount */, "layout1"));
+    EXPECT_EQ(padded("layout1"), registerStart(7 /* pageCount */, "layout2"));
+
+    TBuffer page;
+    auto e = pageStore->ReadPageForLookup(pageNo, &page);
+    ASSERT_EQ(S_OK, e.GetCode()) << FormatError(e);
+
+    TFormatPageSlot slot;
+    memcpy(&slot, page.Data(), sizeof(slot));
+    EXPECT_EQ(EComponentId::NodeTable, slot.ComponentId);
+    EXPECT_EQ(pageNo, slot.PageNo);
+    EXPECT_EQ(7U, slot.PageCount);
+    EXPECT_EQ(pageNo + 7, slot.NextComponentPageNo);
+    EXPECT_EQ(
+        padded("layout2"),
+        TString(slot.ComponentLayout, ComponentLayoutCapacity));
+}

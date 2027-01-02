@@ -54,6 +54,14 @@ static_assert(sizeof(TLockTableSlot) == LockTableSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TLockTableLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TLockTableBase = TComponentBase<
     EComponentId::LockTable,
     LockTableLayoutMinVersion,

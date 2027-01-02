@@ -56,6 +56,14 @@ struct TDupCacheKey
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TDupCacheTableLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TDupCacheTableBase = TComponentBase<
     EComponentId::DupCacheTable,
     DupCacheTableLayoutMinVersion,

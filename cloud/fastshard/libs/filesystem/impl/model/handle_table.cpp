@@ -52,7 +52,8 @@ ui64 THandleTable::Init(
     ui64 firstPageNo,
     IPageStorePtr pageStore)
 {
-    TDescriptionBuilder debuilder("HandleTable");
+    TDescriptionBuilder debuilder(Id);
+    THandleTableLayout layout;
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
@@ -84,6 +85,7 @@ ui64 THandleTable::Init(
                     sizeof(handle));
             });
 
+        layout.Handles = {.FirstPageNo = firstPageNo, .PageCount = pageCount};
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
@@ -110,11 +112,15 @@ ui64 THandleTable::Init(
                     sizeof(nodeId));
             });
 
+        layout.NodeId2HandleCount = {
+            .FirstPageNo = firstPageNo,
+            .PageCount = pageCount,
+        };
         totalPageCount += pageCount;
         firstPageNo += pageCount;
     }
 
-    Description = debuilder.Build();
+    RegisterLayout(debuilder, totalPageCount, layout);
 
     return totalPageCount;
 }

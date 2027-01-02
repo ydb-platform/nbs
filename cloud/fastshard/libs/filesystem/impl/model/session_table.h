@@ -34,6 +34,14 @@ static_assert(sizeof(TSessionTableSlot) <= SessionSlotSize);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The component-specific layout stored in the format page.
+struct TSessionTableLayout
+{
+    TComponentPageRange Slots;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 using TSessionTableBase = TComponentBase<
     EComponentId::SessionTable,
     SessionTableLayoutMinVersion,

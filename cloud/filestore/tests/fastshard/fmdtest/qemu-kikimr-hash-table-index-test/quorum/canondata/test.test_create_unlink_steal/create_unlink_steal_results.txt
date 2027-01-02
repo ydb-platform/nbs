@@ -21,7 +21,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock I=1 O[Content]=1}"
         },
         {
             "name": "NodeTable",
@@ -29,7 +29,7 @@
             "sizeBytes": 11190272,
             "slotSize": 96,
             "slotCount": 114702,
-            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable O[Slots]=3}"
+            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable I=2 O[Slots]=3}"
         },
         {
             "name": "NameTable",
@@ -37,7 +37,7 @@
             "sizeBytes": 5533696,
             "slotSize": 48,
             "slotCount": 114750,
-            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable O[Slots]=2735}"
+            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable I=3 O[Slots]=2735}"
         },
         {
             "name": "HandleTable",
@@ -45,7 +45,7 @@
             "sizeBytes": 47906816,
             "slotSize": 40,
             "slotCount": 1262036,
-            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable O[Handles]=4086 O[NodeId2HandleCount]=15332}"
+            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable I=4 O[Handles]=4086 O[NodeId2HandleCount]=15332}"
         },
         {
             "name": "LockTable",
@@ -53,7 +53,7 @@
             "sizeBytes": 46981120,
             "slotSize": 4096,
             "slotCount": 11469,
-            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable O[Slots]=15782}"
+            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable I=5 O[Slots]=15782}"
         },
         {
             "name": "SessionTable",
@@ -61,7 +61,7 @@
             "sizeBytes": 33558528,
             "slotSize": 1024,
             "slotCount": 32768,
-            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
+            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable I=6 O[Slots]=27252}"
         },
         {
             "name": "DupCacheTable",
@@ -69,7 +69,7 @@
             "sizeBytes": 134221824,
             "slotSize": 256,
             "slotCount": 524288,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable I=7 O[Slots]=35445}"
         },
         {
             "name": "PageIndex",
@@ -77,7 +77,7 @@
             "sizeBytes": 520192,
             "slotSize": 24,
             "slotCount": 21420,
-            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex O[Slots]=68214}"
+            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex I=8 O[Slots]=68214}"
         },
         {
             "name": "PageAllocatorBitmap",
@@ -85,7 +85,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 20128,
-            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator O[Bitmap]=68341 O[Data]=68344}"
+            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator I=9 O[Bitmap]=68341 O[Data]=68344}"
         },
         {
             "name": "DataPages",
@@ -126,7 +126,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock I=1 O[Content]=1}"
         },
         {
             "name": "NodeTable",
@@ -134,7 +134,7 @@
             "sizeBytes": 11190272,
             "slotSize": 96,
             "slotCount": 114702,
-            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable O[Slots]=3}"
+            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable I=2 O[Slots]=3}"
         },
         {
             "name": "NameTable",
@@ -142,7 +142,7 @@
             "sizeBytes": 5533696,
             "slotSize": 48,
             "slotCount": 114750,
-            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable O[Slots]=2735}"
+            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable I=3 O[Slots]=2735}"
         },
         {
             "name": "HandleTable",
@@ -150,7 +150,7 @@
             "sizeBytes": 47906816,
             "slotSize": 40,
             "slotCount": 1262036,
-            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable O[Handles]=4086 O[NodeId2HandleCount]=15332}"
+            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable I=4 O[Handles]=4086 O[NodeId2HandleCount]=15332}"
         },
         {
             "name": "LockTable",
@@ -158,7 +158,7 @@
             "sizeBytes": 46981120,
             "slotSize": 4096,
             "slotCount": 11469,
-            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable O[Slots]=15782}"
+            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable I=5 O[Slots]=15782}"
         },
         {
             "name": "SessionTable",
@@ -166,7 +166,7 @@
             "sizeBytes": 33558528,
             "slotSize": 1024,
             "slotCount": 32768,
-            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
+            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable I=6 O[Slots]=27252}"
         },
         {
             "name": "DupCacheTable",
@@ -174,7 +174,7 @@
             "sizeBytes": 134221824,
             "slotSize": 256,
             "slotCount": 524288,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable I=7 O[Slots]=35445}"
         },
         {
             "name": "PageIndex",
@@ -182,7 +182,7 @@
             "sizeBytes": 520192,
             "slotSize": 24,
             "slotCount": 21420,
-            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex O[Slots]=68214}"
+            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex I=8 O[Slots]=68214}"
         },
         {
             "name": "PageAllocatorBitmap",
@@ -190,7 +190,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 20128,
-            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator O[Bitmap]=68341 O[Data]=68344}"
+            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator I=9 O[Bitmap]=68341 O[Data]=68344}"
         },
         {
             "name": "DataPages",
@@ -231,7 +231,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock I=1 O[Content]=1}"
         },
         {
             "name": "NodeTable",
@@ -239,7 +239,7 @@
             "sizeBytes": 11190272,
             "slotSize": 96,
             "slotCount": 114702,
-            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable O[Slots]=3}"
+            "description": "G=1 P=2 MV=1 V=1 D={C=NodeTable I=2 O[Slots]=3}"
         },
         {
             "name": "NameTable",
@@ -247,7 +247,7 @@
             "sizeBytes": 5533696,
             "slotSize": 48,
             "slotCount": 114750,
-            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable O[Slots]=2735}"
+            "description": "G=1 P=2734 MV=1 V=1 D={C=NameTable I=3 O[Slots]=2735}"
         },
         {
             "name": "HandleTable",
@@ -255,7 +255,7 @@
             "sizeBytes": 47906816,
             "slotSize": 40,
             "slotCount": 1262036,
-            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable O[Handles]=4086 O[NodeId2HandleCount]=15332}"
+            "description": "G=1 P=4085 MV=2 V=2 D={C=HandleTable I=4 O[Handles]=4086 O[NodeId2HandleCount]=15332}"
         },
         {
             "name": "LockTable",
@@ -263,7 +263,7 @@
             "sizeBytes": 46981120,
             "slotSize": 4096,
             "slotCount": 11469,
-            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable O[Slots]=15782}"
+            "description": "G=1 P=15781 MV=1 V=1 D={C=LockTable I=5 O[Slots]=15782}"
         },
         {
             "name": "SessionTable",
@@ -271,7 +271,7 @@
             "sizeBytes": 33558528,
             "slotSize": 1024,
             "slotCount": 32768,
-            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable O[Slots]=27252}"
+            "description": "G=1 P=27251 MV=1 V=1 D={C=SessionTable I=6 O[Slots]=27252}"
         },
         {
             "name": "DupCacheTable",
@@ -279,7 +279,7 @@
             "sizeBytes": 134221824,
             "slotSize": 256,
             "slotCount": 524288,
-            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable O[Slots]=35445}"
+            "description": "G=1 P=35444 MV=1 V=1 D={C=DupCacheTable I=7 O[Slots]=35445}"
         },
         {
             "name": "PageIndex",
@@ -287,7 +287,7 @@
             "sizeBytes": 520192,
             "slotSize": 24,
             "slotCount": 21420,
-            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex O[Slots]=68214}"
+            "description": "G=1 P=68213 MV=1 V=1 D={C=PageIndex I=8 O[Slots]=68214}"
         },
         {
             "name": "PageAllocatorBitmap",
@@ -295,7 +295,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 20128,
-            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator O[Bitmap]=68341 O[Data]=68344}"
+            "description": "G=1 P=68340 MV=1 V=1 D={C=PageAllocator I=9 O[Bitmap]=68341 O[Data]=68344}"
         },
         {
             "name": "DataPages",
