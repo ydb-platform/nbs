@@ -114,10 +114,15 @@ void TFlushActor::WriteBlob(const TActorContext& ctx)
     request->Mode = TEvIndexTabletPrivate::EWriteBlobMode::Flush;
 
     for (auto& blob: Blobs) {
-        TString strBlob;
-        strBlob.reserve(blob.Content.size() * BlockSize);
+        TRcBuf strBlob = ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
+            blob.Content.size() * BlockSize,
+            0,
+            0);
+        char* dst = strBlob.GetDataMut();
         for (const auto& blockData: blob.Content) {
-            strBlob.append(blockData.GetBlockData());
+            const auto block = blockData.GetBlockData();
+            memcpy(dst, block.data(), block.size());
+            dst += block.size();
         }
         request->Blobs.emplace_back(blob.BlobId, std::move(strBlob));
         request->Blobs.back().Async = true;

@@ -261,7 +261,7 @@ void TIndexTabletActor::CompleteTx_AddData(
                 TPartialBlobId(),   // need to generate BlobId later
                 block,
                 blocksCount,
-                /* data buffer */ "");
+                /* data buffer */ TRcBuf());
         });
 
     if (blobs.empty() || blobs.size() != args.BlobIds.size()) {

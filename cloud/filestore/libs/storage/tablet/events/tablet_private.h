@@ -143,12 +143,12 @@ struct TReadBlob
 struct TWriteBlob
 {
     TPartialBlobId BlobId;
-    TString BlobContent;
+    TRcBuf BlobContent;
 
     TInstant Deadline = TInstant::Max();
     bool Async = false;
 
-    TWriteBlob(const TPartialBlobId& blobId, TString blobContent)
+    TWriteBlob(const TPartialBlobId& blobId, TRcBuf blobContent)
         : BlobId(blobId)
         , BlobContent(std::move(blobContent))
     {}

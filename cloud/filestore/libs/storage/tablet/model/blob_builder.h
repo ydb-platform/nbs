@@ -7,6 +7,8 @@
 
 #include <cloud/filestore/libs/storage/model/public.h>
 
+#include <contrib/ydb/library/actors/util/rc_buf.h>
+
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -97,7 +99,8 @@ public:
         const TBlock& block,
         ui32 blocksCount,
         ui32 blockOffset,
-        const IBlockBuffer& buffer);
+        const IBlockBuffer& buffer,
+        IRcBufAllocator* allocator);
 
     TVector<TMergedBlob> Finish();
 

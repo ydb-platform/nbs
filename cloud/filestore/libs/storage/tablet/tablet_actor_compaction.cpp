@@ -138,7 +138,7 @@ private:
     void CompressBlob(
         const TActorContext& ctx,
         TCompactionBlob& blob,
-        TString& blobContent);
+        TRcBuf& blobContent);
     void HandleWriteBlobResponse(
         const TEvIndexTabletPrivate::TEvWriteBlobResponse::TPtr& ev,
         const TActorContext& ctx);
@@ -272,11 +272,18 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
     request->Mode = TEvIndexTabletPrivate::EWriteBlobMode::Compaction;
 
     for (auto& blob: DstBlobs) {
-        TString blobContent(Reserve(BlockSize * blob.Blocks.size()));
+        TRcBuf blobContent = ctx.ActorSystem()->GetRcBufAllocator()->AllocRcBuf(
+            BlockSize * blob.Blocks.size(),
+            0,
+            0);
+        char* dst = blobContent.GetDataMut();
 
         for (const auto& block: blob.Blocks) {
             auto& buffer = Buffers[block.BlobId];
-            blobContent.append(buffer->GetBlock(block.BlobOffset));
+            const auto blockData = buffer->GetBlock(block.BlobOffset);
+            Y_ABORT_UNLESS(blockData.size() == BlockSize);
+            memcpy(dst, blockData.data(), blockData.size());
+            dst += blockData.size();
         }
 
         if (Compression && blobContent.size() >= Compression->MinBlobSize) {
@@ -298,7 +305,7 @@ void TCompactionActor::WriteBlob(const TActorContext& ctx)
 void TCompactionActor::CompressBlob(
     const TActorContext& ctx,
     TCompactionBlob& blob,
-    TString& blobContent)
+    TRcBuf& blobContent)
 {
     const auto& config = Compression->Config;
     const auto chunkSize = static_cast<ui32>(config.ChunkSize);
@@ -319,7 +326,7 @@ void TCompactionActor::CompressBlob(
                 ? ECompressDecision::CompressChunk
                 : ECompressDecision::SkipChunk;
         },
-        blobContent,
+        TStringBuf(blobContent),
         SplitIntoChunks(
             GetSplitByNodeSizes(blob.Blocks, BlockSize),
             chunkSize));
@@ -352,7 +359,7 @@ void TCompactionActor::CompressBlob(
         return;
     }
 
-    blobContent = std::move(compressed.Content);
+    blobContent = TRcBuf(std::move(compressed.Content));
     // the blob id carries the size of the stored blob
     blob.BlobId = TPartialBlobId(
         blob.BlobId.Generation(),

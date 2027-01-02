@@ -486,7 +486,12 @@ void TIndexTabletActor::CompleteTx_WriteData(
                 InvalidCommitId
             };
 
-            builder.Accept(block, blocksCount, blockOffset, *args.Buffer);
+            builder.Accept(
+                block,
+                blocksCount,
+                blockOffset,
+                *args.Buffer,
+                ctx.ActorSystem()->GetRcBufAllocator());
         });
 
     auto blobs = builder.Finish();
